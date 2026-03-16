@@ -2,7 +2,9 @@ package com.animation.libelulart.export
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PorterDuff
 import android.graphics.Rect
 import com.animation.libelulart.model.AnimationProject
 import com.animation.libelulart.model.Frame
@@ -57,24 +59,58 @@ object WorkspaceCompositor {
     fun renderSceneFrameStageBitmap(
         scene: Scene,
         frameIndex: Int,
-        project: AnimationProject
+        project: AnimationProject,
+        outputWidth: Int = project.canvasWidth,
+        outputHeight: Int = project.canvasHeight
     ): Bitmap? {
+        val output = Bitmap.createBitmap(
+            outputWidth.coerceAtLeast(1),
+            outputHeight.coerceAtLeast(1),
+            Bitmap.Config.ARGB_8888
+        )
+        val hasVisibleContent = renderSceneFrameStageBitmapInto(
+            scene = scene,
+            frameIndex = frameIndex,
+            project = project,
+            output = output
+        )
+        if (!hasVisibleContent) {
+            output.recycle()
+            return null
+        }
+        return output
+    }
+
+    fun renderSceneFrameStageBitmapInto(
+        scene: Scene,
+        frameIndex: Int,
+        project: AnimationProject,
+        output: Bitmap
+    ): Boolean {
         val visibleBlocks = scene.blocks
             .filter { block ->
                 val durationUnits = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
                 frameIndex >= block.timeIndex && frameIndex < block.timeIndex + durationUnits
             }
             .sortedWith(compareByDescending<TimelineBlock> { it.laneIndex }.thenByDescending { it.zOrder })
-        if (visibleBlocks.isEmpty()) return null
+        if (visibleBlocks.isEmpty()) {
+            val clearCanvas = Canvas(output)
+            clearCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            return false
+        }
 
-        val output = Bitmap.createBitmap(
-            project.canvasWidth.coerceAtLeast(1),
-            project.canvasHeight.coerceAtLeast(1),
-            Bitmap.Config.ARGB_8888
-        )
         val canvas = Canvas(output)
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         val stageRect = stageRect(project)
+        val outputWidth = output.width
+        val outputHeight = output.height
+        val scaleX = outputWidth.coerceAtLeast(1).toFloat() / project.canvasWidth.coerceAtLeast(1).toFloat()
+        val scaleY = outputHeight.coerceAtLeast(1).toFloat() / project.canvasHeight.coerceAtLeast(1).toFloat()
+        canvas.save()
+        if (scaleX != 1f || scaleY != 1f) {
+            canvas.scale(scaleX, scaleY)
+        }
         var hasVisibleContent = false
         visibleBlocks.forEach { block ->
             block.frame.layers.forEach { layer ->
@@ -84,13 +120,10 @@ object WorkspaceCompositor {
                 drawLayerStage(layer, project, canvas, stageRect, paint)
             }
         }
+        canvas.restore()
 
         paint.alpha = 255
-        if (!hasVisibleContent) {
-            output.recycle()
-            return null
-        }
-        return output
+        return hasVisibleContent
     }
 
     fun refreshLayerStageCache(layer: Layer, project: AnimationProject) {

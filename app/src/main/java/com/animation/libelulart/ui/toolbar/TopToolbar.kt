@@ -1,6 +1,9 @@
 package com.animation.libelulart.ui.toolbar
 
 import android.graphics.Color as AndroidColor
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -49,7 +52,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.animation.libelulart.export.ExportDestinationKind
 import com.animation.libelulart.export.ExportFormat
+import com.animation.libelulart.export.PendingExportRequest
+import com.animation.libelulart.export.PreparedExportRequest
 import com.animation.libelulart.model.BrushShape
 import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.ui.theme.AccentPink
@@ -79,10 +85,42 @@ fun TopToolbar(
     var showPenPanel by remember { mutableStateOf(false) }
     var showBrushPanel by remember { mutableStateOf(false) }
     var showSettingsMenu by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showNewProjectDialog by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf(viewModel.project.name) }
     var newProjectText by remember { mutableStateOf("Nuevo Proyecto") }
+    var preparedExport by remember { mutableStateOf<PreparedExportRequest?>(null) }
+
+    val mp4DocumentLauncher = rememberLauncherForActivityResult(CreateDocument("video/mp4")) { uri ->
+        val pending = preparedExport
+        preparedExport = null
+        if (uri != null && pending != null) {
+            viewModel.startExport(pending, uri)
+        } else {
+            viewModel.onExportDestinationCancelled()
+        }
+    }
+
+    val gifDocumentLauncher = rememberLauncherForActivityResult(CreateDocument("image/gif")) { uri ->
+        val pending = preparedExport
+        preparedExport = null
+        if (uri != null && pending != null) {
+            viewModel.startExport(pending, uri)
+        } else {
+            viewModel.onExportDestinationCancelled()
+        }
+    }
+
+    val pngDirectoryLauncher = rememberLauncherForActivityResult(OpenDocumentTree()) { uri ->
+        val pending = preparedExport
+        preparedExport = null
+        if (uri != null && pending != null) {
+            viewModel.startExport(pending, uri)
+        } else {
+            viewModel.onExportDestinationCancelled()
+        }
+    }
 
     fun closeProPanels() {
         showPenPanel = false
@@ -106,8 +144,8 @@ fun TopToolbar(
             )
             when {
                 viewModel.isExporting -> Text("Exportando...", color = TextSecondary, fontSize = 10.sp)
-                viewModel.lastExportPath != null -> Text("Exportado ✓", color = AccentPink, fontSize = 10.sp)
-                viewModel.exportError != null -> Text("Error de export", color = Color(0xFFFF8A80), fontSize = 10.sp)
+                viewModel.lastExportLabel != null -> Text("Exportado: ${viewModel.lastExportLabel}", color = AccentPink, fontSize = 10.sp)
+                viewModel.exportError != null -> Text(viewModel.exportError ?: "Error de export", color = Color(0xFFFF8A80), fontSize = 10.sp)
             }
         }
 
@@ -286,23 +324,10 @@ fun TopToolbar(
 
                 HorizontalDivider()
                 DropdownMenuItem(
-                    text = { Text("Exportar MP4", color = TextPrimary) },
+                    text = { Text("Exportar...", color = TextPrimary) },
                     onClick = {
-                        viewModel.exportProject(ExportFormat.MP4_H264)
-                        showSettingsMenu = false
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text("Exportar PNG Sequence", color = TextPrimary) },
-                    onClick = {
-                        viewModel.exportProject(ExportFormat.PNG_SEQUENCE)
-                        showSettingsMenu = false
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text("Exportar GIF", color = TextPrimary) },
-                    onClick = {
-                        viewModel.exportProject(ExportFormat.GIF)
+                        viewModel.clearExportFeedback()
+                        showExportDialog = true
                         showSettingsMenu = false
                     }
                 )
@@ -371,6 +396,31 @@ fun TopToolbar(
             },
             dismissButton = {
                 TextButton(onClick = { showNewProjectDialog = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (showExportDialog) {
+        ExportDialog(
+            viewModel = viewModel,
+            onDismiss = {
+                preparedExport = null
+                showExportDialog = false
+            },
+            onConfirm = { pendingRequest: PendingExportRequest ->
+                val prepared = viewModel.prepareExport(pendingRequest) ?: return@ExportDialog
+                preparedExport = prepared
+                showExportDialog = false
+                when (prepared.destinationKind) {
+                    ExportDestinationKind.DOCUMENT -> {
+                        when (prepared.format) {
+                            ExportFormat.MP4_H264 -> mp4DocumentLauncher.launch(prepared.suggestedName)
+                            ExportFormat.GIF -> gifDocumentLauncher.launch(prepared.suggestedName)
+                            ExportFormat.PNG_SEQUENCE -> Unit
+                        }
+                    }
+                    ExportDestinationKind.DIRECTORY -> pngDirectoryLauncher.launch(null)
+                }
             }
         )
     }

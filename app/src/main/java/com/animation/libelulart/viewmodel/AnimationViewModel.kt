@@ -1,6 +1,7 @@
 package com.animation.libelulart.viewmodel
 
 import android.app.Application
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -21,8 +22,10 @@ import androidx.lifecycle.viewModelScope
 import com.animation.libelulart.data.project.ProjectFileRepository
 import com.animation.libelulart.data.project.ProjectSummary
 import com.animation.libelulart.export.AnimationExporter
-import com.animation.libelulart.export.ExportFormat
+import com.animation.libelulart.export.ExportRequestValidator
 import com.animation.libelulart.export.ExportRequest
+import com.animation.libelulart.export.PendingExportRequest
+import com.animation.libelulart.export.PreparedExportRequest
 import com.animation.libelulart.export.WorkspaceCompositor
 import com.animation.libelulart.model.AnimationProject
 import com.animation.libelulart.model.BrushShape
@@ -123,6 +126,18 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     // Timeline zoom controls the visual slot width for frame-based editing.
     var timelineViewport by mutableStateOf(TimelineViewportState())
         private set
+    var timelineOverviewScaleX by mutableStateOf(1f)
+        private set
+    var timelineOverviewScaleY by mutableStateOf(1f)
+        private set
+
+    fun updateTimelineOverviewScaleX(scale: Float) {
+        timelineOverviewScaleX = scale.coerceIn(0.22f, 1f)
+    }
+
+    fun updateTimelineOverviewScaleY(scale: Float) {
+        timelineOverviewScaleY = scale.coerceIn(0.35f, 1f)
+    }
 
     var currentSubFrameIndex by mutableIntStateOf(0)
         private set
@@ -149,7 +164,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     var isExporting by mutableStateOf(false)
         private set
-    var lastExportPath by mutableStateOf<String?>(null)
+    var lastExportLabel by mutableStateOf<String?>(null)
         private set
     var exportError by mutableStateOf<String?>(null)
         private set
@@ -1584,31 +1599,50 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             .sortedByDescending { it.updatedAt }
     }
 
-    fun exportProject(format: ExportFormat) {
+    fun prepareExport(request: PendingExportRequest): PreparedExportRequest? {
+        exportError = null
+        return ExportRequestValidator.prepare(request, getFrameCount())
+            .onFailure { error ->
+                exportError = error.message ?: "No se pudo preparar la exportación"
+            }
+            .getOrNull()
+    }
+
+    fun startExport(request: PreparedExportRequest, destinationUri: Uri) {
         if (isExporting) return
         isExporting = true
         exportError = null
-        lastExportPath = null
+        lastExportLabel = null
+
+        val finalizedRequest = ExportRequestValidator.finalize(request, destinationUri)
+            .onFailure { error ->
+                exportError = error.message ?: "Destino de exportación inválido"
+                isExporting = false
+            }
+            .getOrNull()
+            ?: return
 
         viewModelScope.launch {
-            val request = ExportRequest(
-                format = format,
-                projectName = project.name.replace("\\s+".toRegex(), "_").ifBlank { "project" },
-                fps = project.fps,
-                width = project.canvasWidth,
-                height = project.canvasHeight
-            )
-
             val result = withContext(Dispatchers.Default) {
-                animationExporter.export(project, request)
+                animationExporter.export(project, finalizedRequest)
             }
             if (result.success) {
-                lastExportPath = result.outputPath
+                lastExportLabel = result.displayName ?: request.suggestedName
             } else {
                 exportError = result.errorMessage ?: "Error desconocido exportando"
             }
             isExporting = false
         }
+    }
+
+    fun onExportDestinationCancelled() {
+        if (isExporting) return
+        exportError = null
+    }
+
+    fun clearExportFeedback() {
+        exportError = null
+        lastExportLabel = null
     }
 
     private fun scheduleAutosave() {

@@ -2,11 +2,11 @@ package com.animation.libelulart.export
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
-import java.io.File
 import java.nio.ByteBuffer
 
 class Mp4Exporter(private val context: Context) {
@@ -16,120 +16,128 @@ class Mp4Exporter(private val context: Context) {
             return ExportResult(success = false, errorMessage = "No hay frames para exportar")
         }
 
+        val destination = request.destination as? ExportDestination.Document
+            ?: return ExportResult(success = false, errorMessage = "El MP4 requiere elegir un archivo de destino")
+
         return runCatching {
-            val width = request.width
-            val height = request.height
+            val requestWidth = request.width.coerceAtLeast(1)
+            val requestHeight = request.height.coerceAtLeast(1)
+            val (width, height) = ExportSettingsResolver.normalizedEvenDimensions(requestWidth, requestHeight)
             val fps = request.fps.coerceAtLeast(1)
-            val rawTarget = (width.toLong() * height.toLong() * fps.toLong() / 2L).toInt()
-            val bitrate = rawTarget.coerceIn(2_000_000, 20_000_000)
+            val bitrate = ExportSettingsResolver.bitrateFor(request.quality)
 
-            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            val colorFormat = selectColorFormat(codec)
+            context.contentResolver.openFileDescriptor(destination.uri, "rwt")?.use { pfd ->
+                val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                val colorFormat = selectColorFormat(codec)
 
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            }
+                val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
+                    setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                }
 
-            val exportBase = context.getExternalFilesDir(null) ?: context.filesDir
-            val root = File(exportBase, "exports")
-            if (!root.exists()) root.mkdirs()
-            val output = File(root, "${request.projectName}_mp4_${System.currentTimeMillis()}.mp4")
+                val muxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                var codecStarted = false
+                var muxerStarted = false
+                try {
+                    codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    codec.start()
+                    codecStarted = true
 
-            val muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            var codecStarted = false
-            var muxerStarted = false
-            try {
-                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                codec.start()
-                codecStarted = true
+                    val bufferInfo = MediaCodec.BufferInfo()
+                    var trackIndex = -1
 
-                val bufferInfo = MediaCodec.BufferInfo()
-                var trackIndex = -1
+                    var frameIndex = 0
+                    while (frameIndex < frames.size) {
+                        val inputIndex = codec.dequeueInputBuffer(TIMEOUT_US)
+                        if (inputIndex >= 0) {
+                            val normalizedFrame = normalizeFrameBitmap(
+                                frame = frames[frameIndex],
+                                requestWidth = requestWidth,
+                                requestHeight = requestHeight,
+                                targetWidth = width,
+                                targetHeight = height
+                            )
 
-                var frameIndex = 0
-                while (frameIndex < frames.size) {
-                    val inputIndex = codec.dequeueInputBuffer(TIMEOUT_US)
-                    if (inputIndex >= 0) {
-                        val frame = frames[frameIndex]
-                        val scaled = if (frame.width != width || frame.height != height) {
-                            Bitmap.createScaledBitmap(frame, width, height, true)
-                        } else frame
+                            val yuv = toYuv420(normalizedFrame, colorFormat)
+                            val inputBuffer = codec.getInputBuffer(inputIndex) ?: ByteBuffer.allocate(0)
+                            inputBuffer.clear()
+                            inputBuffer.put(yuv)
 
-                        val yuv = toYuv420(scaled, colorFormat)
-                        val inputBuffer = codec.getInputBuffer(inputIndex) ?: ByteBuffer.allocate(0)
-                        inputBuffer.clear()
-                        inputBuffer.put(yuv)
+                            val ptsUs = frameIndex * 1_000_000L / fps
+                            codec.queueInputBuffer(inputIndex, 0, yuv.size, ptsUs, 0)
+                            if (normalizedFrame !== frames[frameIndex]) {
+                                normalizedFrame.recycle()
+                            }
+                            frameIndex++
+                        }
 
-                        val ptsUs = frameIndex * 1_000_000L / fps
-                        codec.queueInputBuffer(inputIndex, 0, yuv.size, ptsUs, 0)
-                        if (scaled !== frame) scaled.recycle()
-                        frameIndex++
-                    }
-
-                    val state = drainEncoder(codec, muxer, bufferInfo)
-                    if (state.newTrack != null && trackIndex < 0) {
-                        trackIndex = state.newTrack
-                        if (!muxerStarted) {
-                            muxer.start()
-                            muxerStarted = true
+                        val state = drainEncoder(codec, muxer, bufferInfo)
+                        if (state.newTrack != null && trackIndex < 0) {
+                            trackIndex = state.newTrack
+                            if (!muxerStarted) {
+                                muxer.start()
+                                muxerStarted = true
+                            }
+                        }
+                        if (state.hasData && muxerStarted && trackIndex >= 0) {
+                            muxer.writeSampleData(trackIndex, state.buffer!!, state.info!!)
                         }
                     }
-                    if (state.hasData && muxerStarted && trackIndex >= 0) {
-                        muxer.writeSampleData(trackIndex, state.buffer!!, state.info!!)
-                    }
-                }
 
-                // EOS
-                var eosQueued = false
-                while (!eosQueued) {
-                    val eosIndex = codec.dequeueInputBuffer(TIMEOUT_US)
-                    if (eosIndex >= 0) {
-                        val ptsUs = frames.size * 1_000_000L / fps
-                        codec.queueInputBuffer(eosIndex, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                        eosQueued = true
-                    }
-                }
-
-                var done = false
-                var idleIterations = 0
-                while (!done) {
-                    val state = drainEncoder(codec, muxer, bufferInfo)
-                    if (state.newTrack != null && trackIndex < 0) {
-                        trackIndex = state.newTrack
-                        if (!muxerStarted) {
-                            muxer.start()
-                            muxerStarted = true
+                    var eosQueued = false
+                    while (!eosQueued) {
+                        val eosIndex = codec.dequeueInputBuffer(TIMEOUT_US)
+                        if (eosIndex >= 0) {
+                            val ptsUs = frames.size * 1_000_000L / fps
+                            codec.queueInputBuffer(eosIndex, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            eosQueued = true
                         }
                     }
-                    if (state.hasData && muxerStarted && trackIndex >= 0) {
-                        muxer.writeSampleData(trackIndex, state.buffer!!, state.info!!)
-                        if (state.info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                            done = true
-                        }
-                        idleIterations = 0
-                    }
-                    if (state.tryAgainLater && !state.hasData) {
-                        idleIterations++
-                        if (idleIterations > 300) {
-                            throw IllegalStateException("Timeout drenando codificador MP4")
-                        }
-                    }
-                }
-            } finally {
-                if (codecStarted) {
-                    runCatching { codec.stop() }
-                }
-                runCatching { codec.release() }
-                if (muxerStarted) {
-                    runCatching { muxer.stop() }
-                }
-                runCatching { muxer.release() }
-            }
 
-            ExportResult(success = true, outputPath = output.absolutePath)
+                    var done = false
+                    var idleIterations = 0
+                    while (!done) {
+                        val state = drainEncoder(codec, muxer, bufferInfo)
+                        if (state.newTrack != null && trackIndex < 0) {
+                            trackIndex = state.newTrack
+                            if (!muxerStarted) {
+                                muxer.start()
+                                muxerStarted = true
+                            }
+                        }
+                        if (state.hasData && muxerStarted && trackIndex >= 0) {
+                            muxer.writeSampleData(trackIndex, state.buffer!!, state.info!!)
+                            if (state.info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                                done = true
+                            }
+                            idleIterations = 0
+                        }
+                        if (state.tryAgainLater && !state.hasData) {
+                            idleIterations++
+                            if (idleIterations > 300) {
+                                throw IllegalStateException("Timeout drenando codificador MP4")
+                            }
+                        }
+                    }
+                } finally {
+                    if (codecStarted) {
+                        runCatching { codec.stop() }
+                    }
+                    runCatching { codec.release() }
+                    if (muxerStarted) {
+                        runCatching { muxer.stop() }
+                    }
+                    runCatching { muxer.release() }
+                }
+            } ?: throw IllegalStateException("No se pudo abrir el archivo MP4 de destino")
+
+            ExportResult(
+                success = true,
+                outputUri = destination.uri.toString(),
+                displayName = request.suggestedName
+            )
         }.getOrElse {
             ExportResult(success = false, errorMessage = it.message)
         }
@@ -154,8 +162,7 @@ class Mp4Exporter(private val context: Context) {
                 DrainState(hasData = false, tryAgainLater = true)
             }
             outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                val format = codec.outputFormat
-                val track = muxer.addTrack(format)
+                val track = muxer.addTrack(codec.outputFormat)
                 DrainState(hasData = false, newTrack = track)
             }
             outputIndex >= 0 -> {
@@ -182,12 +189,39 @@ class Mp4Exporter(private val context: Context) {
 
     private fun selectColorFormat(codec: MediaCodec): Int {
         val capabilities = codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val supportedFormats = capabilities.colorFormats.toSet()
         val preferred = listOf(
             MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar,
             MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
         )
-        return preferred.firstOrNull { pref -> capabilities.colorFormats.contains(pref) }
-            ?: MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+        return preferred.firstOrNull(supportedFormats::contains)
+            ?: throw IllegalStateException("El dispositivo no soporta un formato YUV420 compatible para MP4")
+    }
+
+    private fun normalizeFrameBitmap(
+        frame: Bitmap,
+        requestWidth: Int,
+        requestHeight: Int,
+        targetWidth: Int,
+        targetHeight: Int
+    ): Bitmap {
+        val scaled = if (frame.width != requestWidth || frame.height != requestHeight) {
+            Bitmap.createScaledBitmap(frame, requestWidth, requestHeight, true)
+        } else {
+            frame
+        }
+
+        if (requestWidth == targetWidth && requestHeight == targetHeight) {
+            return scaled
+        }
+
+        val padded = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(padded)
+        canvas.drawBitmap(scaled, 0f, 0f, null)
+        if (scaled !== frame) {
+            scaled.recycle()
+        }
+        return padded
     }
 
     private fun toYuv420(bitmap: Bitmap, colorFormat: Int): ByteArray {
@@ -227,7 +261,6 @@ class Mp4Exporter(private val context: Context) {
                             out[vIndex++] = cv
                         }
                         else -> {
-                            // SemiPlanar / Flexible => NV12 (UV interleaved)
                             out[uvIndex++] = cu
                             out[uvIndex++] = cv
                         }

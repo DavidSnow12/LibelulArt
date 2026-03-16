@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -67,12 +68,15 @@ fun FrameThumbnail(
     frameIndex: Int = 0,
     durationUnits: Int = 1,
     frameSlotWidth: androidx.compose.ui.unit.Dp = BASE_FRAME_WIDTH,
+    frameHeight: androidx.compose.ui.unit.Dp = FRAME_HEIGHT,
     showResizeLeft: Boolean = false,
     showResizeRight: Boolean = false,
     blockWidthPx: Float,
     viewportScrollX: Float,
     viewportWidthPx: Float,
     blockLeftContentPx: Float,
+    renderOffsetX: Float = 0f,
+    isTransforming: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -144,7 +148,7 @@ fun FrameThumbnail(
             .offset(x = wiggleOffset)
             .scale(scale)
             .width(frameWidth)
-            .height(FRAME_HEIGHT)
+            .height(frameHeight)
             .clip(shape)
             .border(borderWidth, borderColor, shape)
             .background(bgColor)
@@ -174,22 +178,29 @@ fun FrameThumbnail(
         val contentStartPadding = if (showResizeLeft) HANDLE_WIDTH + 2.dp else 2.dp
         val contentEndPadding = if (showResizeRight) HANDLE_WIDTH + 2.dp else 2.dp
         val previewCardWidth = (frameSlotWidth - contentStartPadding - contentEndPadding).coerceAtLeast(24.dp)
-        val previewOffsetPx = with(density) {
+        val restingPreviewOffsetPx = with(density) {
             val contentStartPaddingPx = contentStartPadding.toPx()
             val contentEndPaddingPx = contentEndPadding.toPx()
             val previewCardWidthPx = previewCardWidth.toPx()
-            val contentWidthPx = (blockWidthPx - contentStartPaddingPx - contentEndPaddingPx).coerceAtLeast(previewCardWidthPx)
+            val contentWidthPx = (blockWidthPx - contentStartPaddingPx - contentEndPaddingPx)
+                .coerceAtLeast(previewCardWidthPx)
             val travelPx = (contentWidthPx - previewCardWidthPx).coerceAtLeast(0f)
-            if (durationUnits <= 1 || travelPx <= 0f) {
+            if (durationUnits <= 1 || travelPx <= 6f) {
                 0f
             } else {
                 val contentLeftPx = blockLeftContentPx + contentStartPaddingPx
-                val viewportCenterPx = viewportScrollX + (viewportWidthPx * 0.5f)
+                val viewportCenterPx = viewportScrollX - renderOffsetX + (viewportWidthPx * 0.5f)
                 // Move the preview based on how the viewport center travels across the long block.
                 val rawProgress = ((viewportCenterPx - contentLeftPx) / contentWidthPx).coerceIn(0f, 1f)
                 (rawProgress * travelPx).coerceIn(0f, travelPx)
             }
         }
+        val animatedPreviewOffsetPx by animateFloatAsState(
+            targetValue = restingPreviewOffsetPx,
+            animationSpec = if (isTransforming) snap() else tween(durationMillis = 90),
+            label = "previewOffset"
+        )
+        val previewOffsetPx = if (isTransforming) restingPreviewOffsetPx else animatedPreviewOffsetPx
 
         Box(
             modifier = Modifier

@@ -1,5 +1,6 @@
 package com.animation.libelulart.ui.timeline
 
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -30,16 +32,21 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -59,7 +66,6 @@ import com.animation.libelulart.model.TimelineBlock
 import com.animation.libelulart.timeline.TimelineActiveInteraction
 import com.animation.libelulart.timeline.TimelineBlockPlacement
 import com.animation.libelulart.timeline.TimelineGeometry
-import com.animation.libelulart.timeline.TimelineGestureMode
 import com.animation.libelulart.timeline.TimelineLayoutEngine
 import com.animation.libelulart.timeline.TimelineViewportState
 import com.animation.libelulart.ui.theme.AccentPink
@@ -71,8 +77,13 @@ import com.animation.libelulart.ui.theme.DividerColor
 import com.animation.libelulart.ui.theme.TextDimmed
 import com.animation.libelulart.ui.theme.TextPrimary
 import com.animation.libelulart.viewmodel.AnimationViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.hypot
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 private val RULER_HEIGHT = 34.dp
@@ -96,8 +107,24 @@ private val ONION_COLOR_PRESETS = listOf(
 private val BLOCK_DRAG_EXCLUSION = 18.dp
 private val TIMELINE_AUTO_SCROLL_EDGE = 44.dp
 private val TIMELINE_AUTO_SCROLL_STEP = 28.dp
-private const val TIMELINE_PAN_LOCK_SLOP_PX = 10f
-private const val TIMELINE_ZOOM_LOCK_SLOP = 0.035f
+private val TIMELINE_ZOOM_WHEEL_WIDTH = 34.dp
+private val TIMELINE_ZOOM_WHEEL_GAP = 8.dp
+private val TIMELINE_OVERVIEW_WHEEL_HEIGHT = 22.dp
+private val TIMELINE_OVERVIEW_WHEEL_TOP_GAP = 6.dp
+private const val TIMELINE_ZOOM_STEP_DEADZONE = 0.001f
+private const val TIMELINE_PAN_X_STEP_DEADZONE_PX = 0.12f
+private const val TIMELINE_PAN_Y_STEP_DEADZONE_PX = 0.18f
+private const val TIMELINE_PINCH_VERTICAL_PAN_FACTOR = 0.15f
+private const val TIMELINE_SCROLL_X_SMOOTHING = 0.72f
+private const val TIMELINE_SCROLL_Y_SMOOTHING = 0.42f
+private const val TIMELINE_ZOOM_SMOOTHING = 0.80f
+private const val TIMELINE_FLING_SAMPLE_WINDOW_MS = 90L
+private const val TIMELINE_FLING_MIN_SPEED_PX_PER_SEC = 1050f
+private const val TIMELINE_FLING_MAX_SPEED_PX_PER_SEC = 2200f
+private const val TIMELINE_FLING_STOP_SPEED_PX_PER_SEC = 90f
+private const val TIMELINE_FLING_FRICTION_PER_FRAME = 0.72f
+private const val TIMELINE_FLING_MAX_DURATION_MS = 200L
+private const val TIMELINE_MEANINGFUL_ZOOM_THRESHOLD = 0.035f
 private const val EXTRA_TIMELINE_COLUMNS = 6
 private const val EXTRA_TIMELINE_ROWS = 3
 
@@ -112,9 +139,25 @@ fun Timeline(
 ) {
     val timelineVersion = viewModel.timelineVersion
     val renderState = viewModel.getTimelineRenderState()
+    val density = LocalDensity.current
+    var fpsMenuExpanded by remember { mutableStateOf(false) }
+    var frameActionsMenuExpanded by remember { mutableStateOf(false) }
+    var onionMenuExpanded by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+    var gestureViewportOverride by remember { mutableStateOf<TimelineViewportState?>(null) }
+    var panFlingJob by remember { mutableStateOf<Job?>(null) }
+    val displayViewport = gestureViewportOverride ?: renderState.viewport
+    val displayRenderOffsetX = 0f
     val placements = renderState.placements
     val blocksById = viewModel.getBlocks().associateBy { it.id }
-    val frameSlotWidth = BASE_FRAME_WIDTH * viewModel.getTimelineFrameSlotMultiplier()
+    val overviewScaleX = viewModel.timelineOverviewScaleX.coerceIn(0.22f, 1f)
+    val overviewScaleY = viewModel.timelineOverviewScaleY.coerceIn(0.35f, 1f)
+    val frameSlotWidth = BASE_FRAME_WIDTH * timelineFrameSlotMultiplier(
+        fps = viewModel.project.fps,
+        zoom = displayViewport.zoom
+    ) * overviewScaleX
+    val rowHeight = TIMELINE_ROW_HEIGHT * overviewScaleY
+    val rowSpacing = TIMELINE_VERTICAL_SPACING * overviewScaleY
     val totalColumns = maxOf(
         viewModel.getFrameCount() + EXTRA_TIMELINE_COLUMNS,
         (placements.maxOfOrNull { it.timeIndex + viewModel.getBlockDurationUnits(it.blockId) } ?: 1) + 4
@@ -122,12 +165,157 @@ fun Timeline(
     val totalRows = maxOf(3, (placements.maxOfOrNull { it.laneIndex } ?: 0) + EXTRA_TIMELINE_ROWS)
     val contentWidth = (TIMELINE_GRID_PADDING * 2) + (frameSlotWidth * totalColumns)
     val contentHeight = (TIMELINE_GRID_PADDING * 2) +
-        (TIMELINE_ROW_HEIGHT * totalRows) +
-        (TIMELINE_VERTICAL_SPACING * (totalRows - 1).coerceAtLeast(0))
+        (rowHeight * totalRows) +
+        (rowSpacing * (totalRows - 1).coerceAtLeast(0))
+    val stopPanFling: (Boolean) -> Unit = { commitCurrent ->
+        val hadActiveFling = panFlingJob != null
+        panFlingJob?.cancel()
+        panFlingJob = null
+        if (commitCurrent && hadActiveFling) {
+            gestureViewportOverride?.let { flingViewport ->
+                viewModel.updateTimelineViewport(
+                    flingViewport.scrollX,
+                    flingViewport.scrollY,
+                    flingViewport.zoom
+                )
+            }
+            gestureViewportOverride = null
+        }
+    }
+    val cancelPanFling = { stopPanFling(true) }
+    DisposableEffect(Unit) {
+        onDispose {
+            stopPanFling(false)
+        }
+    }
+    val previewViewport: (TimelineViewportState) -> Unit = { nextViewport ->
+        gestureViewportOverride = nextViewport
+    }
+    val previewRenderOffsetX: (Float) -> Unit = { _ -> }
+    val commitViewport: (TimelineViewportState) -> Unit = { nextViewport ->
+        stopPanFling(false)
+        gestureViewportOverride = null
+        viewModel.updateTimelineViewport(nextViewport.scrollX, nextViewport.scrollY, nextViewport.zoom)
+    }
+    val startPanFling: (
+        TimelineViewportState,
+        Float,
+        Float,
+        Float,
+        Float,
+        Float
+    ) -> Unit = { startViewport, initialVelocityPxPerSec, flingContentWidthPx, flingContentHeightPx, flingViewportWidthPx, flingViewportHeightPx ->
+        stopPanFling(false)
+        val initialVelocity = initialVelocityPxPerSec
+            .coerceIn(-TIMELINE_FLING_MAX_SPEED_PX_PER_SEC, TIMELINE_FLING_MAX_SPEED_PX_PER_SEC)
+        if (abs(initialVelocity) < TIMELINE_FLING_MIN_SPEED_PX_PER_SEC) {
+            commitViewport(startViewport)
+        } else {
+            panFlingJob = coroutineScope.launch {
+                var animatedViewport = startViewport
+                var velocityPxPerSec = initialVelocity
+                val startFrameNanos = withFrameNanos { it }
+                var previousFrameNanos = startFrameNanos
+                gestureViewportOverride = animatedViewport
 
-    var fpsMenuExpanded by remember { mutableStateOf(false) }
-    var frameActionsMenuExpanded by remember { mutableStateOf(false) }
-    var onionMenuExpanded by remember { mutableStateOf(false) }
+                while (isActive) {
+                    val frameNanos = withFrameNanos { it }
+                    val elapsedMs = (frameNanos - startFrameNanos) / 1_000_000L
+                    if (elapsedMs >= TIMELINE_FLING_MAX_DURATION_MS) break
+
+                    val deltaMs = ((frameNanos - previousFrameNanos) / 1_000_000f).coerceAtLeast(1f)
+                    previousFrameNanos = frameNanos
+                    if (abs(velocityPxPerSec) < TIMELINE_FLING_STOP_SPEED_PX_PER_SEC) break
+
+                    val nextViewport = TimelineLayoutEngine.clampViewport(
+                        viewport = animatedViewport.copy(
+                            scrollX = animatedViewport.scrollX - (velocityPxPerSec * (deltaMs / 1000f))
+                        ),
+                        contentWidthPx = flingContentWidthPx,
+                        contentHeightPx = flingContentHeightPx,
+                        viewportWidthPx = flingViewportWidthPx,
+                        viewportHeightPx = flingViewportHeightPx
+                    )
+                    if (abs(nextViewport.scrollX - animatedViewport.scrollX) < 0.1f) break
+
+                    animatedViewport = nextViewport
+                    gestureViewportOverride = animatedViewport
+                    val decay = TIMELINE_FLING_FRICTION_PER_FRAME.pow(deltaMs / 16.6667f)
+                    velocityPxPerSec *= decay
+                }
+
+                panFlingJob = null
+                commitViewport(animatedViewport)
+            }
+        }
+    }
+    val currentViewportProvider = {
+        gestureViewportOverride ?: viewModel.timelineViewport
+    }
+    val currentRenderOffsetXProvider = {
+        0f
+    }
+    val applyHorizontalOverviewScale: (Float, Float) -> Unit = { requestedScale, bodyViewportWidthPx ->
+        stopPanFling(false)
+        gestureViewportOverride = null
+        val currentViewport = viewModel.timelineViewport
+        val currentScale = viewModel.timelineOverviewScaleX.coerceIn(0.22f, 1f)
+        val newScale = requestedScale.coerceIn(0.22f, 1f)
+        if (abs(newScale - currentScale) >= 0.0001f) {
+            val scaleFactor = newScale / currentScale
+            val paddingPx = with(density) { TIMELINE_GRID_PADDING.toPx() }
+            val viewportCenterX = bodyViewportWidthPx * 0.5f
+            val focusContentX = currentViewport.scrollX + viewportCenterX
+            val focusRelativeX = (focusContentX - paddingPx).coerceAtLeast(0f)
+            val newFocusContentX = paddingPx + (focusRelativeX * scaleFactor)
+            val baseFrameWidthPx = with(density) { BASE_FRAME_WIDTH.toPx() }
+            val newContentWidthPx = (paddingPx * 2f) +
+                (
+                    baseFrameWidthPx *
+                        timelineFrameSlotMultiplier(viewModel.project.fps, currentViewport.zoom) *
+                        newScale *
+                        totalColumns
+                    )
+            val maxScrollX = maxOf(0f, newContentWidthPx - bodyViewportWidthPx)
+            val newScrollX = (newFocusContentX - viewportCenterX).coerceIn(0f, maxScrollX)
+            viewModel.updateTimelineOverviewScaleX(newScale)
+            viewModel.updateTimelineViewport(
+                scrollX = newScrollX,
+                scrollY = currentViewport.scrollY,
+                zoom = currentViewport.zoom
+            )
+        }
+    }
+    val applyVerticalOverviewScale: (Float, Float) -> Unit = { requestedScale, bodyViewportHeightPx ->
+        stopPanFling(false)
+        gestureViewportOverride = null
+        val currentViewport = viewModel.timelineViewport
+        val currentScale = viewModel.timelineOverviewScaleY.coerceIn(0.35f, 1f)
+        val newScale = requestedScale.coerceIn(0.35f, 1f)
+        if (abs(newScale - currentScale) >= 0.0001f) {
+            val scaleFactor = newScale / currentScale
+            val paddingPx = with(density) { TIMELINE_GRID_PADDING.toPx() }
+            val viewportCenterY = bodyViewportHeightPx * 0.5f
+            val focusContentY = currentViewport.scrollY + viewportCenterY
+            val focusRelativeY = (focusContentY - paddingPx).coerceAtLeast(0f)
+            val newFocusContentY = paddingPx + (focusRelativeY * scaleFactor)
+            val rowHeightPx = with(density) { TIMELINE_ROW_HEIGHT.toPx() } * newScale
+            val rowSpacingPx = with(density) { TIMELINE_VERTICAL_SPACING.toPx() } * newScale
+            val newContentHeightPx = (paddingPx * 2f) +
+                (rowHeightPx * totalRows) +
+                (rowSpacingPx * (totalRows - 1).coerceAtLeast(0))
+            val maxScrollY = maxOf(0f, newContentHeightPx - bodyViewportHeightPx)
+            val centeredScrollY = (newFocusContentY - viewportCenterY).coerceIn(0f, maxScrollY)
+            val keepTopPinned = currentViewport.scrollY <= paddingPx
+            val newScrollY = if (keepTopPinned) 0f else centeredScrollY
+            viewModel.updateTimelineOverviewScaleY(newScale)
+            viewModel.updateTimelineViewport(
+                scrollX = currentViewport.scrollX,
+                scrollY = newScrollY,
+                zoom = currentViewport.zoom
+            )
+        }
+    }
 
     val toggleFpsMenu = {
         fpsMenuExpanded = !fpsMenuExpanded
@@ -166,29 +354,76 @@ fun Timeline(
             onDismissFrameActionsMenu = { frameActionsMenuExpanded = false },
             onDismissFpsMenu = { fpsMenuExpanded = false }
         )
-        TimelineRuler(
-            viewModel = viewModel,
-            totalColumns = totalColumns,
-            contentWidth = contentWidth,
-            frameSlotWidth = frameSlotWidth,
-            viewport = renderState.viewport,
-            modifier = Modifier.fillMaxWidth().height(RULER_HEIGHT).background(DarkBackground)
-        )
-        TimelineSurface(
-            viewModel = viewModel,
-            blocksById = blocksById,
-            placements = placements,
-            totalColumns = totalColumns,
-            totalRows = totalRows,
-            frameSlotWidth = frameSlotWidth,
-            contentWidth = contentWidth,
-            contentHeight = contentHeight,
-            viewport = renderState.viewport,
-            modifier = Modifier.fillMaxWidth().weight(1f).background(DarkPanel)
-        )
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            val bodyAreaWidth = maxWidth - TIMELINE_ZOOM_WHEEL_WIDTH - TIMELINE_ZOOM_WHEEL_GAP
+            val overviewWheelWidth = (bodyAreaWidth * 0.42f).coerceAtLeast(132.dp)
+            val overviewWheelStart = (bodyAreaWidth - overviewWheelWidth) / 2
+            val bodyViewportWidthPx = with(density) {
+                (maxWidth - TIMELINE_ZOOM_WHEEL_WIDTH - TIMELINE_ZOOM_WHEEL_GAP).toPx().coerceAtLeast(1f)
+            }
+            val bodyViewportHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
+            Row(modifier = Modifier.fillMaxSize()) {
+                Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    TimelineRuler(
+                        viewModel = viewModel,
+                        totalColumns = totalColumns,
+                        contentWidth = contentWidth,
+                        frameSlotWidth = frameSlotWidth,
+                        viewport = displayViewport,
+                        currentViewportProvider = currentViewportProvider,
+                        renderOffsetX = displayRenderOffsetX,
+                        currentRenderOffsetXProvider = currentRenderOffsetXProvider,
+                        onPreviewViewport = previewViewport,
+                        onPreviewRenderOffsetX = previewRenderOffsetX,
+                        onCommitViewport = commitViewport,
+                        onStartPanFling = startPanFling,
+                        onCancelPanFling = cancelPanFling,
+                        modifier = Modifier.fillMaxWidth().height(RULER_HEIGHT).background(DarkBackground)
+                    )
+                    TimelineSurface(
+                        viewModel = viewModel,
+                        blocksById = blocksById,
+                        placements = placements,
+                        totalColumns = totalColumns,
+                        totalRows = totalRows,
+                        frameSlotWidth = frameSlotWidth,
+                        rowHeight = rowHeight,
+                        rowSpacing = rowSpacing,
+                        contentWidth = contentWidth,
+                        contentHeight = contentHeight,
+                        viewport = displayViewport,
+                        currentViewportProvider = currentViewportProvider,
+                        renderOffsetX = displayRenderOffsetX,
+                        currentRenderOffsetXProvider = currentRenderOffsetXProvider,
+                        onPreviewViewport = previewViewport,
+                        onPreviewRenderOffsetX = previewRenderOffsetX,
+                        onCommitViewport = commitViewport,
+                        onStartPanFling = startPanFling,
+                        onCancelPanFling = cancelPanFling,
+                        shouldCommitViewportClamp = gestureViewportOverride == null,
+                        modifier = Modifier.fillMaxWidth().weight(1f).background(DarkPanel)
+                    )
+                }
+                Spacer(modifier = Modifier.width(TIMELINE_ZOOM_WHEEL_GAP))
+                TimelineZoomWheel(
+                    scale = overviewScaleX,
+                    onScaleChange = { applyHorizontalOverviewScale(it, bodyViewportWidthPx) },
+                    modifier = Modifier
+                        .width(TIMELINE_ZOOM_WHEEL_WIDTH)
+                        .fillMaxHeight()
+                )
+            }
+        }
         TimelineFooter(
             timestamp = viewModel.getTimestamp(),
             fps = viewModel.project.fps,
+            verticalScale = overviewScaleY,
+            onVerticalScaleChange = {
+                applyVerticalOverviewScale(
+                    it,
+                    with(density) { timelineHeight.toPx().coerceAtLeast(1f) }
+                )
+            },
             onToggleFpsMenu = toggleFpsMenu
         )
     }
@@ -491,6 +726,14 @@ private fun TimelineRuler(
     contentWidth: Dp,
     frameSlotWidth: Dp,
     viewport: TimelineViewportState,
+    currentViewportProvider: () -> TimelineViewportState,
+    renderOffsetX: Float,
+    currentRenderOffsetXProvider: () -> Float,
+    onPreviewViewport: (TimelineViewportState) -> Unit,
+    onPreviewRenderOffsetX: (Float) -> Unit,
+    onCommitViewport: (TimelineViewportState) -> Unit,
+    onStartPanFling: (TimelineViewportState, Float, Float, Float, Float, Float) -> Unit,
+    onCancelPanFling: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -511,11 +754,17 @@ private fun TimelineRuler(
             contentHeightPx = with(density) { RULER_HEIGHT.toPx() },
             viewportWidthPx = viewportWidthPx,
             viewportHeightPx = with(density) { RULER_HEIGHT.toPx() },
-            allowVerticalPan = false
+            allowVerticalPan = false,
+            onPreviewViewport = onPreviewViewport,
+            onPreviewRenderOffsetX = onPreviewRenderOffsetX,
+            onCommitViewport = onCommitViewport,
+            onStartPanFling = onStartPanFling,
+            onCancelPanFling = onCancelPanFling
         )
-        val playheadX = paddingPx + ((viewModel.getEffectivePlayheadSlot() + 0.5f) * slotWidthPx) - viewport.scrollX
-        val firstVisibleColumn = ((viewport.scrollX - paddingPx) / slotWidthPx).toInt().coerceAtLeast(0)
-        val lastVisibleColumn = ceil((viewport.scrollX + viewportWidthPx - paddingPx) / slotWidthPx)
+        val effectiveScrollX = viewport.scrollX - renderOffsetX
+        val playheadX = paddingPx + ((viewModel.getEffectivePlayheadSlot() + 0.5f) * slotWidthPx) - effectiveScrollX
+        val firstVisibleColumn = ((effectiveScrollX - paddingPx) / slotWidthPx).toInt().coerceAtLeast(0)
+        val lastVisibleColumn = ceil((effectiveScrollX + viewportWidthPx - paddingPx) / slotWidthPx)
             .toInt().coerceAtMost(totalColumns - 1)
 
         Box(
@@ -526,21 +775,24 @@ private fun TimelineRuler(
                     awaitEachGesture {
                         val downEvent = awaitPointerEvent(PointerEventPass.Initial)
                         val down = downEvent.changes.firstOrNull { it.pressed } ?: return@awaitEachGesture
+                        onCancelPanFling()
                         val pointerId = down.id
                         val startPosition = down.position
                         val dynamicMaxSlot = (latestTotalColumns - 1).coerceAtLeast(0).toFloat()
                         viewModel.clearStaleTimelineInteractionLock()
 
-                        val viewportNow = viewModel.timelineViewport
+                        val viewportNow = currentViewportProvider()
+                        val renderOffsetNow = currentRenderOffsetXProvider()
                         val playheadCenterViewportX =
-                            paddingPx + ((viewModel.getEffectivePlayheadSlot() + 0.5f) * slotWidthPx) - viewportNow.scrollX
+                            paddingPx + ((viewModel.getEffectivePlayheadSlot() + 0.5f) * slotWidthPx) -
+                                (viewportNow.scrollX - renderOffsetNow)
                         val playheadHit = abs(startPosition.x - playheadCenterViewportX) <= (playheadHitWidthPx * 0.5f)
 
                         if (playheadHit) {
                             val anchorPx = playheadCenterViewportX - startPosition.x
                             val startSlot = TimelineLayoutEngine.clampSlot(
                                 TimelineLayoutEngine.playheadSlotFromContentX(
-                                contentX = viewportNow.scrollX + playheadCenterViewportX,
+                                contentX = viewportNow.scrollX + playheadCenterViewportX - renderOffsetNow,
                                 geometry = playheadGeometry
                                 ),
                                 dynamicMaxSlot
@@ -557,12 +809,13 @@ private fun TimelineRuler(
                                     val event = awaitPointerEvent(PointerEventPass.Initial)
                                     val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                                     if (!change.pressed) break
-                                    val liveViewport = viewModel.timelineViewport
+                                    val liveViewport = currentViewportProvider()
+                                    val liveRenderOffset = currentRenderOffsetXProvider()
                                     val liveAnchor = viewModel.timelineScrubSession?.playheadDragAnchorPx ?: anchorPx
                                     val playheadCenterX = change.position.x + liveAnchor
                                     val slot = TimelineLayoutEngine.clampSlot(
                                         TimelineLayoutEngine.playheadSlotFromContentX(
-                                            contentX = liveViewport.scrollX + playheadCenterX,
+                                            contentX = liveViewport.scrollX + playheadCenterX - liveRenderOffset,
                                             geometry = playheadGeometry
                                         ),
                                         dynamicMaxSlot
@@ -587,10 +840,11 @@ private fun TimelineRuler(
                             val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                             if (!change.pressed) {
                                 if (!moved) {
-                                    val tapViewport = viewModel.timelineViewport
+                                    val tapViewport = currentViewportProvider()
+                                    val tapRenderOffset = currentRenderOffsetXProvider()
                                     val slot = TimelineLayoutEngine.clampSlot(
                                         TimelineLayoutEngine.playheadSlotFromContentX(
-                                            contentX = tapViewport.scrollX + change.position.x,
+                                            contentX = tapViewport.scrollX + change.position.x - tapRenderOffset,
                                             geometry = playheadGeometry
                                         ),
                                         dynamicMaxSlot
@@ -609,12 +863,12 @@ private fun TimelineRuler(
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 for (column in firstVisibleColumn..lastVisibleColumn) {
-                    val x = paddingPx + (column * slotWidthPx) - viewport.scrollX
+                    val x = paddingPx + (column * slotWidthPx) - effectiveScrollX
                     drawLine(DividerColor.copy(alpha = 0.28f), Offset(x, 0f), Offset(x, size.height), 1f)
                 }
             }
             for (column in firstVisibleColumn..lastVisibleColumn) {
-                val screenX = paddingPx + (column * slotWidthPx) - viewport.scrollX
+                val screenX = paddingPx + (column * slotWidthPx) - effectiveScrollX
                 Box(
                     modifier = Modifier.offset { IntOffset(screenX.roundToInt(), 0) }.width(frameSlotWidth).fillMaxSize(),
                     contentAlignment = Alignment.Center
@@ -656,16 +910,27 @@ private fun TimelineSurface(
     totalColumns: Int,
     totalRows: Int,
     frameSlotWidth: Dp,
+    rowHeight: Dp,
+    rowSpacing: Dp,
     contentWidth: Dp,
     contentHeight: Dp,
     viewport: TimelineViewportState,
+    currentViewportProvider: () -> TimelineViewportState,
+    renderOffsetX: Float,
+    currentRenderOffsetXProvider: () -> Float,
+    onPreviewViewport: (TimelineViewportState) -> Unit,
+    onPreviewRenderOffsetX: (Float) -> Unit,
+    onCommitViewport: (TimelineViewportState) -> Unit,
+    onStartPanFling: (TimelineViewportState, Float, Float, Float, Float, Float) -> Unit,
+    onCancelPanFling: () -> Unit,
+    shouldCommitViewportClamp: Boolean,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
     val paddingPx = with(density) { TIMELINE_GRID_PADDING.toPx() }
     val slotWidthPx = with(density) { frameSlotWidth.toPx() }
-    val rowHeightPx = with(density) { TIMELINE_ROW_HEIGHT.toPx() }
-    val rowSpacingPx = with(density) { TIMELINE_VERTICAL_SPACING.toPx() }
+    val rowHeightPx = with(density) { rowHeight.toPx() }
+    val rowSpacingPx = with(density) { rowSpacing.toPx() }
     val contentWidthPx = with(density) { contentWidth.toPx() }
     val contentHeightPx = with(density) { contentHeight.toPx() }
     val geometry = TimelineGeometry(slotWidthPx, rowHeightPx, rowSpacingPx, paddingPx)
@@ -685,10 +950,15 @@ private fun TimelineSurface(
             contentHeightPx = contentHeightPx,
             viewportWidthPx = viewportWidthPx,
             viewportHeightPx = viewportHeightPx,
-            allowVerticalPan = true
+            allowVerticalPan = true,
+            onPreviewViewport = onPreviewViewport,
+            onPreviewRenderOffsetX = onPreviewRenderOffsetX,
+            onCommitViewport = onCommitViewport,
+            onStartPanFling = onStartPanFling,
+            onCancelPanFling = onCancelPanFling
         )
 
-        LaunchedEffect(contentWidthPx, contentHeightPx, viewportWidthPx, viewportHeightPx, viewport) {
+        LaunchedEffect(contentWidthPx, contentHeightPx, viewportWidthPx, viewportHeightPx, viewport, shouldCommitViewportClamp) {
             val clamped = TimelineLayoutEngine.clampViewport(
                 viewport = viewport,
                 contentWidthPx = contentWidthPx,
@@ -696,15 +966,16 @@ private fun TimelineSurface(
                 viewportWidthPx = viewportWidthPx,
                 viewportHeightPx = viewportHeightPx
             )
-            if (clamped != viewport) {
+            if (shouldCommitViewportClamp && clamped != viewport) {
                 viewModel.updateTimelineViewport(clamped.scrollX, clamped.scrollY, clamped.zoom)
             }
         }
 
-        val playheadX = paddingPx + ((viewModel.getEffectivePlayheadSlot() + 0.5f) * slotWidthPx) - viewport.scrollX
+        val effectiveScrollX = viewport.scrollX - renderOffsetX
+        val playheadX = paddingPx + ((viewModel.getEffectivePlayheadSlot() + 0.5f) * slotWidthPx) - effectiveScrollX
         val rowStep = rowHeightPx + rowSpacingPx
-        val firstVisibleColumn = ((viewport.scrollX - paddingPx) / slotWidthPx).toInt().coerceAtLeast(0)
-        val lastVisibleColumn = ceil((viewport.scrollX + viewportWidthPx - paddingPx) / slotWidthPx)
+        val firstVisibleColumn = ((effectiveScrollX - paddingPx) / slotWidthPx).toInt().coerceAtLeast(0)
+        val lastVisibleColumn = ceil((effectiveScrollX + viewportWidthPx - paddingPx) / slotWidthPx)
             .toInt().coerceAtMost(totalColumns)
         val firstVisibleRow = ((viewport.scrollY - paddingPx) / rowStep).toInt().coerceAtLeast(0)
         val lastVisibleRow = ceil((viewport.scrollY + viewportHeightPx - paddingPx) / rowStep)
@@ -718,12 +989,14 @@ private fun TimelineSurface(
                     awaitEachGesture {
                         val downEvent = awaitPointerEvent(PointerEventPass.Initial)
                         val down = downEvent.changes.firstOrNull { it.pressed } ?: return@awaitEachGesture
+                        onCancelPanFling()
                         val pointerId = down.id
                         val startViewportPosition = down.position
                         val dynamicMaxSlot = (latestTotalColumns - 1).coerceAtLeast(0).toFloat()
                         viewModel.clearStaleTimelineInteractionLock()
-                        val startViewport = viewModel.timelineViewport
-                        val downContentX = startViewport.scrollX + startViewportPosition.x
+                        val startViewport = currentViewportProvider()
+                        val startRenderOffsetX = currentRenderOffsetXProvider()
+                        val downContentX = startViewport.scrollX + startViewportPosition.x - startRenderOffsetX
                         val downContentY = startViewport.scrollY + startViewportPosition.y
                         val downHit = TimelineLayoutEngine.hitTestBlock(
                             placements = latestPlacements,
@@ -783,7 +1056,7 @@ private fun TimelineSurface(
                                     if (!change.pressed) break
                                     if (event.changes.count { it.pressed } >= 2) break
 
-                                    var liveViewport = viewModel.timelineViewport
+                                    var liveViewport = currentViewportProvider()
                                     val autoScroll = TimelineLayoutEngine.computeAutoScrollDelta(
                                         pointerViewportX = change.position.x,
                                         pointerViewportY = change.position.y,
@@ -799,10 +1072,11 @@ private fun TimelineSurface(
                                             scrollY = liveViewport.scrollY,
                                             zoom = liveViewport.zoom
                                         )
-                                        liveViewport = viewModel.timelineViewport
+                                        liveViewport = currentViewportProvider()
                                     }
 
-                                    val pointerContentX = liveViewport.scrollX + change.position.x
+                                    val pointerContentX =
+                                        liveViewport.scrollX + change.position.x - currentRenderOffsetXProvider()
                                     viewModel.updateBlockResize(pointerContentX, slotWidthPx)
                                     change.consume()
                                 }
@@ -845,8 +1119,9 @@ private fun TimelineSurface(
                                         break
                                     }
 
-                                    val liveViewport = viewModel.timelineViewport
-                                    val pointerContentX = liveViewport.scrollX + change.position.x
+                                    val liveViewport = currentViewportProvider()
+                                    val pointerContentX =
+                                        liveViewport.scrollX + change.position.x - currentRenderOffsetXProvider()
                                     val pointerContentY = liveViewport.scrollY + change.position.y
                                     val targetLeft = pointerContentX - pointerOffsetInBlock.x
                                     val targetTop = pointerContentY - pointerOffsetInBlock.y
@@ -903,10 +1178,11 @@ private fun TimelineSurface(
                             val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                             if (!change.pressed) {
                                 if (!moved) {
-                                    val liveViewport = viewModel.timelineViewport
+                                    val liveViewport = currentViewportProvider()
+                                    val liveRenderOffsetX = currentRenderOffsetXProvider()
                                     val slot = TimelineLayoutEngine.clampSlot(
                                         TimelineLayoutEngine.playheadSlotFromContentX(
-                                            contentX = liveViewport.scrollX + change.position.x,
+                                            contentX = liveViewport.scrollX + change.position.x - liveRenderOffsetX,
                                             geometry = geometry
                                         ),
                                         dynamicMaxSlot
@@ -923,9 +1199,11 @@ private fun TimelineSurface(
                     }
                 }
         ) {
+            val isTimelineTransforming =
+                viewModel.activeTimelineInteraction == TimelineActiveInteraction.TRANSFORM_2_FINGERS
             Canvas(modifier = Modifier.fillMaxSize()) {
                 for (column in firstVisibleColumn..lastVisibleColumn) {
-                    val x = paddingPx + (column * slotWidthPx) - viewport.scrollX
+                    val x = paddingPx + (column * slotWidthPx) - effectiveScrollX
                     drawLine(
                         color = DividerColor.copy(alpha = if (column == viewModel.currentFrameIndex) 0.56f else 0.22f),
                         start = Offset(x, 0f),
@@ -961,14 +1239,16 @@ private fun TimelineSurface(
                     val block = blocksById[placement.blockId]
                     if (block != null) {
                         val blockLeftPx = TimelineLayoutEngine.blockLeftPx(placement, geometry)
-                        val blockTopPx = TimelineLayoutEngine.blockTopPx(placement, geometry)
-                        val blockRightPx = blockLeftPx + (viewModel.getBlockDurationUnits(block.id) * slotWidthPx)
-                        val blockBottomPx = blockTopPx + rowHeightPx
-                        val shouldCull = viewModel.activeTimelineInteraction != TimelineActiveInteraction.BLOCK_RESIZE
-                        val isVisible = !shouldCull ||
-                            (
-                                blockRightPx >= viewport.scrollX - slotWidthPx &&
-                                    blockLeftPx <= viewport.scrollX + viewportWidthPx + slotWidthPx &&
+                    val blockTopPx = TimelineLayoutEngine.blockTopPx(placement, geometry)
+                    val blockRightPx = blockLeftPx + (viewModel.getBlockDurationUnits(block.id) * slotWidthPx)
+                    val blockBottomPx = blockTopPx + rowHeightPx
+                    val shouldCull =
+                        viewModel.activeTimelineInteraction != TimelineActiveInteraction.BLOCK_RESIZE &&
+                            !isTimelineTransforming
+                    val isVisible = !shouldCull ||
+                        (
+                            blockRightPx >= effectiveScrollX - slotWidthPx &&
+                                    blockLeftPx <= effectiveScrollX + viewportWidthPx + slotWidthPx &&
                                     blockBottomPx >= viewport.scrollY - rowHeightPx &&
                                     blockTopPx <= viewport.scrollY + viewportHeightPx + rowHeightPx
                                 )
@@ -980,8 +1260,11 @@ private fun TimelineSurface(
                                 placement = placement,
                                 geometry = geometry,
                                 frameSlotWidth = frameSlotWidth,
+                                rowHeight = rowHeight,
                                 viewport = viewport,
-                                viewportWidthPx = viewportWidthPx
+                                viewportWidthPx = viewportWidthPx,
+                                renderOffsetX = renderOffsetX,
+                                isTransforming = isTimelineTransforming
                             )
                         }
                     }
@@ -998,11 +1281,14 @@ private fun TimelineBlockCard(
     placement: TimelineBlockPlacement,
     geometry: TimelineGeometry,
     frameSlotWidth: Dp,
+    rowHeight: Dp,
     viewport: TimelineViewportState,
-    viewportWidthPx: Float
+    viewportWidthPx: Float,
+    renderOffsetX: Float,
+    isTransforming: Boolean
 ) {
     val blockLeftContentPx = TimelineLayoutEngine.blockLeftPx(placement, geometry)
-    val baseLeftPx = TimelineLayoutEngine.blockLeftPx(placement, geometry) - viewport.scrollX
+    val baseLeftPx = TimelineLayoutEngine.blockLeftPx(placement, geometry) - (viewport.scrollX - renderOffsetX)
     val baseTopPx = TimelineLayoutEngine.blockTopPx(placement, geometry) - viewport.scrollY
     val isSelected = viewModel.currentBlockId == block.id
     val durationUnits = viewModel.getBlockDurationUnits(block.id)
@@ -1018,7 +1304,7 @@ private fun TimelineBlockCard(
                 )
             }
     ) {
-        Box(modifier = Modifier.height(TIMELINE_ROW_HEIGHT)) {
+        Box(modifier = Modifier.height(rowHeight)) {
             FrameThumbnail(
                 previewKey = viewModel.getBlockPreviewCacheKey(block.id),
                 bitmapProvider = { viewModel.renderBlockComposite(block.id) },
@@ -1027,11 +1313,14 @@ private fun TimelineBlockCard(
                 frameIndex = placement.timeIndex,
                 durationUnits = durationUnits,
                 frameSlotWidth = frameSlotWidth,
+                frameHeight = rowHeight,
                 showResizeRight = true,
                 blockWidthPx = blockWidthPx,
                 viewportScrollX = viewport.scrollX,
                 viewportWidthPx = viewportWidthPx,
                 blockLeftContentPx = blockLeftContentPx,
+                renderOffsetX = renderOffsetX,
+                isTransforming = isTransforming,
                 onClick = {},
             )
 
@@ -1067,22 +1356,30 @@ private fun rememberTimelineTransformModifier(
     contentHeightPx: Float,
     viewportWidthPx: Float,
     viewportHeightPx: Float,
-    allowVerticalPan: Boolean
+    allowVerticalPan: Boolean,
+    onPreviewViewport: (TimelineViewportState) -> Unit,
+    onPreviewRenderOffsetX: (Float) -> Unit,
+    onCommitViewport: (TimelineViewportState) -> Unit,
+    onStartPanFling: (TimelineViewportState, Float, Float, Float, Float, Float) -> Unit,
+    onCancelPanFling: () -> Unit
 ): Modifier {
     val currentViewport by rememberUpdatedState(viewport)
-    val updateViewport by rememberUpdatedState(viewModel::updateTimelineViewport)
+    val previewViewport by rememberUpdatedState(onPreviewViewport)
+    val previewRenderOffsetX by rememberUpdatedState(onPreviewRenderOffsetX)
+    val commitViewport by rememberUpdatedState(onCommitViewport)
+    val startPanFling by rememberUpdatedState(onStartPanFling)
+    val cancelPanFling by rememberUpdatedState(onCancelPanFling)
     val beginTimelineTransform by rememberUpdatedState(viewModel::beginTimelineTransform)
     val endTimelineTransform by rememberUpdatedState(viewModel::endTimelineTransform)
 
     return Modifier.pointerInput(contentWidthPx, contentHeightPx, viewportWidthPx, viewportHeightPx, allowVerticalPan) {
         awaitEachGesture {
             val activePointers = mutableMapOf<PointerId, Offset>()
-            var previousCentroid: Offset? = null
-            var previousSpan: Float? = null
+            val motionSamples = ArrayDeque<TimelineMotionSample>()
             var gestureViewport = currentViewport
-            var gestureContentWidthPx = contentWidthPx
-            var gestureMode = TimelineGestureMode.NONE
             var ownsTransform = false
+            var didTransform = false
+            var lastCentroid: Offset? = null
 
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Main)
@@ -1097,113 +1394,351 @@ private fun rememberTimelineTransformModifier(
                 if (activePointers.size >= 2) {
                     if (!ownsTransform) {
                         if (!beginTimelineTransform()) {
-                            previousCentroid = null
-                            previousSpan = null
                             continue
                         }
                         ownsTransform = true
+                        cancelPanFling()
                     }
+
                     val centroid = activePointers.values.fold(Offset.Zero) { acc, offset -> acc + offset } /
                         activePointers.size.toFloat()
-                    val span = TimelineLayoutEngine.averageDistanceToCentroid(activePointers.values, centroid)
-                    val lastCentroid = previousCentroid
-                    val lastSpan = previousSpan
-                    if (lastCentroid != null && lastSpan != null) {
-                        val centroidDelta = centroid - lastCentroid
-                        val panDistance = centroidDelta.getDistance()
-                        val zoomChange = span / lastSpan
-                        val zoomDelta = abs(1f - zoomChange)
-
-                        if (gestureMode == TimelineGestureMode.NONE) {
-                            val panScore = panDistance / TIMELINE_PAN_LOCK_SLOP_PX
-                            val zoomScore = zoomDelta / TIMELINE_ZOOM_LOCK_SLOP
-                            gestureMode = when {
-                                zoomScore > 1f && zoomScore >= panScore -> TimelineGestureMode.ZOOM_LOCKED
-                                panScore > 1f -> TimelineGestureMode.PAN_LOCKED
-                                else -> TimelineGestureMode.NONE
-                            }
-                        }
-
-                        val updatedViewport = when (gestureMode) {
-                            TimelineGestureMode.PAN_LOCKED -> {
-                                TimelineLayoutEngine.clampViewport(
-                                    viewport = TimelineViewportState(
-                                        scrollX = gestureViewport.scrollX + (lastCentroid.x - centroid.x),
-                                        scrollY = if (allowVerticalPan) gestureViewport.scrollY + (lastCentroid.y - centroid.y) else gestureViewport.scrollY,
-                                        zoom = gestureViewport.zoom
-                                    ),
-                                    contentWidthPx = gestureContentWidthPx,
-                                    contentHeightPx = contentHeightPx,
-                                    viewportWidthPx = viewportWidthPx,
-                                    viewportHeightPx = viewportHeightPx
-                                )
-                            }
-
-                            TimelineGestureMode.ZOOM_LOCKED -> {
-                                val transformed = TimelineLayoutEngine.transformViewport(
-                                    viewport = gestureViewport,
-                                    previousCentroid = lastCentroid,
-                                    currentCentroid = centroid,
-                                    zoomChange = zoomChange,
-                                    contentWidthPx = gestureContentWidthPx,
-                                    contentHeightPx = contentHeightPx,
-                                    viewportWidthPx = viewportWidthPx,
-                                    viewportHeightPx = viewportHeightPx,
-                                    allowVerticalPan = allowVerticalPan
-                                )
-                                val widthScale = transformed.zoom / gestureViewport.zoom.coerceAtLeast(0.35f)
-                                gestureContentWidthPx *= widthScale
-                                transformed
-                            }
-
-                            TimelineGestureMode.NONE -> gestureViewport
-                        }
-
-                        if (gestureMode != TimelineGestureMode.NONE && updatedViewport != gestureViewport) {
-                            gestureViewport = updatedViewport
-                            updateViewport(updatedViewport.scrollX, updatedViewport.scrollY, updatedViewport.zoom)
-                            event.changes.filter { it.pressed }.forEach { it.consume() }
-                        }
+                    if (lastCentroid == null) {
+                        lastCentroid = centroid
+                        motionSamples.clear()
+                        recordTimelineMotionSample(motionSamples, SystemClock.uptimeMillis(), centroid)
+                        continue
                     }
-                    previousCentroid = centroid
-                    previousSpan = span
+
+                    val panDeltaX = applyPanDeadzone(centroid.x - lastCentroid!!.x, TIMELINE_PAN_X_STEP_DEADZONE_PX)
+                    val panDeltaY = if (allowVerticalPan) {
+                        applyPanDeadzone(centroid.y - lastCentroid!!.y, TIMELINE_PAN_Y_STEP_DEADZONE_PX)
+                    } else {
+                        0f
+                    }
+                    lastCentroid = centroid
+                    val targetViewport = TimelineLayoutEngine.clampViewport(
+                        viewport = TimelineViewportState(
+                            scrollX = gestureViewport.scrollX - panDeltaX,
+                            scrollY = gestureViewport.scrollY - panDeltaY,
+                            zoom = gestureViewport.zoom
+                        ),
+                        contentWidthPx = contentWidthPx,
+                        contentHeightPx = contentHeightPx,
+                        viewportWidthPx = viewportWidthPx,
+                        viewportHeightPx = viewportHeightPx
+                    )
+                    val updatedViewport = TimelineLayoutEngine.clampViewport(
+                        viewport = TimelineViewportState(
+                            scrollX = interpolateFloat(
+                                gestureViewport.scrollX,
+                                targetViewport.scrollX,
+                                TIMELINE_SCROLL_X_SMOOTHING
+                            ),
+                            scrollY = if (allowVerticalPan) {
+                                interpolateFloat(
+                                    gestureViewport.scrollY,
+                                    targetViewport.scrollY,
+                                    TIMELINE_SCROLL_Y_SMOOTHING
+                                )
+                            } else {
+                                gestureViewport.scrollY
+                            },
+                            zoom = gestureViewport.zoom
+                        ),
+                        contentWidthPx = contentWidthPx,
+                        contentHeightPx = contentHeightPx,
+                        viewportWidthPx = viewportWidthPx,
+                        viewportHeightPx = viewportHeightPx
+                    )
+
+                    if (updatedViewport != gestureViewport) {
+                        gestureViewport = updatedViewport
+                        didTransform = true
+                        recordTimelineMotionSample(motionSamples, SystemClock.uptimeMillis(), centroid)
+                        previewViewport(updatedViewport)
+                        previewRenderOffsetX(0f)
+                        event.changes.filter { it.pressed }.forEach { it.consume() }
+                    }
                 } else {
                     if (activePointers.isEmpty()) break
-                    previousCentroid = null
-                    previousSpan = null
-                    gestureMode = TimelineGestureMode.NONE
+                    lastCentroid = null
                 }
             }
+
             if (ownsTransform) {
+                if (didTransform) {
+                    val velocityX = estimateTimelineHorizontalVelocityPxPerSecond(motionSamples)
+                    if (abs(velocityX) >= TIMELINE_FLING_MIN_SPEED_PX_PER_SEC) {
+                        previewRenderOffsetX(0f)
+                        startPanFling(
+                            gestureViewport,
+                            velocityX,
+                            contentWidthPx,
+                            contentHeightPx,
+                            viewportWidthPx,
+                            viewportHeightPx
+                        )
+                    } else {
+                        previewRenderOffsetX(0f)
+                        commitViewport(gestureViewport)
+                    }
+                }
+                previewRenderOffsetX(0f)
                 endTimelineTransform()
             }
         }
     }
 }
 
+private data class TimelineMotionSample(
+    val uptimeMillis: Long,
+    val centroid: Offset
+)
+
+private fun recordTimelineMotionSample(
+    samples: ArrayDeque<TimelineMotionSample>,
+    uptimeMillis: Long,
+    centroid: Offset
+) {
+    samples.addLast(TimelineMotionSample(uptimeMillis, centroid))
+    val cutoff = uptimeMillis - TIMELINE_FLING_SAMPLE_WINDOW_MS
+    while (samples.size > 2 && samples.first().uptimeMillis < cutoff) {
+        samples.removeFirst()
+    }
+}
+
+private fun estimateTimelineHorizontalVelocityPxPerSecond(
+    samples: ArrayDeque<TimelineMotionSample>
+): Float {
+    if (samples.size < 2) return 0f
+    val first = samples.first()
+    val last = samples.last()
+    val deltaTimeSec = (last.uptimeMillis - first.uptimeMillis) / 1000f
+    if (deltaTimeSec <= 0f) return 0f
+    return (last.centroid.x - first.centroid.x) / deltaTimeSec
+}
+
+private fun smoothTimelineViewportStep(
+    previous: TimelineViewportState,
+    target: TimelineViewportState,
+    allowVerticalPan: Boolean
+): TimelineViewportState {
+    return TimelineViewportState(
+        scrollX = interpolateFloat(previous.scrollX, target.scrollX, TIMELINE_SCROLL_X_SMOOTHING),
+        scrollY = if (allowVerticalPan) {
+            interpolateFloat(previous.scrollY, target.scrollY, TIMELINE_SCROLL_Y_SMOOTHING)
+        } else {
+            target.scrollY
+        },
+        zoom = interpolateFloat(previous.zoom, target.zoom, TIMELINE_ZOOM_SMOOTHING)
+    )
+}
+
+private fun interpolateFloat(start: Float, end: Float, factor: Float): Float {
+    return start + ((end - start) * factor.coerceIn(0f, 1f))
+}
+
+private fun applyPanDeadzone(delta: Float, threshold: Float): Float {
+    return if (abs(delta) < threshold) 0f else delta
+}
+
+private fun timelineFrameSlotMultiplier(fps: Int, zoom: Float): Float {
+    val fpsFactor = when (fps) {
+        8 -> 1.15f
+        12 -> 1f
+        24 -> 0.82f
+        30 -> 0.72f
+        else -> (12f / fps.coerceAtLeast(1)).coerceIn(0.45f, 1.4f)
+    }
+    return (zoom * fpsFactor).coerceIn(0.35f, 3.2f)
+}
+
 @Composable
-private fun TimelineFooter(timestamp: String, fps: Int, onToggleFpsMenu: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
+private fun TimelineZoomWheel(
+    scale: Float,
+    onScaleChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val clampedScale = scale.coerceIn(0.22f, 1f)
+    val normalizedScale = ((clampedScale - 0.22f) / (1f - 0.22f)).coerceIn(0f, 1f)
+    BoxWithConstraints(
+        modifier = modifier
+            .background(DarkSurface, RoundedCornerShape(14.dp))
+            .border(1.dp, DividerColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .padding(vertical = 10.dp, horizontal = 8.dp)
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        val heightPx = size.height.toFloat().coerceAtLeast(1f)
+                        val nextScale = 0.22f + ((1f - (offset.y / heightPx).coerceIn(0f, 1f)) * (1f - 0.22f))
+                        onScaleChange(nextScale)
+                    }
+                ) { change, _ ->
+                    val heightPx = size.height.toFloat().coerceAtLeast(1f)
+                    val nextScale = 0.22f + ((1f - (change.position.y / heightPx).coerceIn(0f, 1f)) * (1f - 0.22f))
+                    onScaleChange(nextScale)
+                    change.consume()
+                }
+            }
     ) {
-        Text(
-            text = timestamp,
-            color = TextDimmed,
-            fontSize = 10.sp,
-            modifier = Modifier.weight(1f)
-        )
-        Box(
-            modifier = Modifier.background(DarkSurfaceVariant, RoundedCornerShape(10.dp))
-                .clickable(onClick = onToggleFpsMenu)
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+        val trackHeight = maxHeight - 44.dp
+        val handleTravel = (trackHeight - 22.dp).coerceAtLeast(0.dp)
+        val handleOffset = handleTravel * (1f - normalizedScale)
+
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "FPS $fps",
-                color = AccentPink,
-                fontSize = 11.sp,
+                text = "1:1",
+                color = TextDimmed,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .width(18.dp),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(4.dp)
+                        .fillMaxHeight()
+                        .background(DividerColor.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                )
+                Box(
+                    modifier = Modifier
+                        .offset(y = handleOffset)
+                        .size(18.dp, 22.dp)
+                        .background(AccentPink, RoundedCornerShape(999.dp))
+                        .border(1.dp, AccentPink.copy(alpha = 0.95f), RoundedCornerShape(999.dp))
+                )
+            }
+            Text(
+                text = "Wide",
+                color = TextDimmed,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold
             )
         }
+    }
+}
+
+@Composable
+private fun TimelineOverviewWheel(
+    scale: Float,
+    onScaleChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val clampedScale = scale.coerceIn(0.35f, 1f)
+    val normalizedScale = ((clampedScale - 0.35f) / (1f - 0.35f)).coerceIn(0f, 1f)
+    BoxWithConstraints(
+        modifier = modifier
+            .background(DarkSurfaceVariant, RoundedCornerShape(12.dp))
+            .border(1.dp, DividerColor.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 5.dp)
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                        val nextScale = 0.35f + ((offset.x / widthPx).coerceIn(0f, 1f) * (1f - 0.35f))
+                        onScaleChange(nextScale)
+                    },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                        val nextScale = 0.35f + ((change.position.x / widthPx).coerceIn(0f, 1f) * (1f - 0.35f))
+                        onScaleChange(nextScale)
+                    }
+                )
+            }
+    ) {
+        val handleTravel = (maxWidth - 28.dp).coerceAtLeast(0.dp)
+        val handleOffset = handleTravel * normalizedScale
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(DividerColor.copy(alpha = 0.32f))
+        )
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .offset(x = handleOffset)
+                .width(28.dp)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(8.dp))
+                .background(AccentPink.copy(alpha = 0.94f))
+        )
+
+        Text(
+            text = "Flat",
+            color = TextPrimary,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.align(Alignment.CenterStart)
+        )
+
+        Text(
+            text = "Tall",
+            color = TextPrimary,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.align(Alignment.CenterEnd)
+        )
+    }
+}
+
+@Composable
+private fun TimelineFooter(
+    timestamp: String,
+    fps: Int,
+    verticalScale: Float,
+    onVerticalScaleChange: (Float) -> Unit,
+    onToggleFpsMenu: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = timestamp,
+                color = TextDimmed,
+                fontSize = 10.sp,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .background(DarkSurfaceVariant, RoundedCornerShape(10.dp))
+                    .clickable(onClick = onToggleFpsMenu)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "FPS $fps",
+                    color = AccentPink,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        TimelineOverviewWheel(
+            scale = verticalScale,
+            onScaleChange = onVerticalScaleChange,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth(0.30f)
+                .height(TIMELINE_OVERVIEW_WHEEL_HEIGHT)
+        )
     }
 }

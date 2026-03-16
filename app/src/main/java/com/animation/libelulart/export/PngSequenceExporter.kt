@@ -2,8 +2,6 @@ package com.animation.libelulart.export
 
 import android.content.Context
 import android.graphics.Bitmap
-import java.io.File
-import java.io.FileOutputStream
 
 class PngSequenceExporter(private val context: Context) {
 
@@ -13,19 +11,33 @@ class PngSequenceExporter(private val context: Context) {
                 return ExportResult(success = false, errorMessage = "No hay frames para exportar")
             }
 
-            val exportBase = context.getExternalFilesDir(null) ?: context.filesDir
-            val root = File(exportBase, "exports")
-            val dir = File(root, "${request.projectName}_png_${System.currentTimeMillis()}")
-            dir.mkdirs()
+            val destination = request.destination as? ExportDestination.Directory
+                ?: return ExportResult(success = false, errorMessage = "La secuencia PNG requiere elegir una carpeta")
+
+            val exportDirUri = DocumentExportUtils.createDirectory(
+                context = context,
+                parentTreeUri = destination.uri,
+                displayName = request.suggestedName
+            )
 
             frames.forEachIndexed { index, bitmap ->
-                val out = File(dir, "frame_${index.toString().padStart(4, '0')}.png")
-                FileOutputStream(out).use { fos ->
+                val fileName = "frame_${(index + 1).toString().padStart(4, '0')}.png"
+                val out = DocumentExportUtils.createDocument(
+                    context = context,
+                    parentDocumentUri = exportDirUri,
+                    mimeType = "image/png",
+                    displayName = fileName
+                )
+                DocumentExportUtils.openOutputStream(context, out).use { fos ->
                     bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
                 }
             }
 
-            ExportResult(success = true, outputPath = dir.absolutePath)
+            ExportResult(
+                success = true,
+                outputUri = exportDirUri.toString(),
+                displayName = request.suggestedName
+            )
         }.getOrElse {
             ExportResult(success = false, errorMessage = it.message)
         }

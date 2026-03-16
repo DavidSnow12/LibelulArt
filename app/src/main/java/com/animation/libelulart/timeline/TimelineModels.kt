@@ -40,12 +40,6 @@ data class TimelineViewportState(
     val zoom: Float = 1f
 )
 
-enum class TimelineGestureMode {
-    NONE,
-    PAN_LOCKED,
-    ZOOM_LOCKED
-}
-
 enum class TimelineActiveInteraction {
     NONE,
     PLAYHEAD_SCRUB,
