@@ -1,0 +1,61 @@
+{
+  "id": 99,
+  "name": "Legacy Project",
+  "activeSceneId": 5001,
+  "fps": 10,
+  "canvasColor": -16777216,
+  "canvasWidth": 4,
+  "canvasHeight": 4,
+  "workspaceWidth": 12,
+  "workspaceHeight": 12,
+  "stageLeft": 4,
+  "stageTop": 4,
+  "scenes": [
+    {
+      "id": 5001,
+      "name": "Legacy Scene",
+      "layers": [
+        {
+          "id": 7001,
+          "name": "Ink",
+          "isVisible": true,
+          "isLocked": false,
+          "frames": [
+            {
+              "id": 8001,
+              "durationMs": 100,
+              "durationMultiplier": 1.0,
+              "bitmapPath": ""
+            },
+            {
+              "id": 8002,
+              "durationMs": 200,
+              "durationMultiplier": 2.0,
+              "bitmapPath": ""
+            }
+          ]
+        },
+        {
+          "id": 7002,
+          "name": "Color",
+          "isVisible": false,
+          "isLocked": true,
+          "frames": [
+            {
+              "id": 8101,
+              "durationMs": 100,
+              "durationMultiplier": 1.0,
+              "bitmapPath": ""
+            },
+            {
+              "id": 8102,
+              "durationMs": 200,
+              "durationMultiplier": 2.0,
+              "bitmapPath": ""
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

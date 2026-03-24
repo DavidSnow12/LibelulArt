@@ -1,0 +1,135 @@
+package com.animation.libelulart.data.project
+
+import android.content.Context
+import android.graphics.Color
+import androidx.test.core.app.ApplicationProvider
+import com.animation.libelulart.export.WorkspaceCompositor
+import com.animation.libelulart.test.TestProjectFactory
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ProjectFileRepositoryRoundTripTest {
+
+    private lateinit var context: Context
+    private lateinit var repository: ProjectFileRepository
+    private val createdProjectIds = mutableListOf<String>()
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        repository = ProjectFileRepository(context)
+    }
+
+    @After
+    fun tearDown() {
+        createdProjectIds.forEach(repository::deleteProject)
+    }
+
+    @Test
+    fun saveAndLoad_roundTripsScenesLayersAndProjectSettings() {
+        val introProject = TestProjectFactory.project(
+            name = "Round Trip",
+            canvasColor = Color.WHITE,
+            fps = 12,
+            canvasWidth = 4,
+            canvasHeight = 4
+        )
+        val introScene = TestProjectFactory.scene(
+            name = "Intro",
+            blocks = mutableListOf(
+                TestProjectFactory.block(
+                    name = "Ink Block",
+                    timeIndex = 0,
+                    laneIndex = 0,
+                    frame = TestProjectFactory.frame(
+                        durationMs = 90,
+                        durationMultiplier = 2f,
+                        layers = mutableListOf(
+                            TestProjectFactory.solidStageLayer(introProject, Color.RED, rect = android.graphics.Rect(0, 0, 2, 2))
+                                .apply { name = "Ink"; opacity = 1f },
+                            TestProjectFactory.solidStageLayer(introProject, Color.BLUE, rect = android.graphics.Rect(2, 0, 4, 2))
+                                .apply { name = "Highlights"; opacity = 0.5f; isVisible = true }
+                        )
+                    )
+                )
+            )
+        )
+        val outroScene = TestProjectFactory.scene(
+            name = "Outro",
+            blocks = mutableListOf(
+                TestProjectFactory.block(
+                    name = "Outro Block",
+                    timeIndex = 1,
+                    laneIndex = 1,
+                    frame = TestProjectFactory.frame(
+                        durationMs = 110,
+                        durationMultiplier = 1f,
+                        layers = mutableListOf(
+                            TestProjectFactory.solidStageLayer(introProject, Color.GREEN).apply {
+                                name = "Final"
+                                opacity = 0.75f
+                                isLocked = true
+                            }
+                        )
+                    )
+                )
+            )
+        )
+        val project = introProject.copy(
+            scenes = mutableListOf(introScene, outroScene),
+            activeSceneId = outroScene.id
+        )
+
+        val projectId = repository.generateProjectId()
+        createdProjectIds += projectId
+
+        assertTrue(repository.saveProject(projectId, project))
+
+        val loaded = repository.loadProject(projectId)
+
+        assertNotNull(loaded)
+        loaded!!
+        assertEquals(project.name, loaded.name)
+        assertEquals(project.fps, loaded.fps)
+        assertEquals(project.canvasColor, loaded.canvasColor)
+        assertEquals(project.canvasWidth, loaded.canvasWidth)
+        assertEquals(project.canvasHeight, loaded.canvasHeight)
+        assertEquals(project.activeSceneId, loaded.activeSceneId)
+        assertEquals(2, loaded.scenes.size)
+        assertEquals("Intro", loaded.scenes[0].name)
+        assertEquals("Outro", loaded.scenes[1].name)
+        assertEquals(2f, loaded.scenes[0].blocks[0].frame.durationMultiplier)
+        assertEquals(2, loaded.scenes[0].blocks[0].frame.layers.size)
+        assertEquals("Highlights", loaded.scenes[0].blocks[0].frame.layers[1].name)
+        assertEquals(0.5f, loaded.scenes[0].blocks[0].frame.layers[1].opacity)
+        assertTrue(loaded.scenes[1].blocks[0].frame.layers[0].isLocked)
+        assertNull(loaded.scenes[0].blocks[0].frame.layers[0].bitmap)
+        assertNull(loaded.scenes[0].blocks[0].frame.layers[0].raster)
+        assertNotNull(loaded.scenes[0].blocks[0].frame.layers[0].sourceRef)
+
+        val loadedIntroBitmap = WorkspaceCompositor.renderSceneFrameStageBitmap(
+            scene = loaded.scenes[0],
+            frameIndex = 0,
+            project = loaded,
+            backgroundColor = Color.WHITE
+        )
+
+        assertNotNull(loadedIntroBitmap)
+        loadedIntroBitmap!!
+        assertEquals(Color.RED, loadedIntroBitmap.getPixel(0, 0))
+        assertTrue(Color.blue(loadedIntroBitmap.getPixel(3, 0)) > 0)
+        loadedIntroBitmap.recycle()
+    }
+}

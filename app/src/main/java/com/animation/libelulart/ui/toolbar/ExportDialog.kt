@@ -1,0 +1,550 @@
+package com.animation.libelulart.ui.toolbar
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.animation.libelulart.export.AlphaVideoCapability
+import com.animation.libelulart.export.ExportBackgroundMode
+import com.animation.libelulart.export.ExportFormat
+import com.animation.libelulart.export.ExportQualityPreset
+import com.animation.libelulart.export.ExportSceneScope
+import com.animation.libelulart.export.ExportSettingsResolver
+import com.animation.libelulart.export.PendingExportRequest
+import com.animation.libelulart.ui.theme.AccentPink
+import com.animation.libelulart.ui.theme.DarkSurface
+import com.animation.libelulart.ui.theme.DarkSurfaceVariant
+import com.animation.libelulart.ui.theme.TextPrimary
+import com.animation.libelulart.ui.theme.TextSecondary
+import com.animation.libelulart.viewmodel.AnimationViewModel
+
+@Composable
+fun ExportDialog(
+    viewModel: AnimationViewModel,
+    onDismiss: () -> Unit,
+    onConfirm: (PendingExportRequest) -> Unit
+) {
+    var selectedFormat by remember { mutableStateOf(ExportFormat.MP4_H264) }
+    var selectedSceneScope by remember { mutableStateOf(ExportSceneScope.CURRENT_SCENE) }
+    var selectedBackgroundMode by remember { mutableStateOf(ExportBackgroundMode.SOLID_COLOR) }
+    var selectedBackgroundColor by remember(viewModel.currentProjectId, viewModel.project.canvasColor) {
+        mutableStateOf(viewModel.project.canvasColor)
+    }
+    var selectedQuality by remember { mutableStateOf(ExportQualityPreset.MEDIUM) }
+    var fpsText by remember { mutableStateOf(viewModel.project.fps.toString()) }
+    var exportAllFrames by remember { mutableStateOf(true) }
+    val totalFrames = viewModel.getExportFrameCount(selectedSceneScope)
+    var startFrameText by remember(selectedSceneScope, totalFrames) { mutableStateOf("1") }
+    var endFrameText by remember(selectedSceneScope, totalFrames) { mutableStateOf(totalFrames.toString()) }
+    var localError by remember { mutableStateOf<String?>(null) }
+    var showBackgroundColorPicker by remember { mutableStateOf(false) }
+    val supportsTransparentBackground = ExportSettingsResolver.supportsTransparentBackground(selectedFormat)
+    val alphaVideoCapability = viewModel.alphaVideoCapability
+
+    LaunchedEffect(selectedFormat) {
+        if (!supportsTransparentBackground) {
+            selectedBackgroundMode = ExportBackgroundMode.SOLID_COLOR
+            showBackgroundColorPicker = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.ensureAlphaVideoCapability()
+    }
+
+    LaunchedEffect(selectedBackgroundMode) {
+        if (selectedBackgroundMode != ExportBackgroundMode.SOLID_COLOR) {
+            showBackgroundColorPicker = false
+        }
+    }
+
+    LaunchedEffect(alphaVideoCapability) {
+        if (selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL &&
+            alphaVideoCapability !is AlphaVideoCapability.Supported
+        ) {
+            selectedFormat = ExportFormat.MP4_H264
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Exportar animacion") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 720.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Resolucion: ${viewModel.project.canvasWidth} x ${viewModel.project.canvasHeight}",
+                    color = TextSecondary,
+                    fontSize = 12.sp
+                )
+
+                ExportSectionTitle("Formato")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExportChoiceChip(
+                        label = "MP4",
+                        selected = selectedFormat == ExportFormat.MP4_H264,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        selectedFormat = ExportFormat.MP4_H264
+                        localError = null
+                    }
+                    ExportChoiceChip(
+                        label = "MP4 Transparente",
+                        selected = selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL,
+                        enabled = alphaVideoCapability is AlphaVideoCapability.Supported,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (alphaVideoCapability is AlphaVideoCapability.Supported) {
+                            selectedFormat = ExportFormat.VIDEO_ALPHA_EXPERIMENTAL
+                            localError = null
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExportChoiceChip(
+                        label = "GIF",
+                        selected = selectedFormat == ExportFormat.GIF,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        selectedFormat = ExportFormat.GIF
+                        localError = null
+                    }
+                    ExportChoiceChip(
+                        label = "PNG",
+                        selected = selectedFormat == ExportFormat.PNG_SEQUENCE,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        selectedFormat = ExportFormat.PNG_SEQUENCE
+                        localError = null
+                    }
+                }
+
+                when (alphaVideoCapability) {
+                    AlphaVideoCapability.Checking -> Text(
+                        text = "Comprobando compatibilidad de MP4 Transparente...",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    is AlphaVideoCapability.Unsupported -> Text(
+                        text = alphaVideoCapability.reason,
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    is AlphaVideoCapability.Supported -> {
+                        if (selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL) {
+                            Text(
+                                text = "MP4 Transparente es experimental. Conserva transparencia si este dispositivo lo soporta.",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    AlphaVideoCapability.Unknown -> Unit
+                }
+
+                if (selectedFormat == ExportFormat.MP4_H264) {
+                    Text(
+                        text = "MP4: compatible y estable. No conserva transparencia.",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                } else if (selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL &&
+                    alphaVideoCapability is AlphaVideoCapability.Supported
+                ) {
+                    Text(
+                        text = "MP4 Transparente: experimental. Conserva transparencia si este dispositivo lo soporta.",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+
+                ExportSectionTitle("Escenas")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExportChoiceChip(
+                        label = ExportSceneScope.CURRENT_SCENE.label,
+                        selected = selectedSceneScope == ExportSceneScope.CURRENT_SCENE,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        selectedSceneScope = ExportSceneScope.CURRENT_SCENE
+                        exportAllFrames = true
+                        startFrameText = "1"
+                        endFrameText = viewModel.getExportFrameCount(ExportSceneScope.CURRENT_SCENE).toString()
+                        localError = null
+                    }
+                    ExportChoiceChip(
+                        label = ExportSceneScope.ALL_SCENES.label,
+                        selected = selectedSceneScope == ExportSceneScope.ALL_SCENES,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        selectedSceneScope = ExportSceneScope.ALL_SCENES
+                        exportAllFrames = true
+                        startFrameText = "1"
+                        endFrameText = viewModel.getExportFrameCount(ExportSceneScope.ALL_SCENES).toString()
+                        localError = null
+                    }
+                }
+
+                ExportSectionTitle("Fondo")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExportChoiceChip(
+                        label = ExportBackgroundMode.SOLID_COLOR.label,
+                        selected = selectedBackgroundMode == ExportBackgroundMode.SOLID_COLOR,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        selectedBackgroundMode = ExportBackgroundMode.SOLID_COLOR
+                        localError = null
+                    }
+                    ExportChoiceChip(
+                        label = ExportBackgroundMode.TRANSPARENT.label,
+                        selected = selectedBackgroundMode == ExportBackgroundMode.TRANSPARENT,
+                        enabled = supportsTransparentBackground,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (supportsTransparentBackground) {
+                            selectedBackgroundMode = ExportBackgroundMode.TRANSPARENT
+                            localError = null
+                        }
+                    }
+                }
+
+                if (!supportsTransparentBackground) {
+                    Text(
+                        text = "MP4 estandar usa una ruta sin alpha. Solo admite Color.",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+
+                if (selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL) {
+                    Text(
+                        text = if (selectedBackgroundMode == ExportBackgroundMode.TRANSPARENT) {
+                            "MP4 Transparente intentara conservar transparencia real si el codec validado del dispositivo la soporta."
+                        } else {
+                            "MP4 Transparente exportara un video experimental usando el color de fondo elegido."
+                        },
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+
+                if (selectedBackgroundMode == ExportBackgroundMode.TRANSPARENT) {
+                    Text(
+                        text = if (selectedFormat == ExportFormat.GIF) {
+                            "GIF mantiene transparencia real en pixeles totalmente transparentes."
+                        } else {
+                            "PNG se exportara con alpha real y sin fondo de color."
+                        },
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    if (selectedFormat == ExportFormat.GIF) {
+                        Text(
+                            text = "La transparencia parcial se ajusta al limite binario propio del formato GIF.",
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                if (selectedBackgroundMode == ExportBackgroundMode.SOLID_COLOR) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Color de fondo",
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = formatHexColor(selectedBackgroundColor),
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Box {
+                            ColorPreviewSwatch(
+                                color = selectedBackgroundColor,
+                                circular = true,
+                                size = 34.dp,
+                                modifier = Modifier.clickable { showBackgroundColorPicker = true }
+                            )
+                            DropdownMenu(
+                                expanded = showBackgroundColorPicker,
+                                onDismissRequest = { showBackgroundColorPicker = false },
+                                modifier = Modifier
+                                    .background(DarkSurface, RoundedCornerShape(12.dp))
+                                    .padding(12.dp)
+                            ) {
+                                ColorSpectrumControls(
+                                    currentColor = selectedBackgroundColor,
+                                    onColorSelected = { selectedBackgroundColor = it }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = fpsText,
+                    onValueChange = {
+                        fpsText = it.filter(Char::isDigit).take(2)
+                        localError = null
+                    },
+                    singleLine = true,
+                    label = { Text("FPS (1-60)") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (selectedFormat != ExportFormat.PNG_SEQUENCE) {
+                    ExportSectionTitle("Calidad")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ExportQualityPreset.entries.forEach { preset ->
+                            ExportChoiceChip(
+                                label = preset.label,
+                                selected = selectedQuality == preset,
+                                modifier = Modifier.weight(1f)
+                            ) { selectedQuality = preset }
+                        }
+                    }
+                }
+
+                if (selectedSceneScope == ExportSceneScope.CURRENT_SCENE) {
+                    ExportSectionTitle("Rango")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ExportChoiceChip(
+                            label = "Todo",
+                            selected = exportAllFrames,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            exportAllFrames = true
+                            startFrameText = "1"
+                            endFrameText = totalFrames.toString()
+                        }
+                        ExportChoiceChip(
+                            label = "Manual",
+                            selected = !exportAllFrames,
+                            modifier = Modifier.weight(1f)
+                        ) { exportAllFrames = false }
+                    }
+
+                    if (!exportAllFrames) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = startFrameText,
+                                onValueChange = {
+                                    startFrameText = it.filter(Char::isDigit)
+                                    localError = null
+                                },
+                                singleLine = true,
+                                label = { Text("Inicio") },
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = endFrameText,
+                                onValueChange = {
+                                    endFrameText = it.filter(Char::isDigit)
+                                    localError = null
+                                },
+                                singleLine = true,
+                                label = { Text("Fin") },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Todas las escenas se exportan completas en el orden actual del proyecto.",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+
+                Text(
+                    text = when {
+                        selectedFormat == ExportFormat.PNG_SEQUENCE &&
+                            selectedSceneScope == ExportSceneScope.ALL_SCENES -> {
+                            "Se abrira una carpeta principal con subcarpetas por escena."
+                        }
+                        selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL &&
+                            selectedSceneScope == ExportSceneScope.ALL_SCENES -> {
+                            "Se guardara un MP4 experimental con alpha real concatenando todas las escenas."
+                        }
+                        selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL -> {
+                            "Se guardara un MP4 experimental con alpha real."
+                        }
+                        selectedFormat == ExportFormat.PNG_SEQUENCE -> {
+                            "Se abrira el selector de carpeta para guardar la secuencia PNG."
+                        }
+                        selectedFormat == ExportFormat.MP4_H264 &&
+                            selectedSceneScope == ExportSceneScope.ALL_SCENES -> {
+                            "Se guardara un MP4 estandar sin alpha concatenando todas las escenas."
+                        }
+                        selectedFormat == ExportFormat.GIF &&
+                            selectedSceneScope == ExportSceneScope.ALL_SCENES -> {
+                            "Se exportara un solo GIF concatenando todas las escenas."
+                        }
+                        selectedFormat == ExportFormat.MP4_H264 -> {
+                            "Se guardara un MP4 estandar sin alpha."
+                        }
+                        else -> {
+                            "Se abrira el selector de archivo para guardar el GIF."
+                        }
+                    },
+                    color = TextSecondary,
+                    fontSize = 11.sp
+                )
+
+                val errorMessage = localError ?: viewModel.exportError
+                if (errorMessage != null) {
+                    Text(
+                        text = errorMessage,
+                        color = Color(0xFFFF8A80),
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val fps = fpsText.toIntOrNull()
+                    if (fps == null) {
+                        localError = "Ingresa un FPS valido"
+                        return@TextButton
+                    }
+
+                    val start = if (selectedSceneScope == ExportSceneScope.ALL_SCENES || exportAllFrames) {
+                        0
+                    } else {
+                        val parsed = startFrameText.toIntOrNull()
+                        if (parsed == null || parsed <= 0) {
+                            localError = "El frame inicial debe ser mayor que 0"
+                            return@TextButton
+                        }
+                        parsed - 1
+                    }
+
+                    val end = if (selectedSceneScope == ExportSceneScope.ALL_SCENES || exportAllFrames) {
+                        totalFrames - 1
+                    } else {
+                        val parsed = endFrameText.toIntOrNull()
+                        if (parsed == null || parsed <= 0) {
+                            localError = "El frame final debe ser mayor que 0"
+                            return@TextButton
+                        }
+                        parsed - 1
+                    }
+
+                    onConfirm(
+                        PendingExportRequest(
+                            format = selectedFormat,
+                            projectName = viewModel.project.name,
+                            sceneScope = selectedSceneScope,
+                            backgroundMode = selectedBackgroundMode,
+                            backgroundColor = selectedBackgroundColor,
+                            fps = fps,
+                            width = viewModel.project.canvasWidth,
+                            height = viewModel.project.canvasHeight,
+                            quality = selectedQuality,
+                            exportAllFrames = selectedSceneScope == ExportSceneScope.ALL_SCENES || exportAllFrames,
+                            rangeStart = start,
+                            rangeEnd = end
+                        )
+                    )
+                }
+            ) { Text("Elegir destino") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        },
+        containerColor = DarkSurface,
+        titleContentColor = TextPrimary,
+        textContentColor = TextPrimary
+    )
+}
+
+@Composable
+private fun ExportSectionTitle(text: String) {
+    Text(
+        text = text,
+        color = TextPrimary,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 12.sp
+    )
+}
+
+@Composable
+private fun ExportChoiceChip(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(38.dp)
+            .border(
+                width = 1.dp,
+                color = if (selected) AccentPink else DarkSurfaceVariant,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .background(
+                if (selected) AccentPink.copy(alpha = 0.18f) else DarkSurfaceVariant.copy(alpha = 0.4f),
+                RoundedCornerShape(10.dp)
+            )
+            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = when {
+                !enabled -> TextSecondary.copy(alpha = 0.6f)
+                selected -> AccentPink
+                else -> TextPrimary
+            },
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+        )
+    }
+}
+
+private fun formatHexColor(color: Int): String {
+    return "#%06X".format(color and 0x00FFFFFF)
+}
