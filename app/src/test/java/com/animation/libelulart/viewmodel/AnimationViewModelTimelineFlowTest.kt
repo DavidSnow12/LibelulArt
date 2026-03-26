@@ -97,7 +97,7 @@ class AnimationViewModelTimelineFlowTest {
     }
 
     @Test
-    fun singleDrag_overOccupiedBlock_pushesDestinationForwardAndClosesSourceGap() {
+    fun singleDrag_overOccupiedBlock_pushesDestinationForwardAndPreservesSourceLaneFrames() {
         assertTrue(viewModel.beginBlockDrag(anchor.id, Offset.Zero))
 
         viewModel.updateBlockDrag(
@@ -115,7 +115,7 @@ class AnimationViewModelTimelineFlowTest {
         assertEquals(1, movedAnchor.laneIndex)
         assertEquals(3, movedCompanion.timeIndex)
         assertEquals(1, movedCompanion.laneIndex)
-        assertEquals(4, movedTail.timeIndex)
+        assertEquals(5, movedTail.timeIndex)
         assertEquals(0, movedTail.laneIndex)
     }
 
@@ -144,7 +144,7 @@ class AnimationViewModelTimelineFlowTest {
         assertEquals(1, previewAnchor.laneIndex)
         assertEquals(3, previewCompanion.timeIndex)
         assertEquals(1, previewCompanion.laneIndex)
-        assertEquals(4, previewTail.timeIndex)
+        assertEquals(5, previewTail.timeIndex)
         assertEquals(0, previewTail.laneIndex)
 
         viewModel.endBlockDrag()
@@ -156,7 +156,7 @@ class AnimationViewModelTimelineFlowTest {
         assertEquals(1, movedAnchor.laneIndex)
         assertEquals(3, movedCompanion.timeIndex)
         assertEquals(1, movedCompanion.laneIndex)
-        assertEquals(4, movedTail.timeIndex)
+        assertEquals(5, movedTail.timeIndex)
         assertEquals(0, movedTail.laneIndex)
         assertEquals(anchor.id, viewModel.currentBlockId)
         assertEquals(2, viewModel.currentFrameIndex)
@@ -203,7 +203,7 @@ class AnimationViewModelTimelineFlowTest {
         val previewTail = requireNotNull(
             previewSession.previewResolvedLayout.firstOrNull { it.blockId == tail.id }
         )
-        assertEquals(3, previewTail.timeIndex)
+        assertEquals(5, previewTail.timeIndex)
         assertEquals(0, previewTail.laneIndex)
     }
 
@@ -306,6 +306,107 @@ class AnimationViewModelTimelineFlowTest {
         assertEquals(3, movedAnchor.timeIndex)
         assertEquals(5, pushedCompanion.timeIndex)
         assertEquals(8, unmovedTail.timeIndex)
+    }
+
+    @Test
+    fun singleDrag_sameLane_forwardPastLongFrame_keepsPassedFrameFixedAndPushesNextCollision() {
+        val scene = requireNotNull(viewModel.getCurrentScene())
+        anchor.frame.durationMultiplier = 1f
+        companion.laneIndex = 0
+        companion.timeIndex = 1
+        companion.zOrder = 0
+        companion.frame.durationMultiplier = 3f
+        tail.timeIndex = 4
+        tail.laneIndex = 0
+        tail.zOrder = 0
+        val trailing = TimelineBlock(
+            name = "Trailing",
+            timeIndex = 7,
+            laneIndex = 0,
+            zOrder = 0,
+            frame = Frame(durationMultiplier = 1f)
+        )
+        scene.blocks += trailing
+
+        assertTrue(viewModel.beginBlockDrag(anchor.id, Offset.Zero))
+        viewModel.updateBlockDrag(
+            pointerTimeSlot = 4f,
+            pointerLane = 0f,
+            hoveredTargetBlockId = null
+        )
+        viewModel.endBlockDrag()
+
+        val movedAnchor = viewModel.getBlocks().first { it.id == anchor.id }
+        val fixedLongCompanion = viewModel.getBlocks().first { it.id == companion.id }
+        val pushedTail = viewModel.getBlocks().first { it.id == tail.id }
+        val fixedTrailing = viewModel.getBlocks().first { it.id == trailing.id }
+        assertEquals(4, movedAnchor.timeIndex)
+        assertEquals(1, fixedLongCompanion.timeIndex)
+        assertEquals(5, pushedTail.timeIndex)
+        assertEquals(7, fixedTrailing.timeIndex)
+    }
+
+    @Test
+    fun singleDrag_sameLane_forwardPastSeveralShortFrames_keepsThemFixed() {
+        val scene = requireNotNull(viewModel.getCurrentScene())
+        anchor.frame.durationMultiplier = 3f
+        companion.laneIndex = 0
+        companion.timeIndex = 3
+        companion.zOrder = 0
+        tail.timeIndex = 4
+        tail.laneIndex = 0
+        tail.zOrder = 0
+        val blocker = TimelineBlock(
+            name = "Blocker",
+            timeIndex = 6,
+            laneIndex = 0,
+            zOrder = 0,
+            frame = Frame(durationMultiplier = 2f)
+        )
+        scene.blocks += blocker
+
+        assertTrue(viewModel.beginBlockDrag(anchor.id, Offset.Zero))
+        viewModel.updateBlockDrag(
+            pointerTimeSlot = 5f,
+            pointerLane = 0f,
+            hoveredTargetBlockId = null
+        )
+        viewModel.endBlockDrag()
+
+        val movedAnchor = viewModel.getBlocks().first { it.id == anchor.id }
+        val fixedCompanion = viewModel.getBlocks().first { it.id == companion.id }
+        val fixedTail = viewModel.getBlocks().first { it.id == tail.id }
+        val pushedBlocker = viewModel.getBlocks().first { it.id == blocker.id }
+        assertEquals(5, movedAnchor.timeIndex)
+        assertEquals(3, fixedCompanion.timeIndex)
+        assertEquals(4, fixedTail.timeIndex)
+        assertEquals(8, pushedBlocker.timeIndex)
+    }
+
+    @Test
+    fun singleDrag_sameLane_forwardBeforeLongFrameEnds_pushesThatLongFrame() {
+        companion.laneIndex = 0
+        companion.timeIndex = 2
+        companion.zOrder = 0
+        companion.frame.durationMultiplier = 3f
+        tail.timeIndex = 7
+        tail.laneIndex = 0
+        tail.zOrder = 0
+
+        assertTrue(viewModel.beginBlockDrag(anchor.id, Offset.Zero))
+        viewModel.updateBlockDrag(
+            pointerTimeSlot = 4f,
+            pointerLane = 0f,
+            hoveredTargetBlockId = null
+        )
+        viewModel.endBlockDrag()
+
+        val movedAnchor = viewModel.getBlocks().first { it.id == anchor.id }
+        val pushedLongCompanion = viewModel.getBlocks().first { it.id == companion.id }
+        val fixedTail = viewModel.getBlocks().first { it.id == tail.id }
+        assertEquals(4, movedAnchor.timeIndex)
+        assertEquals(5, pushedLongCompanion.timeIndex)
+        assertEquals(8, fixedTail.timeIndex)
     }
 
     @Test
@@ -883,7 +984,7 @@ class AnimationViewModelTimelineFlowTest {
     }
 
     @Test
-    fun singleBlockResize_withOverlap_stillDoesNotMoveFollowingFrames() {
+    fun singleBlockResize_withOverlap_pushesFollowingFramesForward() {
         val scene = requireNotNull(viewModel.getCurrentScene())
         companion.timeIndex = 1
         companion.laneIndex = 0
@@ -915,14 +1016,14 @@ class AnimationViewModelTimelineFlowTest {
         viewModel.endBlockResize()
 
         val resizedAnchor = viewModel.getBlocks().first { it.id == anchor.id }
-        val unchangedCompanion = viewModel.getBlocks().first { it.id == companion.id }
-        val unchangedFollower = viewModel.getBlocks().first { it.id == follower.id }
-        val unchangedTail = viewModel.getBlocks().first { it.id == tail.id }
+        val pushedCompanion = viewModel.getBlocks().first { it.id == companion.id }
+        val pushedFollower = viewModel.getBlocks().first { it.id == follower.id }
+        val pushedTail = viewModel.getBlocks().first { it.id == tail.id }
 
         assertEquals(3, viewModel.getBlockDurationUnits(anchor.id))
         assertEquals(0, resizedAnchor.timeIndex)
-        assertEquals(1, unchangedCompanion.timeIndex)
-        assertEquals(2, unchangedFollower.timeIndex)
-        assertEquals(4, unchangedTail.timeIndex)
+        assertEquals(3, pushedCompanion.timeIndex)
+        assertEquals(4, pushedFollower.timeIndex)
+        assertEquals(5, pushedTail.timeIndex)
     }
 }

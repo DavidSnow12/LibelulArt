@@ -87,10 +87,22 @@ Suite profunda con cobertura:
 ./gradlew qaDeep
 ```
 
-Pruebas instrumentadas:
+Suite UI instrumentada:
 
 ```bash
-./gradlew :app:connectedDebugAndroidTest
+./gradlew qaUi
+```
+
+Suite Android de exportacion:
+
+```bash
+./gradlew qaUiExport
+```
+
+Suite Android de estres:
+
+```bash
+./gradlew qaUiStress
 ```
 
 ## Integracion continua
@@ -99,8 +111,12 @@ El repositorio incluye el workflow `.github/workflows/android-ci.yml`, que ejecu
 
 - `qaSmoke`
 - `qaDeep`
-- pruebas instrumentadas en emulador Android
+- `qaUi` en emulador Android
+- `qaUiExport` en ejecuciones manuales o programadas con matrix `phone/tablet`
+- `qaUiStress` en ejecuciones manuales o programadas con matrix `phone/tablet`
 - subida del reporte JaCoCo como artefacto
+- subida de reportes de pruebas instrumentadas para diagnostico cuando fallan
+- gates JaCoCo mas estrictos para `data.brush`, `data.project`, `model`, `viewmodel`, `timeline` y `export`
 
 ## Estructura del repositorio
 

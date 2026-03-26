@@ -28,6 +28,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,6 +43,7 @@ import com.animation.libelulart.export.ExportQualityPreset
 import com.animation.libelulart.export.ExportSceneScope
 import com.animation.libelulart.export.ExportSettingsResolver
 import com.animation.libelulart.export.PendingExportRequest
+import com.animation.libelulart.ui.UiTestTags
 import com.animation.libelulart.ui.theme.AccentPink
 import com.animation.libelulart.ui.theme.DarkSurface
 import com.animation.libelulart.ui.theme.DarkSurfaceVariant
@@ -99,6 +105,7 @@ fun ExportDialog(
         text = {
             Column(
                 modifier = Modifier
+                    .testTag(UiTestTags.EXPORT_DIALOG_ROOT)
                     .heightIn(max = 720.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -114,6 +121,7 @@ fun ExportDialog(
                     ExportChoiceChip(
                         label = "MP4",
                         selected = selectedFormat == ExportFormat.MP4_H264,
+                        testTag = UiTestTags.exportDialogFormat("mp4"),
                         modifier = Modifier.weight(1f)
                     ) {
                         selectedFormat = ExportFormat.MP4_H264
@@ -123,6 +131,7 @@ fun ExportDialog(
                         label = "MP4 Transparente",
                         selected = selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL,
                         enabled = alphaVideoCapability is AlphaVideoCapability.Supported,
+                        testTag = UiTestTags.exportDialogFormat("mp4_transparent"),
                         modifier = Modifier.weight(1f)
                     ) {
                         if (alphaVideoCapability is AlphaVideoCapability.Supported) {
@@ -135,6 +144,7 @@ fun ExportDialog(
                     ExportChoiceChip(
                         label = "GIF",
                         selected = selectedFormat == ExportFormat.GIF,
+                        testTag = UiTestTags.exportDialogFormat("gif"),
                         modifier = Modifier.weight(1f)
                     ) {
                         selectedFormat = ExportFormat.GIF
@@ -143,6 +153,7 @@ fun ExportDialog(
                     ExportChoiceChip(
                         label = "PNG",
                         selected = selectedFormat == ExportFormat.PNG_SEQUENCE,
+                        testTag = UiTestTags.exportDialogFormat("png"),
                         modifier = Modifier.weight(1f)
                     ) {
                         selectedFormat = ExportFormat.PNG_SEQUENCE
@@ -194,6 +205,7 @@ fun ExportDialog(
                     ExportChoiceChip(
                         label = ExportSceneScope.CURRENT_SCENE.label,
                         selected = selectedSceneScope == ExportSceneScope.CURRENT_SCENE,
+                        testTag = UiTestTags.exportDialogSceneScope(ExportSceneScope.CURRENT_SCENE.label),
                         modifier = Modifier.weight(1f)
                     ) {
                         selectedSceneScope = ExportSceneScope.CURRENT_SCENE
@@ -205,6 +217,7 @@ fun ExportDialog(
                     ExportChoiceChip(
                         label = ExportSceneScope.ALL_SCENES.label,
                         selected = selectedSceneScope == ExportSceneScope.ALL_SCENES,
+                        testTag = UiTestTags.exportDialogSceneScope(ExportSceneScope.ALL_SCENES.label),
                         modifier = Modifier.weight(1f)
                     ) {
                         selectedSceneScope = ExportSceneScope.ALL_SCENES
@@ -220,6 +233,7 @@ fun ExportDialog(
                     ExportChoiceChip(
                         label = ExportBackgroundMode.SOLID_COLOR.label,
                         selected = selectedBackgroundMode == ExportBackgroundMode.SOLID_COLOR,
+                        testTag = UiTestTags.exportDialogBackground(ExportBackgroundMode.SOLID_COLOR.label),
                         modifier = Modifier.weight(1f)
                     ) {
                         selectedBackgroundMode = ExportBackgroundMode.SOLID_COLOR
@@ -229,6 +243,7 @@ fun ExportDialog(
                         label = ExportBackgroundMode.TRANSPARENT.label,
                         selected = selectedBackgroundMode == ExportBackgroundMode.TRANSPARENT,
                         enabled = supportsTransparentBackground,
+                        testTag = UiTestTags.exportDialogBackground(ExportBackgroundMode.TRANSPARENT.label),
                         modifier = Modifier.weight(1f)
                     ) {
                         if (supportsTransparentBackground) {
@@ -327,7 +342,9 @@ fun ExportDialog(
                     },
                     singleLine = true,
                     label = { Text("FPS (1-60)") },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(UiTestTags.EXPORT_DIALOG_FPS_INPUT)
                 )
 
                 if (selectedFormat != ExportFormat.PNG_SEQUENCE) {
@@ -337,6 +354,7 @@ fun ExportDialog(
                             ExportChoiceChip(
                                 label = preset.label,
                                 selected = selectedQuality == preset,
+                                testTag = UiTestTags.exportDialogQuality(preset.label),
                                 modifier = Modifier.weight(1f)
                             ) { selectedQuality = preset }
                         }
@@ -349,6 +367,7 @@ fun ExportDialog(
                         ExportChoiceChip(
                             label = "Todo",
                             selected = exportAllFrames,
+                            testTag = UiTestTags.EXPORT_DIALOG_ALL_RANGE,
                             modifier = Modifier.weight(1f)
                         ) {
                             exportAllFrames = true
@@ -358,6 +377,7 @@ fun ExportDialog(
                         ExportChoiceChip(
                             label = "Manual",
                             selected = !exportAllFrames,
+                            testTag = UiTestTags.EXPORT_DIALOG_MANUAL_RANGE,
                             modifier = Modifier.weight(1f)
                         ) { exportAllFrames = false }
                     }
@@ -372,7 +392,9 @@ fun ExportDialog(
                                 },
                                 singleLine = true,
                                 label = { Text("Inicio") },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag(UiTestTags.EXPORT_DIALOG_START_INPUT)
                             )
                             OutlinedTextField(
                                 value = endFrameText,
@@ -382,7 +404,9 @@ fun ExportDialog(
                                 },
                                 singleLine = true,
                                 label = { Text("Fin") },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag(UiTestTags.EXPORT_DIALOG_END_INPUT)
                             )
                         }
                     }
@@ -434,7 +458,8 @@ fun ExportDialog(
                     Text(
                         text = errorMessage,
                         color = Color(0xFFFF8A80),
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        modifier = Modifier.testTag(UiTestTags.EXPORT_DIALOG_ERROR)
                     )
                 }
             }
@@ -486,11 +511,15 @@ fun ExportDialog(
                             rangeEnd = end
                         )
                     )
-                }
+                },
+                modifier = Modifier.testTag(UiTestTags.EXPORT_DIALOG_CONFIRM)
             ) { Text("Elegir destino") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar") }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag(UiTestTags.EXPORT_DIALOG_CANCEL)
+            ) { Text("Cancelar") }
         },
         containerColor = DarkSurface,
         titleContentColor = TextPrimary,
@@ -513,11 +542,19 @@ private fun ExportChoiceChip(
     label: String,
     selected: Boolean,
     enabled: Boolean = true,
+    testTag: String? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Box(
         modifier = modifier
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .semantics {
+                role = Role.Button
+                if (!enabled) {
+                    disabled()
+                }
+            }
             .height(38.dp)
             .border(
                 width = 1.dp,

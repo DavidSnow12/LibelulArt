@@ -40,11 +40,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.animation.libelulart.data.project.ProjectSummary
+import com.animation.libelulart.ui.UiTestTags
 import com.animation.libelulart.ui.project.ProjectSettingsMode
 import com.animation.libelulart.ui.project.ProjectSettingsSheet
 import com.animation.libelulart.ui.theme.AccentPink
@@ -75,6 +77,7 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .background(DarkBackground)
+            .testTag(UiTestTags.HOME_ROOT)
             .padding(horizontal = 16.dp, vertical = 18.dp)
     ) {
         Row(
@@ -111,10 +114,12 @@ fun HomeScreen(
         ) {
             ActionChip(
                 text = "+ Nuevo proyecto",
+                testTag = UiTestTags.HOME_CREATE_BUTTON,
                 onClick = { showCreateSheet = true }
             )
             ActionChip(
                 text = "Recargar",
+                testTag = UiTestTags.HOME_REFRESH_BUTTON,
                 onClick = { viewModel.refreshProjectList() },
                 emphasized = false
             )
@@ -198,15 +203,21 @@ fun HomeScreen(
             title = { Text("Borrar proyecto") },
             text = { Text("Se borrara '${project.name}' junto con todas sus escenas y frames.") },
             confirmButton = {
-                TextButton(onClick = {
-                    viewModel.deleteProjectById(project.id)
-                    deleteTarget = null
-                }) {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteProjectById(project.id)
+                        deleteTarget = null
+                    },
+                    modifier = Modifier.testTag(UiTestTags.HOME_DELETE_CONFIRM)
+                ) {
                     Text("Borrar", color = Color(0xFFFF8A80))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) {
+                TextButton(
+                    onClick = { deleteTarget = null },
+                    modifier = Modifier.testTag(UiTestTags.HOME_DELETE_CANCEL)
+                ) {
                     Text("Cancelar")
                 }
             }
@@ -218,6 +229,7 @@ fun HomeScreen(
 private fun EmptyProjectsState(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
+            .testTag(UiTestTags.HOME_EMPTY_STATE)
             .background(DarkPanel, RoundedCornerShape(20.dp))
             .border(1.dp, DividerColor, RoundedCornerShape(20.dp))
             .padding(24.dp)
@@ -262,6 +274,7 @@ private fun ProjectCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .testTag(UiTestTags.homeProjectCard(project.id))
             .clip(RoundedCornerShape(22.dp))
             .background(DarkSurface)
             .border(
@@ -357,6 +370,7 @@ private fun ProjectCard(
                     text = "Activa: ${project.activeSceneName}",
                     color = AccentPink.copy(alpha = 0.88f),
                     fontSize = 11.sp,
+                    modifier = Modifier.testTag(UiTestTags.homeProjectActiveScene(project.id)),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -373,6 +387,7 @@ private fun ProjectCard(
                 Box(
                     modifier = Modifier
                         .size(34.dp)
+                        .testTag(UiTestTags.homeProjectMenuButton(project.id))
                         .clip(CircleShape)
                         .background(DarkPanel)
                         .border(1.dp, DividerColor, CircleShape)
@@ -392,6 +407,7 @@ private fun ProjectCard(
                     onDismissRequest = { showMenu = false }
                 ) {
                     DropdownMenuItem(
+                        modifier = Modifier.testTag(UiTestTags.homeProjectEditAction(project.id)),
                         text = { Text("Editar proyecto") },
                         onClick = {
                             showMenu = false
@@ -399,6 +415,7 @@ private fun ProjectCard(
                         }
                     )
                     DropdownMenuItem(
+                        modifier = Modifier.testTag(UiTestTags.homeProjectDeleteAction(project.id)),
                         text = { Text("Borrar") },
                         onClick = {
                             showMenu = false
@@ -474,6 +491,7 @@ private fun ActionChip(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    testTag: String? = null,
     emphasized: Boolean = true,
     enabled: Boolean = true
 ) {
@@ -495,6 +513,7 @@ private fun ActionChip(
 
     Box(
         modifier = modifier
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .clip(RoundedCornerShape(14.dp))
             .background(background)
             .border(1.dp, borderColor, RoundedCornerShape(14.dp))

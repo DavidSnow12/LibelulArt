@@ -6,6 +6,7 @@ import com.animation.libelulart.data.project.ProjectFileRepository
 import com.animation.libelulart.model.Frame
 import com.animation.libelulart.model.TimelineBlock
 import java.io.File
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -139,5 +140,35 @@ class AnimationViewModelSaveLoadFlowTest {
             }
 
         assertEquals(expectedBlocks, actualBlocks)
+    }
+
+    @Test
+    fun loadProject_withMissingActiveSceneId_fallsBackToFirstSceneAndResyncsSelection() {
+        val writer = AnimationViewModel(application)
+        writer.createNewProject(name = "Fallback Scene QA", fps = 12, projectWidth = 6, projectHeight = 4)
+        val introId = requireNotNull(writer.getCurrentScene()).id
+        writer.createScene("Outro")
+        assertEquals("Outro", writer.getCurrentSceneName())
+
+        assertTrue(writer.saveProjectNow())
+        val projectId = writer.currentProjectId
+        val projectJson = File(application.filesDir, "projects/$projectId/project.json")
+        val mutated = JSONObject(projectJson.readText()).apply {
+            put("activeSceneId", Long.MAX_VALUE)
+        }
+        projectJson.writeText(mutated.toString())
+
+        val reader = AnimationViewModel(application)
+
+        assertTrue(reader.loadProject(projectId))
+        assertEquals(introId, reader.currentSceneId)
+        assertEquals("Scene 1", reader.getCurrentSceneName())
+        assertEquals(introId, requireNotNull(reader.getCurrentScene()).id)
+        assertEquals(0, reader.currentFrameIndex)
+        assertEquals(0, reader.currentLayerIndex)
+        assertEquals(
+            requireNotNull(reader.getCurrentScene()).blocks.minBy { it.timeIndex }.id,
+            reader.currentBlockId
+        )
     }
 }

@@ -21,17 +21,32 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import com.animation.libelulart.model.BrushShape
+import com.animation.libelulart.model.CanvasSelectionClipboard
+import com.animation.libelulart.model.CanvasSelectionHandleLayout
+import com.animation.libelulart.model.CanvasSelectionTransformMode
 import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.TiledLayerRaster
 import java.util.concurrent.Executors
 import kotlin.math.atan2
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+private const val MAX_SELECTION_SCALE_FACTOR = 8f
+private const val MIN_SIGNED_SCALE_MAGNITUDE = 0.02f
+private const val FREE_DEFORM_MESH_WIDTH = 8
+private const val FREE_DEFORM_MESH_HEIGHT = 8
+private const val ROTATE_HANDLE_SCREEN_OFFSET_PX = 56f
+private const val MIN_LASSO_SCALE_FACTOR = 0.05f
+private const val MIN_FREE_DEFORM_AREA = 4f
+private const val MIN_FREE_DEFORM_EDGE = 2f
 
 /**
  * Custom native Android View for high-performance drawing with zoom/pan.
@@ -184,6 +199,8 @@ class DrawingView @JvmOverloads constructor(
     var onUndoRequested: (() -> Unit)? = null
     var onRedoRequested: (() -> Unit)? = null
     var onStrokeStarting: (() -> Unit)? = null
+    var onSelectionStateChanged: ((Boolean) -> Unit)? = null
+    var onSelectionBoundsChanged: ((RectF?) -> Unit)? = null
 
     // Multi-finger tap detection for undo/redo
     private var multiTouchStartX = FloatArray(5)
@@ -202,13 +219,47 @@ class DrawingView @JvmOverloads constructor(
     private var selectionMatrix = Matrix()         // current transform
     private var selectionBounds = RectF()          // original bounds in bitmap space
     private var hasSelection = false
+    private var selectionTransformMode = CanvasSelectionTransformMode.NORMAL
+    private var transformHandleLayout = CanvasSelectionHandleLayout.FOUR
+    private var selectionCornerStartPoints = FloatArray(8)
+    private var selectionMoveStartCorners = FloatArray(8)
+    private var rotationPivotLocal = PointF()
 
     // Transform handle dragging
-    enum class LassoHandle { NONE, MOVE, SCALE, ROTATE }
+    enum class LassoHandle {
+        NONE,
+        MOVE,
+        PIVOT,
+        SCALE,
+        ROTATE,
+        TOP_LEFT,
+        TOP_RIGHT,
+        BOTTOM_RIGHT,
+        BOTTOM_LEFT,
+        TOP,
+        RIGHT,
+        BOTTOM,
+        LEFT
+    }
     private var activeHandle = LassoHandle.NONE
-    private var handleTouchStartX = 0f
-    private var handleTouchStartY = 0f
     private var handleStartMatrix = Matrix()
+    private var handleTouchStart = PointF()
+    private var handleAnchorBitmap = PointF()
+    private var handleStartDistance = 1f
+    private var handleStartAngle = 0f
+
+    // Two-finger selection transform gesture state
+    private var isSelectionMultiTransforming = false
+    private var selectionGesturePointerIdA = -1
+    private var selectionGesturePointerIdB = -1
+    private var selectionGestureStartMatrix = Matrix()
+    private var selectionGestureStartMid = PointF()
+    private var selectionGestureStartDistance = 1f
+    private var selectionGestureStartAngle = 0f
+    private var pendingOutsideSelectionTouch = false
+    private var pendingOutsideSelectionMoved = false
+    private var pendingOutsideSelectionStartBitmap = PointF()
+    private var pendingOutsideSelectionStartScreen = PointF()
 
     // Lasso outline paint (dashed)
     private val lassoPaint = Paint().apply {
@@ -270,15 +321,116 @@ class DrawingView @JvmOverloads constructor(
         layerLocked = locked
     }
 
-    fun setCurrentLayerRaster(raster: TiledLayerRaster?) {
+    fun setCurrentLayerRaster(
+        raster: TiledLayerRaster?,
+        commitPendingSelection: Boolean = true
+    ) {
         // A lasso transform is only temporary until stamped. If the editor switches to a
         // different frame/layer/block raster, commit the pending transform into the current
         // raster first so the result survives navigation and does not leak into the next target.
         if (currentLayerRaster !== raster && hasSelection) {
-            stampSelection()
+            if (commitPendingSelection) {
+                stampSelection()
+            } else {
+                // Rebinding raster after undo/redo/frame sync must not restamp into stale content.
+                clearSelection()
+            }
         }
         currentLayerRaster = raster
         invalidate()
+    }
+
+    fun setSelectionTransformMode(mode: CanvasSelectionTransformMode) {
+        if (!hasSelection) {
+            selectionTransformMode = CanvasSelectionTransformMode.NORMAL
+            return
+        }
+        if (mode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT && currentTool != DrawingTool.TRANSFORM) {
+            return
+        }
+        if (selectionTransformMode == mode) return
+        if (mode == CanvasSelectionTransformMode.NORMAL) {
+            normalizeSelectionFromCurrentTransform()
+        }
+        selectionTransformMode = mode
+        activeHandle = LassoHandle.NONE
+        notifySelectionBoundsChanged()
+        invalidate()
+    }
+
+    fun setTransformHandleLayout(layout: CanvasSelectionHandleLayout) {
+        if (transformHandleLayout == layout) return
+        transformHandleLayout = layout
+        if (currentTool == DrawingTool.TRANSFORM && selectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT) {
+            activeHandle = LassoHandle.NONE
+            invalidate()
+        }
+    }
+
+    fun rotateSelectionBy(degrees: Float) {
+        val corners = buildSelectionCornerPointsInBitmapSpace()
+        val center = currentSelectionBitmapBounds().let { PointF(it.centerX(), it.centerY()) }
+        val radians = Math.toRadians(degrees.toDouble()).toFloat()
+        val sinValue = sin(radians)
+        val cosValue = cos(radians)
+        for (index in corners.indices step 2) {
+            val dx = corners[index] - center.x
+            val dy = corners[index + 1] - center.y
+            corners[index] = center.x + (dx * cosValue) - (dy * sinValue)
+            corners[index + 1] = center.y + (dx * sinValue) + (dy * cosValue)
+        }
+        updateSelectionFromDestinationCorners(corners)
+    }
+
+    fun flipSelection(horizontal: Boolean) {
+        val corners = buildSelectionCornerPointsInBitmapSpace()
+        val bounds = currentSelectionBitmapBounds()
+        val pivot = if (horizontal) bounds.centerX() else bounds.centerY()
+        for (index in corners.indices step 2) {
+            if (horizontal) {
+                corners[index] = pivot - (corners[index] - pivot)
+            } else {
+                corners[index + 1] = pivot - (corners[index + 1] - pivot)
+            }
+        }
+        updateSelectionFromDestinationCorners(corners)
+    }
+
+    fun copySelectionSnapshot(): CanvasSelectionClipboard? {
+        if (!hasSelection) return null
+        val rendered = renderSelectionSnapshot() ?: return null
+        return CanvasSelectionClipboard(
+            bitmap = rendered.bitmap.copy(Bitmap.Config.ARGB_8888, false),
+            originLeft = rendered.originLeft,
+            originTop = rendered.originTop
+        )
+    }
+
+    fun pasteSelectionSnapshot(clipboard: CanvasSelectionClipboard, offsetPx: Float = 24f): Boolean {
+        val targetRaster = currentLayerRaster ?: return false
+        if (clipboard.bitmap.isRecycled) return false
+        if (hasSelection) {
+            stampSelection()
+        }
+        if (targetRaster !== currentLayerRaster) return false
+        val pastedBitmap = clipboard.bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        selectionBitmap?.takeIf { !it.isRecycled }?.recycle()
+        selectionBitmap = pastedBitmap
+        selectionBounds = RectF(0f, 0f, pastedBitmap.width.toFloat(), pastedBitmap.height.toFloat())
+        selectionMatrix = Matrix().apply {
+            setTranslate(
+                (clipboard.originLeft + offsetPx).coerceIn(0f, max(0, workspaceWidth - pastedBitmap.width).toFloat()),
+                (clipboard.originTop + offsetPx).coerceIn(0f, max(0, workspaceHeight - pastedBitmap.height).toFloat())
+            )
+        }
+        resetRotationPivotToSelectionCenter()
+        hasSelection = true
+        selectionTransformMode = CanvasSelectionTransformMode.NORMAL
+        activeHandle = LassoHandle.NONE
+        notifySelectionStateChanged()
+        notifySelectionBoundsChanged()
+        invalidate()
+        return true
     }
 
     private fun legacySetFrameBitmapForMigration(bitmap: Bitmap?) {
@@ -455,28 +607,47 @@ class DrawingView @JvmOverloads constructor(
 
     fun getSelectionBoundsForTesting(): RectF? {
         if (!hasSelection) return null
-        return RectF(selectionBounds).also { bounds ->
-            selectionMatrix.mapRect(bounds)
-        }
+        return currentSelectionBitmapBounds()
     }
+
+    fun getSelectionTransformModeForTesting(): CanvasSelectionTransformMode = selectionTransformMode
 
     fun getSelectionHandleScreenPointsForTesting(): Triple<PointF, PointF, PointF>? {
         if (!hasSelection) return null
-        val cx = (selectionBounds.left + selectionBounds.right) / 2f
-        val cy = (selectionBounds.top + selectionBounds.bottom) / 2f
-        val handlePts = floatArrayOf(
-            cx, cy,
-            selectionBounds.right, selectionBounds.bottom,
-            selectionBounds.right, selectionBounds.top
+        val handles = buildSelectionHandlePointsInBitmapSpace().associateBy { it.type }
+        val center = mapSelectionLocalPointToScreen(
+            x = (selectionBounds.left + selectionBounds.right) / 2f,
+            y = (selectionBounds.top + selectionBounds.bottom) / 2f
         )
-        selectionMatrix.mapPoints(handlePts)
-        viewportMatrix.mapPoints(handlePts)
+        val scaleHandle = handles[LassoHandle.SCALE] ?: return null
+        val rotateHandle = handles[LassoHandle.ROTATE] ?: return null
+        val bottomRight = mapBitmapPointToScreenForTesting(scaleHandle.x, scaleHandle.y)
+        val topRight = mapBitmapPointToScreenForTesting(rotateHandle.x, rotateHandle.y)
         return Triple(
-            PointF(handlePts[0], handlePts[1]),
-            PointF(handlePts[2], handlePts[3]),
-            PointF(handlePts[4], handlePts[5])
+            center,
+            bottomRight,
+            topRight
         )
     }
+
+    fun getSelectionDetailedHandlesForTesting(): Map<String, PointF>? {
+        if (!hasSelection) return null
+        val handles = buildSelectionHandlePointsInBitmapSpace()
+        val points = LinkedHashMap<String, PointF>(handles.size + 1)
+        handles.forEach { handle ->
+            val pts = floatArrayOf(handle.x, handle.y)
+            viewportMatrix.mapPoints(pts)
+            points[handle.type.name.lowercase()] = PointF(pts[0], pts[1])
+        }
+        val center = mapSelectionLocalPointToScreen(
+            x = (selectionBounds.left + selectionBounds.right) / 2f,
+            y = (selectionBounds.top + selectionBounds.bottom) / 2f
+        )
+        points["center"] = center
+        return points
+    }
+
+    fun getSelectionPanelAnchorForTesting(): RectF? = selectionPanelAnchorRect()
 
     fun isFillInProgressForTesting(): Boolean = fillInProgress
 
@@ -519,6 +690,547 @@ class DrawingView @JvmOverloads constructor(
         viewportMatrix.getValues(matrixValues)
         return matrixValues[Matrix.MSCALE_X]
     }
+
+    private fun mapSelectionLocalPointToScreen(x: Float, y: Float): PointF {
+        val pts = floatArrayOf(x, y)
+        selectionMatrix.mapPoints(pts)
+        viewportMatrix.mapPoints(pts)
+        return PointF(pts[0], pts[1])
+    }
+
+    private fun mapSelectionLocalPointToBitmap(x: Float, y: Float): PointF {
+        val pts = floatArrayOf(x, y)
+        selectionMatrix.mapPoints(pts)
+        return PointF(pts[0], pts[1])
+    }
+
+    private fun resetRotationPivotToSelectionCenter() {
+        rotationPivotLocal = PointF(
+            (selectionBounds.left + selectionBounds.right) / 2f,
+            (selectionBounds.top + selectionBounds.bottom) / 2f
+        )
+    }
+
+    private fun clampPointToSelectionBounds(local: PointF): PointF {
+        if (selectionBounds.isEmpty) return local
+        return PointF(
+            local.x.coerceIn(selectionBounds.left, selectionBounds.right),
+            local.y.coerceIn(selectionBounds.top, selectionBounds.bottom)
+        )
+    }
+
+    private fun selectionSourceCorners(): FloatArray {
+        return floatArrayOf(
+            selectionBounds.left, selectionBounds.top,
+            selectionBounds.right, selectionBounds.top,
+            selectionBounds.right, selectionBounds.bottom,
+            selectionBounds.left, selectionBounds.bottom
+        )
+    }
+
+    private fun buildSelectionCornerPointsInBitmapSpace(): FloatArray {
+        val corners = selectionSourceCorners()
+        selectionMatrix.mapPoints(corners)
+        return corners
+    }
+
+    private fun buildSelectionMeshVerticesInBitmapSpace(
+        meshWidth: Int = FREE_DEFORM_MESH_WIDTH,
+        meshHeight: Int = FREE_DEFORM_MESH_HEIGHT
+    ): FloatArray {
+        val width = meshWidth.coerceAtLeast(1)
+        val height = meshHeight.coerceAtLeast(1)
+        val corners = buildSelectionCornerPointsInBitmapSpace()
+        val topLeftX = corners[0]
+        val topLeftY = corners[1]
+        val topRightX = corners[2]
+        val topRightY = corners[3]
+        val bottomRightX = corners[4]
+        val bottomRightY = corners[5]
+        val bottomLeftX = corners[6]
+        val bottomLeftY = corners[7]
+
+        val vertices = FloatArray((width + 1) * (height + 1) * 2)
+        var index = 0
+        for (row in 0..height) {
+            val v = row.toFloat() / height.toFloat()
+            val leftX = lerp(bottomLeftX, topLeftX, 1f - v)
+            val leftY = lerp(bottomLeftY, topLeftY, 1f - v)
+            val rightX = lerp(bottomRightX, topRightX, 1f - v)
+            val rightY = lerp(bottomRightY, topRightY, 1f - v)
+            for (column in 0..width) {
+                val u = column.toFloat() / width.toFloat()
+                vertices[index++] = lerp(leftX, rightX, u)
+                vertices[index++] = lerp(leftY, rightY, u)
+            }
+        }
+        return vertices
+    }
+
+    private fun lerp(start: Float, end: Float, t: Float): Float {
+        return start + (end - start) * t
+    }
+
+    private fun polygonArea(corners: FloatArray): Float {
+        val pointCount = corners.size / 2
+        var area = 0f
+        for (index in 0 until pointCount) {
+            val next = (index + 1) % pointCount
+            val x1 = corners[index * 2]
+            val y1 = corners[index * 2 + 1]
+            val x2 = corners[next * 2]
+            val y2 = corners[next * 2 + 1]
+            area += (x1 * y2) - (x2 * y1)
+        }
+        return abs(area) * 0.5f
+    }
+
+    private fun isValidFreeDeformDestination(corners: FloatArray): Boolean {
+        if (corners.size != 8) return false
+        if (polygonArea(corners) < MIN_FREE_DEFORM_AREA) return false
+        val edges = arrayOf(
+            Pair(0, 1),
+            Pair(1, 2),
+            Pair(2, 3),
+            Pair(3, 0)
+        )
+        return edges.all { (start, end) ->
+            val dx = corners[end * 2] - corners[start * 2]
+            val dy = corners[end * 2 + 1] - corners[start * 2 + 1]
+            hypot(dx, dy) >= MIN_FREE_DEFORM_EDGE
+        }
+    }
+
+    private fun currentSelectionBitmapBounds(): RectF {
+        val corners = buildSelectionCornerPointsInBitmapSpace()
+        val xs = floatArrayOf(corners[0], corners[2], corners[4], corners[6])
+        val ys = floatArrayOf(corners[1], corners[3], corners[5], corners[7])
+        return RectF(
+            xs.minOrNull() ?: 0f,
+            ys.minOrNull() ?: 0f,
+            xs.maxOrNull() ?: 0f,
+            ys.maxOrNull() ?: 0f
+        )
+    }
+
+    private fun selectionPanelAnchorRect(): RectF? {
+        if (!hasSelection) return null
+        val bounds = currentSelectionBitmapBounds()
+        val points = floatArrayOf(bounds.left, bounds.top, bounds.right, bounds.bottom)
+        viewportMatrix.mapPoints(points)
+        return RectF(points[0], points[1], points[2], points[3])
+    }
+
+    private fun notifySelectionBoundsChanged() {
+        onSelectionBoundsChanged?.invoke(selectionPanelAnchorRect())
+    }
+
+    private fun updateSelectionFromDestinationCorners(destinationCorners: FloatArray) {
+        if (!isValidFreeDeformDestination(destinationCorners)) {
+            return
+        }
+        val updated = Matrix()
+        val source = selectionSourceCorners()
+        updated.setPolyToPoly(source, 0, destinationCorners, 0, 4)
+        selectionMatrix = updated
+        notifySelectionBoundsChanged()
+        invalidate()
+    }
+
+    private fun isScreenPointInsideSelection(screenX: Float, screenY: Float): Boolean {
+        if (!hasSelection) return false
+        val bitmapPoint = screenToBitmap(screenX, screenY)
+        val inverse = Matrix()
+        if (!selectionMatrix.invert(inverse)) return false
+        val local = floatArrayOf(bitmapPoint.x, bitmapPoint.y)
+        inverse.mapPoints(local)
+        return selectionBounds.contains(local[0], local[1])
+    }
+
+    private fun buildSelectionHandlePointsInBitmapSpace(): List<SelectionHandlePoint> {
+        if (!hasSelection || selectionBounds.isEmpty) return emptyList()
+        if (selectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT) {
+            val corners = buildSelectionCornerPointsInBitmapSpace()
+            val cornerHandles = listOf(
+                SelectionHandlePoint(LassoHandle.TOP_LEFT, corners[0], corners[1]),
+                SelectionHandlePoint(LassoHandle.TOP_RIGHT, corners[2], corners[3]),
+                SelectionHandlePoint(LassoHandle.BOTTOM_RIGHT, corners[4], corners[5]),
+                SelectionHandlePoint(LassoHandle.BOTTOM_LEFT, corners[6], corners[7])
+            )
+            if (currentTool != DrawingTool.TRANSFORM || transformHandleLayout != CanvasSelectionHandleLayout.EIGHT) {
+                return cornerHandles
+            }
+            val topMid = midpoint(corners[0], corners[1], corners[2], corners[3])
+            val rightMid = midpoint(corners[2], corners[3], corners[4], corners[5])
+            val bottomMid = midpoint(corners[6], corners[7], corners[4], corners[5])
+            val leftMid = midpoint(corners[0], corners[1], corners[6], corners[7])
+            return cornerHandles + listOf(
+                SelectionHandlePoint(LassoHandle.TOP, topMid.x, topMid.y),
+                SelectionHandlePoint(LassoHandle.RIGHT, rightMid.x, rightMid.y),
+                SelectionHandlePoint(LassoHandle.BOTTOM, bottomMid.x, bottomMid.y),
+                SelectionHandlePoint(LassoHandle.LEFT, leftMid.x, leftMid.y)
+            )
+        }
+        val centerLocal = PointF(
+            (selectionBounds.left + selectionBounds.right) / 2f,
+            (selectionBounds.top + selectionBounds.bottom) / 2f
+        )
+        val scaleLocal = PointF(selectionBounds.right, selectionBounds.bottom)
+        val topCenterLocal = PointF(
+            (selectionBounds.left + selectionBounds.right) / 2f,
+            selectionBounds.top
+        )
+        val centerMapped = floatArrayOf(centerLocal.x, centerLocal.y)
+        val scaleMapped = floatArrayOf(scaleLocal.x, scaleLocal.y)
+        val topCenterMapped = floatArrayOf(topCenterLocal.x, topCenterLocal.y)
+        val pivotPoint = mapSelectionLocalPointToBitmap(rotationPivotLocal.x, rotationPivotLocal.y)
+        val pivotMapped = floatArrayOf(pivotPoint.x, pivotPoint.y)
+        selectionMatrix.mapPoints(centerMapped)
+        selectionMatrix.mapPoints(scaleMapped)
+        selectionMatrix.mapPoints(topCenterMapped)
+
+        var directionX = topCenterMapped[0] - pivotMapped[0]
+        var directionY = topCenterMapped[1] - pivotMapped[1]
+        var directionLength = hypot(directionX, directionY)
+        if (directionLength < 0.0001f) {
+            directionX = topCenterMapped[0] - centerMapped[0]
+            directionY = topCenterMapped[1] - centerMapped[1]
+            directionLength = hypot(directionX, directionY)
+        }
+        if (directionLength < 0.0001f) {
+            directionX = 0f
+            directionY = -1f
+            directionLength = 1f
+        }
+        val offsetBitmap = ROTATE_HANDLE_SCREEN_OFFSET_PX / getCurrentScale().coerceAtLeast(0.1f)
+        val rotateX = pivotMapped[0] + (directionX / directionLength) * offsetBitmap
+        val rotateY = pivotMapped[1] + (directionY / directionLength) * offsetBitmap
+
+        return listOf(
+            SelectionHandlePoint(LassoHandle.PIVOT, pivotMapped[0], pivotMapped[1]),
+            SelectionHandlePoint(LassoHandle.SCALE, scaleMapped[0], scaleMapped[1]),
+            SelectionHandlePoint(LassoHandle.ROTATE, rotateX, rotateY)
+        ).map { point ->
+            val mapped = floatArrayOf(point.x, point.y)
+            // Points are already in bitmap space; keep conversion pipeline consistent for callers.
+            point.copy(x = mapped[0], y = mapped[1])
+        }
+    }
+
+    private fun findSelectionHandleAtScreen(screenX: Float, screenY: Float): LassoHandle {
+        if (!hasSelection) return LassoHandle.NONE
+        val handles = buildSelectionHandlePointsInBitmapSpace()
+        if (handles.isEmpty()) return LassoHandle.NONE
+        val hitRadiusPx = 60f
+        val hitRadiusSq = hitRadiusPx * hitRadiusPx
+        var closest = LassoHandle.NONE
+        var closestDistance = Float.MAX_VALUE
+        handles.forEach { handle ->
+            val screen = floatArrayOf(handle.x, handle.y)
+            viewportMatrix.mapPoints(screen)
+            val dx = screenX - screen[0]
+            val dy = screenY - screen[1]
+            val distanceSq = (dx * dx) + (dy * dy)
+            if (distanceSq <= hitRadiusSq && distanceSq < closestDistance) {
+                closestDistance = distanceSq
+                closest = handle.type
+            }
+        }
+        return closest
+    }
+
+    private fun beginSelectionHandleTransform(handle: LassoHandle, touchBitmap: PointF) {
+        activeHandle = handle
+        handleStartMatrix = Matrix(selectionMatrix)
+        handleTouchStart = PointF(touchBitmap.x, touchBitmap.y)
+
+        if (selectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT) {
+            selectionCornerStartPoints = buildSelectionCornerPointsInBitmapSpace()
+            selectionMoveStartCorners = buildSelectionCornerPointsInBitmapSpace()
+            return
+        }
+
+        if (handle == LassoHandle.MOVE) {
+            return
+        }
+        if (handle == LassoHandle.PIVOT) {
+            return
+        }
+
+        if (handle == LassoHandle.ROTATE) {
+            val pivotLocal = floatArrayOf(rotationPivotLocal.x, rotationPivotLocal.y)
+            handleStartMatrix.mapPoints(pivotLocal)
+            handleAnchorBitmap = PointF(pivotLocal[0], pivotLocal[1])
+        } else {
+            val centerLocal = floatArrayOf(
+                (selectionBounds.left + selectionBounds.right) / 2f,
+                (selectionBounds.top + selectionBounds.bottom) / 2f
+            )
+            handleStartMatrix.mapPoints(centerLocal)
+            handleAnchorBitmap = PointF(centerLocal[0], centerLocal[1])
+        }
+        val startVectorX = touchBitmap.x - handleAnchorBitmap.x
+        val startVectorY = touchBitmap.y - handleAnchorBitmap.y
+        handleStartDistance = hypot(startVectorX, startVectorY).coerceAtLeast(0.0001f)
+        handleStartAngle = atan2(startVectorY, startVectorX)
+    }
+
+    private fun applyActiveHandleTransform(currentBitmap: PointF) {
+        if (activeHandle == LassoHandle.NONE) return
+        if (selectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT) {
+            if (activeHandle == LassoHandle.MOVE) {
+                val dx = currentBitmap.x - handleTouchStart.x
+                val dy = currentBitmap.y - handleTouchStart.y
+                val updatedCorners = selectionMoveStartCorners.copyOf()
+                for (index in updatedCorners.indices step 2) {
+                    updatedCorners[index] += dx
+                    updatedCorners[index + 1] += dy
+                }
+                updateSelectionFromDestinationCorners(updatedCorners)
+                return
+            }
+            val updatedCorners = selectionCornerStartPoints.copyOf()
+            when (activeHandle) {
+                LassoHandle.TOP_LEFT -> {
+                    updatedCorners[0] = currentBitmap.x
+                    updatedCorners[1] = currentBitmap.y
+                }
+                LassoHandle.TOP_RIGHT -> {
+                    updatedCorners[2] = currentBitmap.x
+                    updatedCorners[3] = currentBitmap.y
+                }
+                LassoHandle.BOTTOM_RIGHT -> {
+                    updatedCorners[4] = currentBitmap.x
+                    updatedCorners[5] = currentBitmap.y
+                }
+                LassoHandle.BOTTOM_LEFT -> {
+                    updatedCorners[6] = currentBitmap.x
+                    updatedCorners[7] = currentBitmap.y
+                }
+                LassoHandle.TOP -> {
+                    applyAxisFreeDeformHandleDrag(
+                        updatedCorners = updatedCorners,
+                        movingCornerA = 0,
+                        movingCornerB = 1,
+                        oppositeCornerA = 3,
+                        oppositeCornerB = 2,
+                        currentBitmap = currentBitmap
+                    )
+                }
+                LassoHandle.RIGHT -> {
+                    applyAxisFreeDeformHandleDrag(
+                        updatedCorners = updatedCorners,
+                        movingCornerA = 1,
+                        movingCornerB = 2,
+                        oppositeCornerA = 0,
+                        oppositeCornerB = 3,
+                        currentBitmap = currentBitmap
+                    )
+                }
+                LassoHandle.BOTTOM -> {
+                    applyAxisFreeDeformHandleDrag(
+                        updatedCorners = updatedCorners,
+                        movingCornerA = 3,
+                        movingCornerB = 2,
+                        oppositeCornerA = 0,
+                        oppositeCornerB = 1,
+                        currentBitmap = currentBitmap
+                    )
+                }
+                LassoHandle.LEFT -> {
+                    applyAxisFreeDeformHandleDrag(
+                        updatedCorners = updatedCorners,
+                        movingCornerA = 0,
+                        movingCornerB = 3,
+                        oppositeCornerA = 1,
+                        oppositeCornerB = 2,
+                        currentBitmap = currentBitmap
+                    )
+                }
+                else -> return
+            }
+            updateSelectionFromDestinationCorners(updatedCorners)
+            return
+        }
+
+        val updated = Matrix(handleStartMatrix)
+        if (activeHandle == LassoHandle.MOVE) {
+            val dx = currentBitmap.x - handleTouchStart.x
+            val dy = currentBitmap.y - handleTouchStart.y
+            updated.postTranslate(dx, dy)
+            selectionMatrix = updated
+            notifySelectionBoundsChanged()
+            invalidate()
+            return
+        }
+        if (activeHandle == LassoHandle.PIVOT) {
+            val inverse = Matrix()
+            if (!selectionMatrix.invert(inverse)) return
+            val local = floatArrayOf(currentBitmap.x, currentBitmap.y)
+            inverse.mapPoints(local)
+            rotationPivotLocal = clampPointToSelectionBounds(PointF(local[0], local[1]))
+            invalidate()
+            return
+        }
+
+        val currentVectorX = currentBitmap.x - handleAnchorBitmap.x
+        val currentVectorY = currentBitmap.y - handleAnchorBitmap.y
+        when (activeHandle) {
+            LassoHandle.SCALE -> {
+                val currentDistance = hypot(currentVectorX, currentVectorY).coerceAtLeast(0.0001f)
+                val scale = (currentDistance / handleStartDistance)
+                    .coerceIn(MIN_LASSO_SCALE_FACTOR, MAX_SELECTION_SCALE_FACTOR)
+                updated.postScale(scale, scale, handleAnchorBitmap.x, handleAnchorBitmap.y)
+            }
+            LassoHandle.ROTATE -> {
+                val currentAngle = atan2(currentVectorY, currentVectorX)
+                val deltaDegrees = Math.toDegrees((currentAngle - handleStartAngle).toDouble()).toFloat()
+                updated.postRotate(deltaDegrees, handleAnchorBitmap.x, handleAnchorBitmap.y)
+            }
+            else -> return
+        }
+        selectionMatrix = updated
+        notifySelectionBoundsChanged()
+        invalidate()
+    }
+
+    private fun midpoint(ax: Float, ay: Float, bx: Float, by: Float): PointF {
+        return PointF((ax + bx) * 0.5f, (ay + by) * 0.5f)
+    }
+
+    private fun applyAxisFreeDeformHandleDrag(
+        updatedCorners: FloatArray,
+        movingCornerA: Int,
+        movingCornerB: Int,
+        oppositeCornerA: Int,
+        oppositeCornerB: Int,
+        currentBitmap: PointF
+    ) {
+        val start = selectionCornerStartPoints
+        val movingMid = midpoint(
+            start[movingCornerA * 2],
+            start[movingCornerA * 2 + 1],
+            start[movingCornerB * 2],
+            start[movingCornerB * 2 + 1]
+        )
+        val oppositeMid = midpoint(
+            start[oppositeCornerA * 2],
+            start[oppositeCornerA * 2 + 1],
+            start[oppositeCornerB * 2],
+            start[oppositeCornerB * 2 + 1]
+        )
+        var normalX = movingMid.x - oppositeMid.x
+        var normalY = movingMid.y - oppositeMid.y
+        var normalLength = hypot(normalX, normalY)
+        if (normalLength < 0.0001f) {
+            val edgeDx = start[movingCornerB * 2] - start[movingCornerA * 2]
+            val edgeDy = start[movingCornerB * 2 + 1] - start[movingCornerA * 2 + 1]
+            normalX = -edgeDy
+            normalY = edgeDx
+            normalLength = hypot(normalX, normalY)
+        }
+        if (normalLength < 0.0001f) {
+            return
+        }
+        normalX /= normalLength
+        normalY /= normalLength
+        val dragDx = currentBitmap.x - handleTouchStart.x
+        val dragDy = currentBitmap.y - handleTouchStart.y
+        val projectedDistance = (dragDx * normalX) + (dragDy * normalY)
+        val moveX = normalX * projectedDistance
+        val moveY = normalY * projectedDistance
+
+        updatedCorners[movingCornerA * 2] = start[movingCornerA * 2] + moveX
+        updatedCorners[movingCornerA * 2 + 1] = start[movingCornerA * 2 + 1] + moveY
+        updatedCorners[movingCornerB * 2] = start[movingCornerB * 2] + moveX
+        updatedCorners[movingCornerB * 2 + 1] = start[movingCornerB * 2 + 1] + moveY
+    }
+
+    private fun beginSelectionMultiTransform(event: MotionEvent): Boolean {
+        if (selectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT) return false
+        if (!hasSelection || event.pointerCount < 2) return false
+        val firstIndex = 0
+        val secondIndex = 1
+        val firstX = event.getX(firstIndex)
+        val firstY = event.getY(firstIndex)
+        val secondX = event.getX(secondIndex)
+        val secondY = event.getY(secondIndex)
+        if (!isScreenPointInsideSelection(firstX, firstY) || !isScreenPointInsideSelection(secondX, secondY)) {
+            return false
+        }
+
+        val firstBitmap = screenToBitmap(firstX, firstY)
+        val secondBitmap = screenToBitmap(secondX, secondY)
+        val mid = PointF((firstBitmap.x + secondBitmap.x) * 0.5f, (firstBitmap.y + secondBitmap.y) * 0.5f)
+        val distance = hypot(secondBitmap.x - firstBitmap.x, secondBitmap.y - firstBitmap.y).coerceAtLeast(1f)
+        val angle = atan2(
+            (secondBitmap.y - firstBitmap.y).toDouble(),
+            (secondBitmap.x - firstBitmap.x).toDouble()
+        ).toFloat()
+
+        isSelectionMultiTransforming = true
+        selectionGesturePointerIdA = event.getPointerId(firstIndex)
+        selectionGesturePointerIdB = event.getPointerId(secondIndex)
+        selectionGestureStartMatrix = Matrix(selectionMatrix)
+        selectionGestureStartMid = mid
+        selectionGestureStartDistance = distance
+        selectionGestureStartAngle = angle
+        activeHandle = LassoHandle.NONE
+        return true
+    }
+
+    private fun updateSelectionMultiTransform(event: MotionEvent): Boolean {
+        if (!isSelectionMultiTransforming) return false
+        val firstIndex = event.findPointerIndex(selectionGesturePointerIdA)
+        val secondIndex = event.findPointerIndex(selectionGesturePointerIdB)
+        if (firstIndex < 0 || secondIndex < 0) return false
+
+        val firstBitmap = screenToBitmap(event.getX(firstIndex), event.getY(firstIndex))
+        val secondBitmap = screenToBitmap(event.getX(secondIndex), event.getY(secondIndex))
+        val currentMid = PointF((firstBitmap.x + secondBitmap.x) * 0.5f, (firstBitmap.y + secondBitmap.y) * 0.5f)
+        val currentDistance = hypot(
+            secondBitmap.x - firstBitmap.x,
+            secondBitmap.y - firstBitmap.y
+        ).coerceAtLeast(1f)
+        val currentAngle = atan2(
+            (secondBitmap.y - firstBitmap.y).toDouble(),
+            (secondBitmap.x - firstBitmap.x).toDouble()
+        ).toFloat()
+
+        val scale = (currentDistance / selectionGestureStartDistance).toSignedSafeScale()
+        val rotationDegrees = Math.toDegrees((currentAngle - selectionGestureStartAngle).toDouble()).toFloat()
+        val translationX = currentMid.x - selectionGestureStartMid.x
+        val translationY = currentMid.y - selectionGestureStartMid.y
+
+        val updated = Matrix(selectionGestureStartMatrix)
+        updated.postScale(scale, scale, selectionGestureStartMid.x, selectionGestureStartMid.y)
+        updated.postRotate(rotationDegrees, selectionGestureStartMid.x, selectionGestureStartMid.y)
+        updated.postTranslate(translationX, translationY)
+        selectionMatrix = updated
+        notifySelectionBoundsChanged()
+        invalidate()
+        return true
+    }
+
+    private fun endSelectionMultiTransform() {
+        isSelectionMultiTransforming = false
+        selectionGesturePointerIdA = -1
+        selectionGesturePointerIdB = -1
+    }
+
+    private fun Float.toSignedSafeScale(): Float {
+        val sign = if (this < 0f) -1f else 1f
+        val magnitude = abs(this)
+            .coerceAtLeast(MIN_SIGNED_SCALE_MAGNITUDE)
+            .coerceAtMost(MAX_SELECTION_SCALE_FACTOR)
+        return sign * magnitude
+    }
+
+    private data class SelectionHandlePoint(
+        val type: LassoHandle,
+        val x: Float,
+        val y: Float
+    )
 
     private fun updateInverse() {
         viewportMatrix.invert(inverseMatrix)
@@ -576,6 +1288,10 @@ class DrawingView @JvmOverloads constructor(
                 }
                 DrawingTool.LASSO -> {
                     // Lasso uses its own dedicated paint, this Paint is only for drawing strokes
+                    color = brushColor
+                    alpha = (brushOpacity * 255).toInt()
+                }
+                DrawingTool.TRANSFORM -> {
                     color = brushColor
                     alpha = (brushOpacity * 255).toInt()
                 }
@@ -878,7 +1594,8 @@ class DrawingView @JvmOverloads constructor(
             brushTextureShader != null &&
             currentTool != DrawingTool.ERASER &&
             currentTool != DrawingTool.FILL &&
-            currentTool != DrawingTool.LASSO
+            currentTool != DrawingTool.LASSO &&
+            currentTool != DrawingTool.TRANSFORM
     }
 
     private fun drawTextureStamp(canvas: Canvas, x: Float, y: Float, paint: Paint, angle: Float) {
@@ -1042,7 +1759,7 @@ class DrawingView @JvmOverloads constructor(
         }
 
         // Lasso overlay (in viewport/bitmap space, drawn inside viewportMatrix)
-        if (currentTool == DrawingTool.LASSO || hasSelection) {
+        if (isSelectionToolActive() || hasSelection) {
             if (isDrawingLasso) {
                 canvas.drawPath(lassoPath, lassoFillPaint)
                 canvas.drawPath(lassoPath, lassoPaint)
@@ -1050,21 +1767,34 @@ class DrawingView @JvmOverloads constructor(
                 // Draw transformed selection bitmap
                 selectionBitmap?.let { sel ->
                     if (!sel.isRecycled) {
-                        canvas.save()
-                        canvas.concat(selectionMatrix)
-                        canvas.drawBitmap(sel, 0f, 0f, null)
-                        canvas.restore()
+                        if (selectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT) {
+                            canvas.drawBitmapMesh(
+                                sel,
+                                FREE_DEFORM_MESH_WIDTH,
+                                FREE_DEFORM_MESH_HEIGHT,
+                                buildSelectionMeshVerticesInBitmapSpace(),
+                                0,
+                                null,
+                                0,
+                                null
+                            )
+                        } else {
+                            canvas.save()
+                            canvas.concat(selectionMatrix)
+                            canvas.drawBitmap(sel, 0f, 0f, null)
+                            canvas.restore()
+                        }
                     }
                 }
                 // Selection outline in bitmap space (transformed by selectionMatrix, then viewportMatrix)
+                val mappedCorners = buildSelectionCornerPointsInBitmapSpace()
                 val corners = floatArrayOf(
-                    selectionBounds.left, selectionBounds.top,
-                    selectionBounds.right, selectionBounds.top,
-                    selectionBounds.right, selectionBounds.bottom,
-                    selectionBounds.left, selectionBounds.bottom,
-                    selectionBounds.left, selectionBounds.top
+                    mappedCorners[0], mappedCorners[1],
+                    mappedCorners[2], mappedCorners[3],
+                    mappedCorners[4], mappedCorners[5],
+                    mappedCorners[6], mappedCorners[7],
+                    mappedCorners[0], mappedCorners[1]
                 )
-                selectionMatrix.mapPoints(corners)
                 val outlinePath = Path().apply {
                     moveTo(corners[0], corners[1])
                     for (i in 1..4) lineTo(corners[i * 2], corners[i * 2 + 1])
@@ -1073,25 +1803,17 @@ class DrawingView @JvmOverloads constructor(
                 canvas.drawPath(outlinePath, lassoFillPaint)
                 canvas.drawPath(outlinePath, lassoPaint)
 
-                // Handles are drawn in bitmap-space (inside viewportMatrix transform)
-                // so we draw circles at selectionMatrix-mapped coords
-                val cx = (selectionBounds.left + selectionBounds.right) / 2f
-                val cy = (selectionBounds.top + selectionBounds.bottom) / 2f
-                val handlePts = floatArrayOf(
-                    cx, cy,
-                    selectionBounds.right, selectionBounds.bottom,
-                    selectionBounds.right, selectionBounds.top
-                )
-                selectionMatrix.mapPoints(handlePts)
+                // Draw selection handles for the active selection tool.
+                val handles = buildSelectionHandlePointsInBitmapSpace()
                 // Scale handle radius inversely with viewport zoom so handles stay ~20dp on screen
                 val vals = FloatArray(9); viewportMatrix.getValues(vals)
                 val vScale = vals[android.graphics.Matrix.MSCALE_X].coerceAtLeast(0.1f)
                 val handleR = 20f / vScale
                 val strokeW = handleStrokePaint.strokeWidth
                 handleStrokePaint.strokeWidth = strokeW / vScale
-                for (i in 0..2) {
-                    canvas.drawCircle(handlePts[i*2], handlePts[i*2+1], handleR, handlePaint)
-                    canvas.drawCircle(handlePts[i*2], handlePts[i*2+1], handleR, handleStrokePaint)
+                handles.forEach { handle ->
+                    canvas.drawCircle(handle.x, handle.y, handleR, handlePaint)
+                    canvas.drawCircle(handle.x, handle.y, handleR, handleStrokePaint)
                 }
                 handleStrokePaint.strokeWidth = strokeW
             }
@@ -1160,6 +1882,18 @@ class DrawingView @JvmOverloads constructor(
     /** Pixels from bottom of view where touches should be ignored (timeline overlay area) */
     var excludeBottomPx: Float = 0f
 
+    private fun isSelectionToolActive(): Boolean {
+        return currentTool == DrawingTool.LASSO || currentTool == DrawingTool.TRANSFORM
+    }
+
+    private fun canCreateSelectionWithCurrentTool(): Boolean {
+        return currentTool == DrawingTool.LASSO
+    }
+
+    private fun isAdvancedTransformToolActive(): Boolean {
+        return currentTool == DrawingTool.TRANSFORM
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         // Ignore touches in the bottom exclusion zone (timeline overlay area)
         if (excludeBottomPx > 0f && event.y > height - excludeBottomPx) {
@@ -1169,9 +1903,6 @@ class DrawingView @JvmOverloads constructor(
         if (fillInProgress) {
             return true
         }
-
-        // Always feed the scale detector
-        scaleDetector.onTouchEvent(event)
 
         // ─── A dedicated flag so we push undo exactly once per stroke ───────────
         // (Path.isEmpty is always false after moveTo, so we track this separately)
@@ -1191,45 +1922,44 @@ class DrawingView @JvmOverloads constructor(
                 multiTouchStartY[0] = event.y
 
                 // LASSO: handle selection or start lasso path — must come before isDrawing
-                if (currentTool == DrawingTool.LASSO) {
+                if (isSelectionToolActive()) {
                     if (layerLocked) return true
                     isDrawing = false
+                    endSelectionMultiTransform()
+                    pendingOutsideSelectionTouch = false
+                    pendingOutsideSelectionMoved = false
                     if (hasSelection) {
-                        val cx = (selectionBounds.left + selectionBounds.right) / 2f
-                        val cy = (selectionBounds.top + selectionBounds.bottom) / 2f
-                        // Compute screen positions: viewport * selection * bitmapPoint
-                        val handlePts = floatArrayOf(cx, cy,
-                            selectionBounds.right, selectionBounds.bottom,
-                            selectionBounds.right, selectionBounds.top)
-                        selectionMatrix.mapPoints(handlePts)   // → bitmap-transformed space
-                        viewportMatrix.mapPoints(handlePts)    // → screen space
-                        val tx = event.x; val ty = event.y
-                        fun hit(hx: Float, hy: Float): Boolean {
-                            val d = kotlin.math.sqrt(((tx-hx)*(tx-hx) + (ty-hy)*(ty-hy)).toDouble())
-                            return d < 60.0 // generous hit radius for touch
-                        }
-                        activeHandle = when {
-                            hit(handlePts[0], handlePts[1]) -> LassoHandle.MOVE
-                            hit(handlePts[2], handlePts[3]) -> LassoHandle.SCALE
-                            hit(handlePts[4], handlePts[5]) -> LassoHandle.ROTATE
-                            else -> LassoHandle.NONE
-                        }
-                        if (activeHandle != LassoHandle.NONE) {
-                            // Save touch position in BITMAP space for transform math
-                            val bmpPt = screenToBitmap(tx, ty)
-                            handleTouchStartX = bmpPt.x; handleTouchStartY = bmpPt.y
-                            handleStartMatrix = Matrix(selectionMatrix)
+                        val touchX = event.x
+                        val touchY = event.y
+                        val touchBitmap = screenToBitmap(touchX, touchY)
+                        val hitHandle = findSelectionHandleAtScreen(touchX, touchY)
+                        if (hitHandle != LassoHandle.NONE) {
+                            beginSelectionHandleTransform(hitHandle, touchBitmap)
                             return true
                         }
-                        // Tapped outside selection → stamp and start new lasso
-                        stampSelection()
+                        if (isScreenPointInsideSelection(touchX, touchY)) {
+                            beginSelectionHandleTransform(LassoHandle.MOVE, touchBitmap)
+                            return true
+                        }
+                        if (canCreateSelectionWithCurrentTool()) {
+                            pendingOutsideSelectionTouch = true
+                            pendingOutsideSelectionMoved = false
+                            pendingOutsideSelectionStartBitmap = PointF(touchBitmap.x, touchBitmap.y)
+                            pendingOutsideSelectionStartScreen = PointF(touchX, touchY)
+                        }
+                        return true
                     }
                     val bp = screenToBitmap(event.x, event.y)
-                    lassoPath = Path().apply { moveTo(bp.x, bp.y) }
-                    lassoPoints.clear(); lassoPoints.add(PointF(bp.x, bp.y))
-                    isDrawingLasso = true
+                    if (canCreateSelectionWithCurrentTool()) {
+                        lassoPath = Path().apply { moveTo(bp.x, bp.y) }
+                        lassoPoints.clear(); lassoPoints.add(PointF(bp.x, bp.y))
+                        isDrawingLasso = true
+                    }
                     return true
                 }
+
+                pendingOutsideSelectionTouch = false
+                pendingOutsideSelectionMoved = false
 
                 // FILL: record where the tap was; actual fill on ACTION_UP (avoids firing on pinch)
                 if (currentTool == DrawingTool.FILL) {
@@ -1269,17 +1999,64 @@ class DrawingView @JvmOverloads constructor(
                 // Cancel any in-progress single-finger action
                 if (isDrawing) { isDrawing = false; currentPath.reset() }
                 if (isDrawingLasso) { isDrawingLasso = false; lassoPath = Path(); lassoPoints.clear() }
+                if (pendingOutsideSelectionTouch) {
+                    pendingOutsideSelectionTouch = false
+                    pendingOutsideSelectionMoved = false
+                    multiTouchMoved = true
+                }
                 strokeHasInitialStamp = false
                 lastStampRemainder = 0f
+                if (currentTool == DrawingTool.LASSO && hasSelection && beginSelectionMultiTransform(event)) {
+                    multiTouchMoved = true
+                    isPanZooming = false
+                    return true
+                }
+                endSelectionMultiTransform()
+                activeHandle = LassoHandle.NONE
                 isPanZooming = true
                 lastPanFocusX = getFocusX(event)
                 lastPanFocusY = getFocusY(event)
+                scaleDetector.onTouchEvent(event)
                 return true
             }
 
             // ─── MOVE ─────────────────────────────────────────────────────────────
             MotionEvent.ACTION_MOVE -> {
+                if (isSelectionMultiTransforming && event.pointerCount >= 2) {
+                    if (updateSelectionMultiTransform(event)) {
+                        return true
+                    }
+                    endSelectionMultiTransform()
+                }
+                if (pendingOutsideSelectionTouch && event.pointerCount == 1) {
+                    val dx = event.x - pendingOutsideSelectionStartScreen.x
+                    val dy = event.y - pendingOutsideSelectionStartScreen.y
+                    if (!pendingOutsideSelectionMoved && (dx * dx + dy * dy) > (tapThreshold * tapThreshold)) {
+                        pendingOutsideSelectionMoved = true
+                        if (hasSelection) {
+                            stampSelection()
+                        }
+                        val start = PointF(
+                            pendingOutsideSelectionStartBitmap.x,
+                            pendingOutsideSelectionStartBitmap.y
+                        )
+                        val now = screenToBitmap(event.x, event.y)
+                        lassoPath = Path().apply {
+                            moveTo(start.x, start.y)
+                            lineTo(now.x, now.y)
+                        }
+                        lassoPoints.clear()
+                        lassoPoints.add(start)
+                        lassoPoints.add(PointF(now.x, now.y))
+                        isDrawingLasso = true
+                        pendingOutsideSelectionTouch = false
+                        invalidate()
+                        return true
+                    }
+                    return true
+                }
                 if (isPanZooming && event.pointerCount >= 2) {
+                    scaleDetector.onTouchEvent(event)
                     for (i in 0 until minOf(event.pointerCount, 5)) {
                         val dx = event.getX(i) - multiTouchStartX.getOrElse(i) { event.getX(i) }
                         val dy = event.getY(i) - multiTouchStartY.getOrElse(i) { event.getY(i) }
@@ -1327,71 +2104,55 @@ class DrawingView @JvmOverloads constructor(
                 // Transform handle — all math in bitmap space
                 if (hasSelection && activeHandle != LassoHandle.NONE && event.pointerCount == 1) {
                     val bmpNow = screenToBitmap(event.x, event.y)
-                    val newMatrix = Matrix(handleStartMatrix)
-                    // Map local center → bitmap space to get the true pivot for scale/rotate
-                    val pivotPts = floatArrayOf(
-                        selectionBounds.width() / 2f,
-                        selectionBounds.height() / 2f
-                    )
-                    handleStartMatrix.mapPoints(pivotPts)
-                    val cx = pivotPts[0]  // bitmap-space center X — fixed point for scale/rotate
-                    val cy = pivotPts[1]  // bitmap-space center Y
-                    when (activeHandle) {
-                        LassoHandle.MOVE -> {
-                            val dx = bmpNow.x - handleTouchStartX
-                            val dy = bmpNow.y - handleTouchStartY
-                            newMatrix.postTranslate(dx, dy)
-                        }
-                        LassoHandle.SCALE -> {
-                            val startDist = kotlin.math.sqrt(
-                                ((handleTouchStartX-cx)*(handleTouchStartX-cx) +
-                                 (handleTouchStartY-cy)*(handleTouchStartY-cy)).toDouble()
-                            ).toFloat().coerceAtLeast(1f)
-                            val nowDist = kotlin.math.sqrt(
-                                ((bmpNow.x-cx)*(bmpNow.x-cx) +
-                                 (bmpNow.y-cy)*(bmpNow.y-cy)).toDouble()
-                            ).toFloat().coerceAtLeast(1f)
-                            val scale = (nowDist / startDist).coerceIn(0.05f, 20f)
-                            // cx,cy IS the bitmap-space pivot — postScale keeps that point fixed
-                            newMatrix.postScale(scale, scale, cx, cy)
-                        }
-                        LassoHandle.ROTATE -> {
-                            val startAngle = kotlin.math.atan2(
-                                (handleTouchStartY - cy).toDouble(), (handleTouchStartX - cx).toDouble()
-                            )
-                            val nowAngle = kotlin.math.atan2(
-                                (bmpNow.y - cy).toDouble(), (bmpNow.x - cx).toDouble()
-                            )
-                            val degrees = Math.toDegrees(nowAngle - startAngle).toFloat()
-                            // cx,cy IS the bitmap-space pivot — postRotate keeps that point fixed
-                            newMatrix.postRotate(degrees, cx, cy)
-                        }
-                        LassoHandle.NONE -> {}
-                    }
-                    selectionMatrix = newMatrix; invalidate(); return true
+                    applyActiveHandleTransform(bmpNow)
+                    return true
                 }
             }
 
             // ─── FINGER UP ───────────────────────────────────────────────────────
             MotionEvent.ACTION_POINTER_UP -> {
                 activePointerCount = event.pointerCount - 1
-                if (activePointerCount >= 2) {
+                if (isSelectionMultiTransforming) {
+                    endSelectionMultiTransform()
+                }
+                if (isPanZooming && activePointerCount >= 2) {
                     lastPanFocusX = getFocusXExcluding(event, event.actionIndex)
                     lastPanFocusY = getFocusYExcluding(event, event.actionIndex)
-                } else isPanZooming = false
+                } else {
+                    isPanZooming = false
+                }
                 return true
             }
 
             MotionEvent.ACTION_UP -> {
+                if (isSelectionMultiTransforming) {
+                    endSelectionMultiTransform()
+                }
+                if (pendingOutsideSelectionTouch) {
+                    if (hasSelection) {
+                        stampSelection()
+                    }
+                    pendingOutsideSelectionTouch = false
+                    pendingOutsideSelectionMoved = false
+                    activePointerCount = 0; isPanZooming = false
+                    multiTouchMaxFingers = 0; multiTouchMoved = false
+                    return true
+                }
                 // Lasso close
                 if (isDrawingLasso) {
                     lassoPath.close(); isDrawingLasso = false
                     onStrokeStarting?.invoke()
-                    captureSelection(); invalidate(); return true
+                    captureSelection(); invalidate()
+                    activePointerCount = 0; isPanZooming = false
+                    multiTouchMaxFingers = 0; multiTouchMoved = false
+                    return true
                 }
                 // Handle release
                 if (hasSelection && activeHandle != LassoHandle.NONE) {
-                    activeHandle = LassoHandle.NONE; return true
+                    activeHandle = LassoHandle.NONE
+                    activePointerCount = 0; isPanZooming = false
+                    multiTouchMaxFingers = 0; multiTouchMoved = false
+                    return true
                 }
                 // Fill: execute now (only if single-finger, not a pinch)
                 if (currentTool == DrawingTool.FILL && multiTouchMaxFingers == 1) {
@@ -1404,6 +2165,8 @@ class DrawingView @JvmOverloads constructor(
                         val tapY = bp.y.toInt()
                         startAsyncFill(raster, tapX, tapY, stageRect)
                     }
+                    activePointerCount = 0; isPanZooming = false
+                    multiTouchMaxFingers = 0; multiTouchMoved = false
                     return true
                 }
                 // Finish stroke
@@ -1437,8 +2200,14 @@ class DrawingView @JvmOverloads constructor(
             MotionEvent.ACTION_CANCEL -> {
                 isDrawing = false; isDrawingLasso = false
                 isPanZooming = false; activePointerCount = 0
+                activeHandle = LassoHandle.NONE
+                endSelectionMultiTransform()
+                pendingOutsideSelectionTouch = false
+                pendingOutsideSelectionMoved = false
                 lastStampRemainder = 0f
                 strokeHasInitialStamp = false
+                multiTouchMaxFingers = 0
+                multiTouchMoved = false
                 return true
             }
         }
@@ -1518,6 +2287,7 @@ class DrawingView @JvmOverloads constructor(
         // This prevents double-offset when computing handle positions via selectionMatrix.mapPoints().
         selectionBounds = RectF(0f, 0f, w.toFloat(), h.toFloat())
         selectionMatrix = Matrix().apply { setTranslate(left.toFloat(), top.toFloat()) }
+        resetRotationPivotToSelectionCenter()
 
         // Erase lasso-shaped area from the drawing
         raster.clearPath(
@@ -1526,15 +2296,85 @@ class DrawingView @JvmOverloads constructor(
         )
 
         hasSelection = true
+        selectionTransformMode = CanvasSelectionTransformMode.NORMAL
+        notifySelectionStateChanged()
+        notifySelectionBoundsChanged()
         lassoPoints.clear()
         lassoPath = Path()
+    }
+
+    private data class RenderedSelectionSnapshot(
+        val bitmap: Bitmap,
+        val originLeft: Float,
+        val originTop: Float
+    )
+
+    private fun renderSelectionSnapshot(): RenderedSelectionSnapshot? {
+        val sel = selectionBitmap ?: return null
+        if (sel.isRecycled) return null
+        val bounds = currentSelectionBitmapBounds()
+        val left = floor(bounds.left).toInt()
+        val top = floor(bounds.top).toInt()
+        val right = ceil(bounds.right).toInt()
+        val bottom = ceil(bounds.bottom).toInt()
+        val width = (right - left).coerceAtLeast(1)
+        val height = (bottom - top).coerceAtLeast(1)
+        val rendered = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(rendered)
+        if (selectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT) {
+            val verts = buildSelectionMeshVerticesInBitmapSpace()
+            for (index in verts.indices step 2) {
+                verts[index] -= left.toFloat()
+                verts[index + 1] -= top.toFloat()
+            }
+            canvas.drawBitmapMesh(
+                sel,
+                FREE_DEFORM_MESH_WIDTH,
+                FREE_DEFORM_MESH_HEIGHT,
+                verts,
+                0,
+                null,
+                0,
+                null
+            )
+        } else {
+            val translatedMatrix = Matrix(selectionMatrix).apply {
+                postTranslate(-left.toFloat(), -top.toFloat())
+            }
+            canvas.drawBitmap(sel, translatedMatrix, null)
+        }
+        return RenderedSelectionSnapshot(
+            bitmap = rendered,
+            originLeft = left.toFloat(),
+            originTop = top.toFloat()
+        )
+    }
+
+    private fun normalizeSelectionFromCurrentTransform() {
+        val rendered = renderSelectionSnapshot() ?: return
+        selectionBitmap?.takeIf { it !== rendered.bitmap && !it.isRecycled }?.recycle()
+        selectionBitmap = rendered.bitmap
+        selectionBounds = RectF(0f, 0f, rendered.bitmap.width.toFloat(), rendered.bitmap.height.toFloat())
+        selectionMatrix = Matrix().apply { setTranslate(rendered.originLeft, rendered.originTop) }
+        resetRotationPivotToSelectionCenter()
+        selectionTransformMode = CanvasSelectionTransformMode.NORMAL
+        notifySelectionBoundsChanged()
     }
 
     /** Stamps (commits) the transformed selection onto the drawing canvas. */
     fun stampSelection() {
         val sel = selectionBitmap ?: return
         if (sel.isRecycled) return
-        currentLayerRaster?.drawBitmapTransformed(sel, selectionMatrix)
+        if (selectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT) {
+            currentLayerRaster?.drawBitmapMeshTransformed(
+                bitmap = sel,
+                meshWidth = FREE_DEFORM_MESH_WIDTH,
+                meshHeight = FREE_DEFORM_MESH_HEIGHT,
+                verts = buildSelectionMeshVerticesInBitmapSpace()
+            )
+        } else {
+            currentLayerRaster?.drawBitmapTransformed(sel, selectionMatrix)
+        }
         clearSelection()
         notifyDrawingFinished()
         invalidate()
@@ -1546,13 +2386,23 @@ class DrawingView @JvmOverloads constructor(
         selectionBitmap = null
         hasSelection = false
         activeHandle = LassoHandle.NONE
+        pendingOutsideSelectionTouch = false
+        pendingOutsideSelectionMoved = false
+        selectionTransformMode = CanvasSelectionTransformMode.NORMAL
         selectionMatrix = Matrix()
         selectionBounds = RectF()
+        rotationPivotLocal = PointF()
+        notifySelectionStateChanged()
+        notifySelectionBoundsChanged()
         invalidate()
     }
 
     private fun notifyDrawingFinished() {
         onDrawingFinished?.invoke()
+    }
+
+    private fun notifySelectionStateChanged() {
+        onSelectionStateChanged?.invoke(hasSelection)
     }
 
     private fun startAsyncFill(

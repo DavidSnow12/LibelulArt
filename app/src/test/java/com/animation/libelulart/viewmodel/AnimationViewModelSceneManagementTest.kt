@@ -3,6 +3,7 @@ package com.animation.libelulart.viewmodel
 import android.app.Application
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import com.animation.libelulart.export.ExportSceneScope
 import com.animation.libelulart.model.Frame
 import com.animation.libelulart.model.Layer
 import com.animation.libelulart.model.TimelineBlock
@@ -163,5 +164,17 @@ class AnimationViewModelSceneManagementTest {
         assertFalse(viewModel.deleteScene(introSceneId))
         assertEquals(1, viewModel.getSceneCount())
         assertEquals(introSceneId, viewModel.currentSceneId)
+    }
+
+    @Test
+    fun currentSceneExportCount_tracksResolvedActiveScene() {
+        assertEquals(2, viewModel.getExportFrameCount(ExportSceneScope.CURRENT_SCENE))
+        assertEquals(8, viewModel.getExportFrameCount(ExportSceneScope.ALL_SCENES))
+
+        viewModel.selectScene(outroSceneId)
+
+        assertEquals(outroSceneId, viewModel.currentSceneId)
+        assertEquals(6, viewModel.getExportFrameCount(ExportSceneScope.CURRENT_SCENE))
+        assertEquals(8, viewModel.getExportFrameCount(ExportSceneScope.ALL_SCENES))
     }
 }

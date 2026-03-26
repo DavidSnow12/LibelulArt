@@ -19,7 +19,7 @@ Estado confirmado en codigo:
 - Home con historial de proyectos, miniaturas, renombrado, borrado, cambio de FPS, resumen de escenas y creacion/edicion con resoluciones predefinidas o personalizadas.
 - Exportacion a secuencia PNG, MP4 H264, MP4 Transparente experimental y GIF real, con rango manual, export de escena actual o todas las escenas y fondo configurable.
 - Persistencia local con autosave, restauracion del ultimo proyecto, miniaturas, escena activa, color de canvas, brush settings, `customTexturePath` y migracion de formatos legacy.
-- Base de QA real con tests JVM/Android, tareas `qaSmoke` y `qaDeep`, reporte Jacoco y thresholds minimos por paquetes criticos.
+- Base de QA real con tests JVM/Android, tareas `qaSmoke`, `qaDeep`, `qaUi`, `qaUiExport` y `qaUiStress`, reporte Jacoco, thresholds reforzados por paquetes criticos y jobs pesados en matrix `phone/tablet`.
 
 ## 2) Cambios confirmados en esta revision
 
@@ -34,7 +34,7 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 7. **Texturas de assets soportadas**: los presets de fabrica pueden apuntar a `asset://brushes/...` y el canvas las carga de verdad.
 8. **Persistencia mas rica de brush settings**: `customTexturePath` se guarda tanto en presets como en el snapshot del proyecto.
 9. **QA ampliado en dibujo y timeline**: ya hay tests especificos para texture brushes, factory presets, scene management y box/range selection.
-10. **Pipeline QA del modulo**: `app/build.gradle.kts` define `qaSmoke`, `qaDeep` y verificaciones Jacoco por paquete para `data.project`, `viewmodel`, `timeline` y `export`.
+10. **Pipeline QA del modulo**: `app/build.gradle.kts` define `qaSmoke`, `qaDeep`, `qaUi` y verificaciones Jacoco por paquete para `data.project`, `viewmodel`, `timeline` y `export`.
 11. **Drag same-lane estabilizado**: mover un bloque dentro del mismo carril ya no compacta huecos ni atrae frames posteriores si no existe solape real.
 12. **Colision vertical por empuje**: al arrastrar un frame sobre otro en otro carril, el bloque destino ya no intercambia; el arrastrado ocupa el lugar y empuja hacia adelante a los siguientes.
 13. **Resize grupal real por lane**: cuando varios frames seleccionados comparten carril, se redimensionan con el mismo delta sin montarse unos sobre otros, y empujan followers cuando hace falta.
@@ -58,7 +58,7 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 | **Exportacion** | PNG, MP4 H264, MP4 Transparente experimental, GIF, calidad, escena actual/todas y fondo configurable | casi listo | **93%** | `AnimationExporter.kt`, `ExportModels.kt`, `PngSequenceExporter.kt`, `Mp4Exporter.kt`, `AlphaVideoExporter.kt`, `GifExporter.kt`, `ExportDialog.kt` |
 | **Persistencia** | Save/load, autosave, thumbnails, ultimo proyecto, color de canvas, escena activa, presets y migracion legacy | casi listo | **97%** | `ProjectFileRepository.kt`, `AnimationViewModel.kt`, `BrushPresetRepository.kt` |
 | **Previews / Cache** | Miniaturas de timeline/proyectos y cache de onion skin | funcional | **87%** | `FrameThumbnail.kt`, `PreviewBitmapCache.kt`, `DrawingCanvas.kt` |
-| **QA / Tests** | Suites JVM y Android reales para persistencia, viewmodel, timeline, escenas, render, canvas, export y presets | funcional | **74%** | `AnimationViewModelSceneManagementTest.kt`, `AnimationViewModelSaveLoadFlowTest.kt`, `AnimationViewModelTimelineFlowTest.kt`, `TimelineSelectionTest.kt`, `DrawingViewTextureBrushTest.kt`, `BrushPresetRepositoryTest.kt`, `ExportAndroidEndToEndTest.kt`, `EditorTimelineCanvasFlowsTest.kt`, `app/build.gradle.kts` |
+| **QA / Tests** | Suites JVM y Android reales para persistencia, viewmodel, timeline, escenas, render, canvas, export, presets y regresion UI estable | funcional | **84%** | `AnimationViewModelSceneManagementTest.kt`, `AnimationViewModelSaveLoadFlowTest.kt`, `AnimationViewModelTimelineFlowTest.kt`, `TimelineSelectionTest.kt`, `DrawingViewTextureBrushTest.kt`, `BrushPresetRepositoryTest.kt`, `ExportAndroidEndToEndTest.kt`, `EditorTimelineCanvasFlowsTest.kt`, `EditorComposeFlowsTest.kt`, `HomeToolbarRegressionTest.kt`, `app/build.gradle.kts`, `.github/workflows/android-ci.yml` |
 
 ## 4) Checklist detallado por modulo
 
@@ -243,10 +243,13 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - [x] Tests de export con IO realista en JVM.
 - [x] Android tests reales del editor: canvas + timeline + undo/redo + playback/onion skin + lasso entre frames.
 - [x] Android tests end-to-end de export con `ContentResolver` / `DocumentsProvider`.
-- [x] Tareas `qaSmoke` y `qaDeep` definidas en Gradle.
-- [x] Thresholds Jacoco por paquetes criticos.
+- [x] Tareas `qaSmoke`, `qaDeep`, `qaUi`, `qaUiExport` y `qaUiStress` definidas en Gradle.
+- [x] Thresholds Jacoco reforzados por paquetes criticos de dominio y flujo central.
+- [x] Hooks estables de testabilidad Compose para Home, toolbar, escenas, project sheet y controles principales del timeline.
+- [x] Regresiones instrumentadas dedicadas para Home, toolbar, escenas, project sheet, timeline UI, validaciones del dialogo de export y flujos save/reopen desde UI real.
+- [x] Jobs pesados manuales/programados para `qaUiExport` y `qaUiStress` con matrix minima `phone/tablet`.
 - [ ] Cobertura amplia de UI completa en device matrix o emulador estable.
-- [ ] Cobertura total y gating todavia modestos a nivel global.
+- [ ] Cobertura JVM de paquetes Compose todavia limitada frente a la cobertura Android UI.
 
 ## 5) Carencias principales de alto impacto
 
@@ -283,7 +286,10 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - 2026-03-24: documentados los cambios de timeline para drag same-lane sin compactacion, colision vertical por empuje y resize grupal por lane sin solape.
 - 2026-03-24: documentado el refuerzo de persistencia para serializar autosave/guardado final y evitar reaparicion de fotogramas al salir y volver a entrar.
 - 2026-03-24: actualizada la seccion QA con cobertura nueva de `AnimationViewModelTimelineFlowTest`, `EditorTimelineCanvasFlowsTest` y `AnimationViewModelSaveLoadFlowTest`.
+- 2026-03-25: QA separado en `qaSmoke`, `qaDeep` y `qaUi`, con hooks Compose mas estables y nuevas regresiones instrumentadas para Home, toolbar, escenas, project sheet y timeline UI.
+- 2026-03-25: Fase 2A de QA iniciada con thresholds Jacoco mas exigentes, suite dedicada `qaUiExport`, stress opt-in `qaUiStress` y workflow CI con jobs pesados manuales/programados.
+- 2026-03-25: Fase 2B.1 anade matrix `phone/tablet` para export/stress en CI y nuevas regresiones UI para save/reopen y cambios de visibilidad del dialogo de export.
 
 ---
 
-**Ultima actualizacion:** 2026-03-24
+**Ultima actualizacion:** 2026-03-25

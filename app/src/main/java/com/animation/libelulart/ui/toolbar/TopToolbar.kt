@@ -72,6 +72,7 @@ import com.animation.libelulart.export.PreparedExportRequest
 import com.animation.libelulart.model.BrushPreset
 import com.animation.libelulart.model.BrushShape
 import com.animation.libelulart.model.DrawingTool
+import com.animation.libelulart.ui.UiTestTags
 import com.animation.libelulart.ui.project.ProjectSettingsMode
 import com.animation.libelulart.ui.project.ProjectSettingsSheet
 import com.animation.libelulart.ui.theme.AccentPink
@@ -170,6 +171,7 @@ fun TopToolbar(
         modifier = modifier
             .fillMaxWidth()
             .background(DarkBackground)
+            .testTag(UiTestTags.TOOLBAR_ROOT)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -225,11 +227,14 @@ fun TopToolbar(
                     ) {
                         SceneStepperButton(
                             label = "<",
+                            testTag = UiTestTags.TOOLBAR_SCENE_PREVIOUS,
                             enabled = viewModel.canSelectPreviousScene(),
                             onClick = viewModel::selectPreviousScene
                         )
                         Text(
-                            modifier = Modifier.widthIn(max = TOOLBAR_SCENE_TEXT_MAX_WIDTH),
+                            modifier = Modifier
+                                .widthIn(max = TOOLBAR_SCENE_TEXT_MAX_WIDTH)
+                                .testTag(UiTestTags.TOOLBAR_SCENE_STATUS),
                             text = "Escena ${viewModel.getCurrentSceneIndex() + 1}/${viewModel.getSceneCount()}: ${viewModel.getCurrentSceneName()}",
                             color = TextSecondary,
                             fontSize = 10.sp,
@@ -238,6 +243,7 @@ fun TopToolbar(
                         )
                         SceneStepperButton(
                             label = ">",
+                            testTag = UiTestTags.TOOLBAR_SCENE_NEXT,
                             enabled = viewModel.canSelectNextScene(),
                             onClick = viewModel::selectNextScene
                         )
@@ -342,10 +348,16 @@ fun TopToolbar(
             // Lasso selection tool
             ToolButton(
                 emoji = "𖣸",
-                isActive = viewModel.currentTool == DrawingTool.LASSO,
+                isActive = viewModel.currentTool == DrawingTool.LASSO || viewModel.currentTool == DrawingTool.TRANSFORM,
+                accessibilityLabel = if (viewModel.currentTool == DrawingTool.TRANSFORM) "Transform Tool" else "Lasso Tool",
+                testTag = if (viewModel.currentTool == DrawingTool.TRANSFORM) UiTestTags.TOOLBAR_TRANSFORM_TOOL else UiTestTags.TOOLBAR_LASSO_TOOL,
                 onClick = {
                     closeProPanels()
                     viewModel.selectTool(DrawingTool.LASSO)
+                },
+                onLongPress = {
+                    closeProPanels()
+                    viewModel.selectTool(DrawingTool.TRANSFORM)
                 }
             )
 
@@ -355,7 +367,7 @@ fun TopToolbar(
                 isActive = false,
                 enabled = viewModel.canUndo,
                 accessibilityLabel = "Undo",
-                testTag = "toolbarUndo",
+                testTag = UiTestTags.TOOLBAR_UNDO,
                 onClick = { viewModel.undo() },
                 fontSize = 30.sp
             )
@@ -366,7 +378,7 @@ fun TopToolbar(
                 isActive = false,
                 enabled = viewModel.canRedo,
                 accessibilityLabel = "Redo",
-                testTag = "toolbarRedo",
+                testTag = UiTestTags.TOOLBAR_REDO,
                 onClick = { viewModel.redo() },
                 fontSize = 30.sp
             )
@@ -376,6 +388,7 @@ fun TopToolbar(
                 Box(
                     modifier = Modifier
                         .size(32.dp)
+                        .testTag(UiTestTags.TOOLBAR_BRUSH_COLOR)
                         .semantics { contentDescription = "Brush Color" }
                         .clip(CircleShape)
                         .background(Color(viewModel.brushSettings.color))
@@ -401,6 +414,7 @@ fun TopToolbar(
                 ToolButton(
                     emoji = "𖠿",
                     isActive = false,
+                    testTag = UiTestTags.TOOLBAR_HOME,
                     onClick = onHomeClick
                 )
             }
@@ -409,15 +423,19 @@ fun TopToolbar(
                 ToolButton(
                     emoji = "𖣓",
                     isActive = showSettingsMenu,
+                    testTag = UiTestTags.TOOLBAR_SETTINGS,
                     onClick = { showSettingsMenu = !showSettingsMenu }
                 )
 
                 DropdownMenu(
                     expanded = showSettingsMenu,
                     onDismissRequest = { showSettingsMenu = false },
-                    modifier = Modifier.background(DarkSurface)
+                    modifier = Modifier
+                        .background(DarkSurface)
+                        .testTag(UiTestTags.TOOLBAR_SETTINGS_MENU)
                 ) {
                 DropdownMenuItem(
+                    modifier = Modifier.testTag(UiTestTags.TOOLBAR_NEW_PROJECT),
                     text = { Text("Nuevo proyecto", color = TextPrimary) },
                     onClick = {
                         showSettingsMenu = false
@@ -425,13 +443,15 @@ fun TopToolbar(
                     }
                 )
                 DropdownMenuItem(
+                    modifier = Modifier.testTag(UiTestTags.TOOLBAR_SAVE_NOW),
                     text = { Text("Guardar ahora", color = TextPrimary) },
                     onClick = {
-                        viewModel.saveProjectNow()
                         showSettingsMenu = false
+                        viewModel.saveProjectNowAsync()
                     }
                 )
                 DropdownMenuItem(
+                    modifier = Modifier.testTag(UiTestTags.TOOLBAR_PROJECT_SETTINGS),
                     text = { Text("Ajustes del proyecto...", color = TextPrimary) },
                     onClick = {
                         showSettingsMenu = false
@@ -439,6 +459,7 @@ fun TopToolbar(
                     }
                 )
                 DropdownMenuItem(
+                    modifier = Modifier.testTag(UiTestTags.TOOLBAR_SCENES),
                     text = { Text("Escenas...", color = TextPrimary) },
                     onClick = {
                         showSettingsMenu = false
@@ -448,6 +469,7 @@ fun TopToolbar(
 
                 HorizontalDivider()
                 DropdownMenuItem(
+                    modifier = Modifier.testTag(UiTestTags.TOOLBAR_EXPORT),
                     text = { Text("Exportar...", color = TextPrimary) },
                     onClick = {
                         viewModel.clearExportFeedback()
@@ -465,8 +487,8 @@ fun TopToolbar(
                                 Text("${mark}Cargar: ${summary.name}", color = TextSecondary)
                             },
                             onClick = {
-                                viewModel.loadProject(summary.id)
                                 showSettingsMenu = false
+                                viewModel.loadProjectAsync(summary.id)
                             }
                         )
                     }
@@ -597,11 +619,13 @@ fun TopToolbar(
 @Composable
 private fun SceneStepperButton(
     label: String,
+    testTag: String,
     enabled: Boolean,
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
+            .testTag(testTag)
             .clip(RoundedCornerShape(999.dp))
             .background(if (enabled) DarkSurface else DarkSurface.copy(alpha = 0.45f))
             .border(
@@ -1415,6 +1439,7 @@ private fun ToolButton(
     val haptic = LocalHapticFeedback.current
     val resolvedAccessibilityLabel = accessibilityLabel ?: remember(emoji) { stableToolButtonDescription(emoji) }
     val resolvedTestTag = testTag ?: "toolButton:$resolvedAccessibilityLabel"
+    val displayEmoji = if (resolvedAccessibilityLabel == "Transform Tool") "⤢" else emoji
 
     LaunchedEffect(isPressed, enabled, onLongPress) {
         if (!enabled || onLongPress == null || !isPressed) return@LaunchedEffect
@@ -1464,7 +1489,7 @@ private fun ToolButton(
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = emoji,
+            text = displayEmoji,
             fontSize = fontSize,
             color = if (enabled) Color.White else Color.White.copy(alpha = 0.35f)
         )

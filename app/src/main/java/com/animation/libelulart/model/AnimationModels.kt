@@ -118,7 +118,8 @@ enum class DrawingTool {
     BRUSH,
     ERASER,
     FILL,
-    LASSO
+    LASSO,
+    TRANSFORM
 }
 
 enum class BrushShape {

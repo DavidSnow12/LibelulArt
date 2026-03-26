@@ -1,4 +1,5 @@
 import org.gradle.api.tasks.testing.Test
+import org.gradle.internal.os.OperatingSystem
 import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 import org.gradle.testing.jacoco.tasks.JacocoCoverageVerification
 import org.gradle.testing.jacoco.tasks.JacocoReport
@@ -151,7 +152,16 @@ tasks.register<JacocoCoverageVerification>("jacocoCriticalCoverageVerification")
             limit {
                 counter = "LINE"
                 value = "COVEREDRATIO"
-                minimum = "0.15".toBigDecimal()
+                minimum = "0.20".toBigDecimal()
+            }
+        }
+        rule {
+            element = "PACKAGE"
+            includes = listOf("com.animation.libelulart.data.brush")
+            limit {
+                counter = "LINE"
+                value = "COVEREDRATIO"
+                minimum = "0.85".toBigDecimal()
             }
         }
         rule {
@@ -160,7 +170,16 @@ tasks.register<JacocoCoverageVerification>("jacocoCriticalCoverageVerification")
             limit {
                 counter = "LINE"
                 value = "COVEREDRATIO"
-                minimum = "0.80".toBigDecimal()
+                minimum = "0.85".toBigDecimal()
+            }
+        }
+        rule {
+            element = "PACKAGE"
+            includes = listOf("com.animation.libelulart.model")
+            limit {
+                counter = "LINE"
+                value = "COVEREDRATIO"
+                minimum = "0.85".toBigDecimal()
             }
         }
         rule {
@@ -169,7 +188,7 @@ tasks.register<JacocoCoverageVerification>("jacocoCriticalCoverageVerification")
             limit {
                 counter = "LINE"
                 value = "COVEREDRATIO"
-                minimum = "0.35".toBigDecimal()
+                minimum = "0.45".toBigDecimal()
             }
         }
         rule {
@@ -178,7 +197,7 @@ tasks.register<JacocoCoverageVerification>("jacocoCriticalCoverageVerification")
             limit {
                 counter = "LINE"
                 value = "COVEREDRATIO"
-                minimum = "0.40".toBigDecimal()
+                minimum = "0.60".toBigDecimal()
             }
         }
         rule {
@@ -187,7 +206,7 @@ tasks.register<JacocoCoverageVerification>("jacocoCriticalCoverageVerification")
             limit {
                 counter = "LINE"
                 value = "COVEREDRATIO"
-                minimum = "0.20".toBigDecimal()
+                minimum = "0.35".toBigDecimal()
             }
         }
     }
@@ -203,4 +222,54 @@ tasks.register("qaDeep") {
     group = "verification"
     description = "Runs the deeper regression suite with coverage reporting."
     dependsOn("qaSmoke", "jacocoTestReport", "jacocoCriticalCoverageVerification")
+}
+
+tasks.register("qaUi") {
+    group = "verification"
+    description = "Runs the Android instrumented UI regression suite."
+    dependsOn("connectedDebugAndroidTest")
+}
+
+tasks.register<Exec>("qaUiExport") {
+    group = "verification"
+    description = "Runs the Android instrumented export regression suite."
+    workingDir = rootDir
+    if (OperatingSystem.current().isWindows) {
+        commandLine(
+            "cmd",
+            "/c",
+            "gradlew.bat",
+            ":app:connectedDebugAndroidTest",
+            "-Pandroid.testInstrumentationRunnerArguments.class=com.animation.libelulart.export.ExportAndroidEndToEndTest"
+        )
+    } else {
+        commandLine(
+            "./gradlew",
+            ":app:connectedDebugAndroidTest",
+            "-Pandroid.testInstrumentationRunnerArguments.class=com.animation.libelulart.export.ExportAndroidEndToEndTest"
+        )
+    }
+}
+
+tasks.register<Exec>("qaUiStress") {
+    group = "verification"
+    description = "Runs the opt-in Android instrumented UI stress suite."
+    workingDir = rootDir
+    if (OperatingSystem.current().isWindows) {
+        commandLine(
+            "cmd",
+            "/c",
+            "gradlew.bat",
+            ":app:connectedDebugAndroidTest",
+            "-Pandroid.testInstrumentationRunnerArguments.class=com.animation.libelulart.ui.EditorTimelineCanvasFlowsTest#highStressEditorSession_keepsCanvasFramesTimelineAndToolsStable",
+            "-Pandroid.testInstrumentationRunnerArguments.libelulart.runStressUi=true"
+        )
+    } else {
+        commandLine(
+            "./gradlew",
+            ":app:connectedDebugAndroidTest",
+            "-Pandroid.testInstrumentationRunnerArguments.class=com.animation.libelulart.ui.EditorTimelineCanvasFlowsTest#highStressEditorSession_keepsCanvasFramesTimelineAndToolsStable",
+            "-Pandroid.testInstrumentationRunnerArguments.libelulart.runStressUi=true"
+        )
+    }
 }

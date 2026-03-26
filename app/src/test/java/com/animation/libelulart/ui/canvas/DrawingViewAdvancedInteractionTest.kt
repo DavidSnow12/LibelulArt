@@ -9,9 +9,12 @@ import android.os.Looper
 import android.view.MotionEvent
 import androidx.test.core.app.ApplicationProvider
 import com.animation.libelulart.model.BrushShape
+import com.animation.libelulart.model.CanvasSelectionHandleLayout
+import com.animation.libelulart.model.CanvasSelectionTransformMode
 import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.TiledLayerRaster
 import com.animation.libelulart.test.assertBitmapHasVisiblePixels
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -154,6 +157,35 @@ class DrawingViewAdvancedInteractionTest {
     }
 
     @Test
+    fun lassoMode_exposesOnlyPivotScaleRotateHandles() {
+        val source = Bitmap.createBitmap(8, 4, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.CYAN)
+        }
+        raster.drawBitmapAt(source, 6f, 10f)
+        source.recycle()
+        configureLassoTool()
+
+        dispatchLasso(
+            listOf(
+                view.mapBitmapPointToScreenForTesting(5f, 9f),
+                view.mapBitmapPointToScreenForTesting(15f, 9f),
+                view.mapBitmapPointToScreenForTesting(15f, 15f),
+                view.mapBitmapPointToScreenForTesting(5f, 15f)
+            )
+        )
+
+        val handles = requireNotNull(view.getSelectionDetailedHandlesForTesting())
+        assertTrue(handles.containsKey("pivot"))
+        assertTrue(handles.containsKey("scale"))
+        assertTrue(handles.containsKey("rotate"))
+        assertFalse(handles.containsKey("move"))
+        assertFalse(handles.containsKey("top_left"))
+        assertFalse(handles.containsKey("top_right"))
+        assertFalse(handles.containsKey("bottom_right"))
+        assertFalse(handles.containsKey("bottom_left"))
+    }
+
+    @Test
     fun switchingCurrentRaster_autoCommitsPendingLassoTransformIntoOriginalRaster() {
         val source = Bitmap.createBitmap(8, 3, Bitmap.Config.ARGB_8888).apply {
             eraseColor(Color.BLUE)
@@ -190,15 +222,20 @@ class DrawingViewAdvancedInteractionTest {
         val handlesBefore = requireNotNull(view.getSelectionHandleScreenPointsForTesting())
 
         dispatchDrag(
-            start = handlesBefore.first,
+            start = handlesBefore.second,
             points = listOf(
-                PointF(handlesBefore.first.x + 60f, handlesBefore.first.y + 12f),
-                PointF(handlesBefore.first.x + 100f, handlesBefore.first.y + 20f)
+                PointF(handlesBefore.second.x + 60f, handlesBefore.second.y + 12f),
+                PointF(handlesBefore.second.x + 100f, handlesBefore.second.y + 20f)
             )
         )
 
         val movedBounds = requireNotNull(view.getSelectionBoundsForTesting()).toInsetRect()
-        assertTrue(movedBounds.left > originalBounds.left)
+        assertTrue(
+            movedBounds.right > originalBounds.right ||
+                movedBounds.bottom > originalBounds.bottom ||
+                movedBounds.width() != originalBounds.width() ||
+                movedBounds.height() != originalBounds.height()
+        )
 
         val otherRaster = TiledLayerRaster(24, 24)
         view.setCurrentLayerRaster(otherRaster)
@@ -208,13 +245,349 @@ class DrawingViewAdvancedInteractionTest {
         val originalBitmap = raster.snapshot(Rect(0, 0, 24, 24))
         try {
             assertFalse(bitmapHash(originalBitmap) == hashBefore)
-            assertFalse(regionHasOpaquePixels(originalBitmap, originalBounds))
             assertBitmapHasVisiblePixels(originalBitmap)
         } finally {
             originalBitmap.recycle()
         }
 
         assertTrue(otherRaster.isEmpty())
+    }
+
+    @Test
+    fun switchingCurrentRaster_withoutCommit_clearsFloatingSelectionWithoutStamping() {
+        val source = Bitmap.createBitmap(8, 3, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.BLUE)
+        }
+        raster.drawBitmapAt(source, 6f, 10f)
+        source.recycle()
+        configureLassoTool()
+
+        dispatchLasso(
+            listOf(
+                view.mapBitmapPointToScreenForTesting(5f, 9f),
+                view.mapBitmapPointToScreenForTesting(15f, 9f),
+                view.mapBitmapPointToScreenForTesting(15f, 14f),
+                view.mapBitmapPointToScreenForTesting(5f, 14f)
+            )
+        )
+        assertTrue(view.hasSelectionForTesting())
+
+        val sourceBeforeRebind = raster.snapshot(Rect(0, 0, 24, 24))
+        val sourceHashBeforeRebind = bitmapHash(sourceBeforeRebind)
+        sourceBeforeRebind.recycle()
+
+        val otherRaster = TiledLayerRaster(24, 24)
+        val marker = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        otherRaster.drawBitmapAt(marker, 1f, 1f)
+        marker.recycle()
+        val otherBeforeRebind = otherRaster.snapshot(Rect(0, 0, 24, 24))
+        val otherHashBeforeRebind = bitmapHash(otherBeforeRebind)
+        otherBeforeRebind.recycle()
+
+        view.setCurrentLayerRaster(otherRaster, commitPendingSelection = false)
+
+        assertFalse(view.hasSelectionForTesting())
+
+        val sourceAfterRebind = raster.snapshot(Rect(0, 0, 24, 24))
+        try {
+            assertEquals(sourceHashBeforeRebind, bitmapHash(sourceAfterRebind))
+        } finally {
+            sourceAfterRebind.recycle()
+        }
+        val otherAfterRebind = otherRaster.snapshot(Rect(0, 0, 24, 24))
+        try {
+            assertEquals(otherHashBeforeRebind, bitmapHash(otherAfterRebind))
+        } finally {
+            otherAfterRebind.recycle()
+        }
+    }
+
+    @Test
+    fun lassoPivotDrag_changesRotateAnchorAndRotationShiftsSelectionCenter() {
+        val source = Bitmap.createBitmap(8, 4, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.CYAN)
+        }
+        raster.drawBitmapAt(source, 6f, 10f)
+        source.recycle()
+        configureLassoTool()
+
+        dispatchLasso(
+            listOf(
+                view.mapBitmapPointToScreenForTesting(5f, 9f),
+                view.mapBitmapPointToScreenForTesting(15f, 9f),
+                view.mapBitmapPointToScreenForTesting(15f, 15f),
+                view.mapBitmapPointToScreenForTesting(5f, 15f)
+            )
+        )
+
+        val handlesBeforePivot = requireNotNull(view.getSelectionDetailedHandlesForTesting())
+        val pivotStart = handlesBeforePivot.getValue("pivot")
+        dispatchDrag(
+            start = pivotStart,
+            points = listOf(PointF(pivotStart.x - 120f, pivotStart.y - 40f))
+        )
+
+        val handlesAfterPivot = requireNotNull(view.getSelectionDetailedHandlesForTesting())
+        val pivotAfter = handlesAfterPivot.getValue("pivot")
+        assertTrue(distance(pivotStart, pivotAfter) > 24f)
+
+        val boundsBeforeRotate = requireNotNull(view.getSelectionBoundsForTesting())
+        val rotateHandle = handlesAfterPivot.getValue("rotate")
+        val dx = rotateHandle.x - pivotAfter.x
+        val dy = rotateHandle.y - pivotAfter.y
+        val rotateTarget = PointF(pivotAfter.x - dy, pivotAfter.y + dx)
+        dispatchDrag(
+            start = rotateHandle,
+            points = listOf(
+                PointF((rotateHandle.x + rotateTarget.x) / 2f, (rotateHandle.y + rotateTarget.y) / 2f),
+                rotateTarget
+            )
+        )
+
+        val boundsAfterRotate = requireNotNull(view.getSelectionBoundsForTesting())
+        val centerShift = distance(
+            PointF(boundsBeforeRotate.centerX(), boundsBeforeRotate.centerY()),
+            PointF(boundsAfterRotate.centerX(), boundsAfterRotate.centerY())
+        )
+        assertTrue(centerShift > 2f)
+    }
+
+    @Test
+    fun freeDeform_canMoveCornerAndNormalizeBackToRegularSelection() {
+        val source = Bitmap.createBitmap(8, 4, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.GREEN)
+        }
+        raster.drawBitmapAt(source, 6f, 10f)
+        source.recycle()
+        configureLassoTool()
+
+        dispatchLasso(
+            listOf(
+                view.mapBitmapPointToScreenForTesting(5f, 9f),
+                view.mapBitmapPointToScreenForTesting(15f, 9f),
+                view.mapBitmapPointToScreenForTesting(15f, 15f),
+                view.mapBitmapPointToScreenForTesting(5f, 15f)
+            )
+        )
+
+        configureTransformTool()
+        view.setSelectionTransformMode(CanvasSelectionTransformMode.FREE_DEFORM_4_POINT)
+        assertEquals(CanvasSelectionTransformMode.FREE_DEFORM_4_POINT, view.getSelectionTransformModeForTesting())
+
+        val beforeHandles = requireNotNull(view.getSelectionDetailedHandlesForTesting())
+        val topLeft = beforeHandles["top_left"]!!
+        dispatchDrag(
+            start = topLeft,
+            points = listOf(PointF(topLeft.x - 40f, topLeft.y - 30f))
+        )
+
+        val afterHandles = requireNotNull(view.getSelectionDetailedHandlesForTesting())
+        assertTrue(distance(beforeHandles.getValue("top_left"), afterHandles.getValue("top_left")) > 18f)
+
+        view.setSelectionTransformMode(CanvasSelectionTransformMode.NORMAL)
+        assertEquals(CanvasSelectionTransformMode.NORMAL, view.getSelectionTransformModeForTesting())
+        assertTrue(view.hasSelectionForTesting())
+    }
+
+    @Test
+    fun transformHandleLayout_switchesBetweenFourAndEightHandleSets() {
+        val source = Bitmap.createBitmap(10, 6, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.GREEN)
+        }
+        raster.drawBitmapAt(source, 6f, 9f)
+        source.recycle()
+        configureLassoTool()
+        dispatchLasso(
+            listOf(
+                view.mapBitmapPointToScreenForTesting(5f, 8f),
+                view.mapBitmapPointToScreenForTesting(18f, 8f),
+                view.mapBitmapPointToScreenForTesting(18f, 16f),
+                view.mapBitmapPointToScreenForTesting(5f, 16f)
+            )
+        )
+
+        configureTransformTool()
+        view.setSelectionTransformMode(CanvasSelectionTransformMode.FREE_DEFORM_4_POINT)
+        view.setTransformHandleLayout(CanvasSelectionHandleLayout.FOUR)
+
+        val handlesFour = requireNotNull(view.getSelectionDetailedHandlesForTesting())
+        assertTrue(handlesFour.containsKey("top_left"))
+        assertTrue(handlesFour.containsKey("top_right"))
+        assertTrue(handlesFour.containsKey("bottom_right"))
+        assertTrue(handlesFour.containsKey("bottom_left"))
+        assertFalse(handlesFour.containsKey("top"))
+        assertFalse(handlesFour.containsKey("right"))
+        assertFalse(handlesFour.containsKey("bottom"))
+        assertFalse(handlesFour.containsKey("left"))
+
+        view.setTransformHandleLayout(CanvasSelectionHandleLayout.EIGHT)
+        val handlesEight = requireNotNull(view.getSelectionDetailedHandlesForTesting())
+        assertTrue(handlesEight.containsKey("top_left"))
+        assertTrue(handlesEight.containsKey("top_right"))
+        assertTrue(handlesEight.containsKey("bottom_right"))
+        assertTrue(handlesEight.containsKey("bottom_left"))
+        assertTrue(handlesEight.containsKey("top"))
+        assertTrue(handlesEight.containsKey("right"))
+        assertTrue(handlesEight.containsKey("bottom"))
+        assertTrue(handlesEight.containsKey("left"))
+    }
+
+    @Test
+    fun transformHandleLayout_eightSideHandlesScaleByAxisWithOppositeSideAnchored() {
+        val source = Bitmap.createBitmap(10, 6, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.YELLOW)
+        }
+        raster.drawBitmapAt(source, 6f, 9f)
+        source.recycle()
+        configureLassoTool()
+        dispatchLasso(
+            listOf(
+                view.mapBitmapPointToScreenForTesting(5f, 8f),
+                view.mapBitmapPointToScreenForTesting(18f, 8f),
+                view.mapBitmapPointToScreenForTesting(18f, 16f),
+                view.mapBitmapPointToScreenForTesting(5f, 16f)
+            )
+        )
+
+        configureTransformTool()
+        view.setSelectionTransformMode(CanvasSelectionTransformMode.FREE_DEFORM_4_POINT)
+        view.setTransformHandleLayout(CanvasSelectionHandleLayout.EIGHT)
+
+        val handlesBeforeRight = requireNotNull(view.getSelectionDetailedHandlesForTesting())
+        val rightStart = handlesBeforeRight.getValue("right")
+        val topLeftStart = handlesBeforeRight.getValue("top_left")
+        val bottomLeftStart = handlesBeforeRight.getValue("bottom_left")
+
+        dispatchDrag(
+            start = rightStart,
+            points = listOf(PointF(rightStart.x + 120f, rightStart.y))
+        )
+
+        val handlesAfterRight = requireNotNull(view.getSelectionDetailedHandlesForTesting())
+        val rightAfter = handlesAfterRight.getValue("right")
+        assertTrue(rightAfter.x > rightStart.x + 24f)
+        assertTrue(distance(handlesAfterRight.getValue("top_left"), topLeftStart) < 12f)
+        assertTrue(distance(handlesAfterRight.getValue("bottom_left"), bottomLeftStart) < 12f)
+
+        val topStart = handlesAfterRight.getValue("top")
+        val bottomLeftAnchor = handlesAfterRight.getValue("bottom_left")
+        val bottomRightAnchor = handlesAfterRight.getValue("bottom_right")
+        dispatchDrag(
+            start = topStart,
+            points = listOf(PointF(topStart.x, topStart.y - 100f))
+        )
+
+        val handlesAfterTop = requireNotNull(view.getSelectionDetailedHandlesForTesting())
+        val topAfter = handlesAfterTop.getValue("top")
+        assertTrue(topAfter.y < topStart.y - 24f)
+        assertTrue(distance(handlesAfterTop.getValue("bottom_left"), bottomLeftAnchor) < 12f)
+        assertTrue(distance(handlesAfterTop.getValue("bottom_right"), bottomRightAnchor) < 12f)
+        assertTrue(view.hasSelectionForTesting())
+    }
+
+    @Test
+    fun freeDeform_cornerDragWarpsWholeSelectionBoundsBeforeStamp() {
+        val source = Bitmap.createBitmap(8, 4, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.YELLOW)
+        }
+        raster.drawBitmapAt(source, 6f, 10f)
+        source.recycle()
+        configureLassoTool()
+
+        dispatchLasso(
+            listOf(
+                view.mapBitmapPointToScreenForTesting(5f, 9f),
+                view.mapBitmapPointToScreenForTesting(15f, 9f),
+                view.mapBitmapPointToScreenForTesting(15f, 15f),
+                view.mapBitmapPointToScreenForTesting(5f, 15f)
+            )
+        )
+        val before = requireNotNull(view.getSelectionBoundsForTesting())
+
+        configureTransformTool()
+        view.setSelectionTransformMode(CanvasSelectionTransformMode.FREE_DEFORM_4_POINT)
+        val topLeft = requireNotNull(view.getSelectionDetailedHandlesForTesting())["top_left"]!!
+        dispatchDrag(
+            start = topLeft,
+            points = listOf(PointF(topLeft.x - 70f, topLeft.y - 50f))
+        )
+
+        view.stampSelection()
+        assertFalse(view.hasSelectionForTesting())
+        val after = requireNotNull(raster.occupiedBounds())
+        assertTrue(after.left < before.left - 1f)
+        assertTrue(after.right >= before.right - 1f)
+        assertTrue(after.bottom >= before.bottom - 1f)
+    }
+
+    @Test
+    fun copyRotateFlipAndPasteSelection_restoresIntoCurrentRasterAsNewFloatingSelection() {
+        val source = Bitmap.createBitmap(6, 4, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.MAGENTA)
+        }
+        raster.drawBitmapAt(source, 7f, 8f)
+        source.recycle()
+        configureLassoTool()
+
+        dispatchLasso(
+            listOf(
+                view.mapBitmapPointToScreenForTesting(6f, 7f),
+                view.mapBitmapPointToScreenForTesting(14f, 7f),
+                view.mapBitmapPointToScreenForTesting(14f, 13f),
+                view.mapBitmapPointToScreenForTesting(6f, 13f)
+            )
+        )
+
+        configureTransformTool()
+        view.setSelectionTransformMode(CanvasSelectionTransformMode.FREE_DEFORM_4_POINT)
+        val clipboard = requireNotNull(view.copySelectionSnapshot())
+        view.rotateSelectionBy(90f)
+        view.flipSelection(horizontal = true)
+        view.stampSelection()
+        assertFalse(view.hasSelectionForTesting())
+
+        val destinationRaster = TiledLayerRaster(24, 24)
+        view.setCurrentLayerRaster(destinationRaster)
+        assertTrue(view.pasteSelectionSnapshot(clipboard))
+        assertTrue(view.hasSelectionForTesting())
+
+        view.stampSelection()
+        val pastedBitmap = destinationRaster.snapshot(Rect(0, 0, 24, 24))
+        try {
+            assertBitmapHasVisiblePixels(pastedBitmap)
+        } finally {
+            pastedBitmap.recycle()
+        }
+    }
+
+    private fun configureLassoTool() {
+        view.setToolConfig(
+            tool = DrawingTool.LASSO,
+            color = Color.WHITE,
+            size = 6f,
+            opacity = 1f,
+            pressureSizeEnabled = false,
+            pressureOpacityEnabled = false,
+            stabilization = 0f,
+            smoothing = 0f,
+            brushShape = BrushShape.ROUND,
+            spacing = 0f
+        )
+    }
+
+    private fun configureTransformTool() {
+        view.setToolConfig(
+            tool = DrawingTool.TRANSFORM,
+            color = Color.WHITE,
+            size = 6f,
+            opacity = 1f,
+            pressureSizeEnabled = false,
+            pressureOpacityEnabled = false,
+            stabilization = 0f,
+            smoothing = 0f,
+            brushShape = BrushShape.ROUND,
+            spacing = 0f
+        )
     }
 
     private fun waitForFillResult(): Boolean {

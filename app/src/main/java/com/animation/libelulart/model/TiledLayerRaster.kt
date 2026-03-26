@@ -110,6 +110,28 @@ class TiledLayerRaster(
         }
     }
 
+    fun drawBitmapMeshTransformed(
+        bitmap: Bitmap,
+        meshWidth: Int,
+        meshHeight: Int,
+        verts: FloatArray,
+        paint: Paint? = null
+    ) {
+        if (bitmap.isRecycled || verts.size < 8) return
+        if (meshWidth < 1 || meshHeight < 1) return
+        val expectedVertexCount = (meshWidth + 1) * (meshHeight + 1) * 2
+        if (verts.size < expectedVertexCount) return
+        val mappedBounds = RectF(
+            verts.filterIndexed { index, _ -> index % 2 == 0 }.minOrNull() ?: return,
+            verts.filterIndexed { index, _ -> index % 2 == 1 }.minOrNull() ?: return,
+            verts.filterIndexed { index, _ -> index % 2 == 0 }.maxOrNull() ?: return,
+            verts.filterIndexed { index, _ -> index % 2 == 1 }.maxOrNull() ?: return
+        )
+        drawOperation(mappedBounds) { canvas ->
+            canvas.drawBitmapMesh(bitmap, meshWidth, meshHeight, verts, 0, null, 0, paint)
+        }
+    }
+
     fun clearPath(path: Path, bounds: RectF) {
         drawOperation(bounds) { canvas ->
             canvas.save()

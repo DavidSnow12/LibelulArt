@@ -120,7 +120,6 @@ object TimelineLayoutEngine {
                 zOrder = block.zOrder
             )
         }
-        val draggedDuration = getPlacementDuration(draggedBlockId, blocksById)
         val normalizedTargetSlot = targetSlot.coerceAtLeast(0)
         val normalizedTargetLane = targetLane.coerceAtLeast(0)
         val sourceLane = draggedBlock.laneIndex
@@ -167,13 +166,24 @@ object TimelineLayoutEngine {
             val sourceLaneItems = otherPlacements
                 .filter { placement -> placement.laneIndex == sourceLane }
                 .sortedWith(compareBy<TimelineBlockPlacement> { it.timeIndex }.thenBy { it.blockId })
-            return (preservedOtherLanes + insertDraggedBlockWithPush(
-                laneItems = sourceLaneItems,
-                blocksById = blocksById,
-                draggedBlockId = draggedBlockId,
-                targetSlot = normalizedTargetSlot,
-                targetLane = sourceLane
-            )).sortedWith(
+            val resolvedSourceLane = if (normalizedTargetSlot > draggedBlock.timeIndex) {
+                insertDraggedBlockPreservingPassedFrames(
+                    laneItems = sourceLaneItems,
+                    blocksById = blocksById,
+                    draggedBlockId = draggedBlockId,
+                    targetSlot = normalizedTargetSlot,
+                    targetLane = sourceLane
+                )
+            } else {
+                insertDraggedBlockWithPush(
+                    laneItems = sourceLaneItems,
+                    blocksById = blocksById,
+                    draggedBlockId = draggedBlockId,
+                    targetSlot = normalizedTargetSlot,
+                    targetLane = sourceLane
+                )
+            }
+            return (preservedOtherLanes + resolvedSourceLane).sortedWith(
                 compareBy<TimelineBlockPlacement> { it.timeIndex }
                     .thenBy { it.laneIndex }
                     .thenBy { it.blockId }
@@ -190,16 +200,7 @@ object TimelineLayoutEngine {
             val laneItems = otherPlacements
                 .filter { placement -> placement.laneIndex == lane }
                 .sortedWith(compareBy<TimelineBlockPlacement> { it.timeIndex }.thenBy { it.blockId })
-            val laneAfterRemoval = if (lane == sourceLane) {
-                closeSourceGapAfterRemoval(
-                    laneItems = laneItems,
-                    removedStart = draggedBlock.timeIndex,
-                    removedDuration = draggedDuration,
-                    lane = lane
-                )
-            } else {
-                laneItems.map { placement -> placement.copy(laneIndex = lane, zOrder = lane) }
-            }
+            val laneAfterRemoval = laneItems.map { placement -> placement.copy(laneIndex = lane, zOrder = lane) }
             if (lane == normalizedTargetLane) {
                 resolved += insertDraggedBlockWithPush(
                     laneItems = laneAfterRemoval,
@@ -220,20 +221,44 @@ object TimelineLayoutEngine {
         )
     }
 
-    private fun closeSourceGapAfterRemoval(
+    private fun insertDraggedBlockPreservingPassedFrames(
         laneItems: List<TimelineBlockPlacement>,
-        removedStart: Int,
-        removedDuration: Int,
-        lane: Int
+        blocksById: Map<Long, TimelineBlock>,
+        draggedBlockId: Long,
+        targetSlot: Int,
+        targetLane: Int
     ): List<TimelineBlockPlacement> {
-        return laneItems.map { placement ->
-            val shiftedStart = if (placement.timeIndex > removedStart) {
-                (placement.timeIndex - removedDuration).coerceAtLeast(0)
-            } else {
-                placement.timeIndex
-            }
-            placement.copy(timeIndex = shiftedStart, laneIndex = lane, zOrder = lane)
+        val sortedLaneItems = laneItems.sortedWith(
+            compareBy<TimelineBlockPlacement> { it.timeIndex }.thenBy { it.blockId }
+        )
+        val passedFrames = sortedLaneItems.filter { placement ->
+            placement.timeIndex + getPlacementDuration(placement.blockId, blocksById) <= targetSlot
         }
+        val passedFrameIds = passedFrames.mapTo(linkedSetOf()) { it.blockId }
+        val unresolvedFrames = sortedLaneItems.filterNot { passedFrameIds.contains(it.blockId) }
+        val resolved = passedFrames
+            .map { placement -> placement.copy(laneIndex = targetLane, zOrder = targetLane) }
+            .toMutableList()
+        var cursor = passedFrames
+            .maxOfOrNull { placement -> placement.timeIndex + getPlacementDuration(placement.blockId, blocksById) }
+            ?: 0
+        cursor = max(cursor, targetSlot)
+        val draggedDuration = getPlacementDuration(draggedBlockId, blocksById)
+        resolved += TimelineBlockPlacement(
+            blockId = draggedBlockId,
+            timeIndex = cursor,
+            laneIndex = targetLane,
+            zOrder = targetLane
+        )
+        cursor += draggedDuration
+
+        unresolvedFrames.forEach { placement ->
+            val duration = getPlacementDuration(placement.blockId, blocksById)
+            val start = placement.timeIndex.coerceAtLeast(cursor)
+            resolved += placement.copy(timeIndex = start, laneIndex = targetLane, zOrder = targetLane)
+            cursor = start + duration
+        }
+        return resolved
     }
 
     private fun insertDraggedBlockWithPush(

@@ -27,9 +27,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.animation.libelulart.ui.UiTestTags
 import com.animation.libelulart.ui.theme.AccentPink
 import com.animation.libelulart.ui.theme.DarkSurface
 import com.animation.libelulart.ui.theme.DarkSurfaceVariant
@@ -66,12 +68,14 @@ fun ScenesDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .testTag(UiTestTags.SCENE_DIALOG_ROOT)
                     .heightIn(max = 480.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SceneActionChip(
                         text = "Nueva",
+                        testTag = UiTestTags.SCENE_DIALOG_CREATE,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             viewModel.createScene()
@@ -82,6 +86,7 @@ fun ScenesDialog(
                     )
                     SceneActionChip(
                         text = "Duplicar",
+                        testTag = UiTestTags.SCENE_DIALOG_DUPLICATE,
                         modifier = Modifier.weight(1f),
                         enabled = selectedSceneId != null,
                         onClick = {
@@ -93,6 +98,7 @@ fun ScenesDialog(
                     )
                     SceneActionChip(
                         text = "Borrar",
+                        testTag = UiTestTags.SCENE_DIALOG_DELETE,
                         modifier = Modifier.weight(1f),
                         enabled = scenes.size > 1 && selectedSceneId != null,
                         danger = true,
@@ -118,6 +124,7 @@ fun ScenesDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .testTag(UiTestTags.sceneDialogItem(scene.id))
                                 .background(
                                     if (isSelected) AccentPink.copy(alpha = 0.16f) else DarkSurfaceVariant.copy(alpha = 0.48f),
                                     RoundedCornerShape(12.dp)
@@ -151,6 +158,7 @@ fun ScenesDialog(
                             if (scene.id == currentSceneId) {
                                 Box(
                                     modifier = Modifier
+                                        .testTag(UiTestTags.sceneDialogActiveBadge(scene.id))
                                         .background(AccentPink.copy(alpha = 0.2f), RoundedCornerShape(999.dp))
                                         .padding(horizontal = 8.dp, vertical = 4.dp)
                                 ) {
@@ -169,7 +177,9 @@ fun ScenesDialog(
                 OutlinedTextField(
                     value = draftName,
                     onValueChange = { draftName = it },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(UiTestTags.SCENE_DIALOG_NAME_INPUT),
                     singleLine = true,
                     label = { Text("Nombre de la escena") }
                 )
@@ -179,13 +189,17 @@ fun ScenesDialog(
             TextButton(
                 onClick = {
                     selectedSceneId?.let { viewModel.renameScene(it, draftName) }
-                }
+                },
+                modifier = Modifier.testTag(UiTestTags.SCENE_DIALOG_CONFIRM)
             ) {
                 Text("Guardar nombre")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag(UiTestTags.SCENE_DIALOG_CLOSE)
+            ) {
                 Text("Cerrar")
             }
         },
@@ -200,6 +214,7 @@ private fun SceneActionChip(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    testTag: String? = null,
     enabled: Boolean = true,
     danger: Boolean = false
 ) {
@@ -221,6 +236,7 @@ private fun SceneActionChip(
 
     Box(
         modifier = modifier
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .background(background, RoundedCornerShape(10.dp))
             .border(1.dp, border, RoundedCornerShape(10.dp))
             .clickable(enabled = enabled, onClick = onClick)

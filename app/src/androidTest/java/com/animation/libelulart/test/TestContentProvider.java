@@ -17,6 +17,7 @@ public class TestContentProvider extends ContentProvider {
 
     private static final String ROOT_ID = "root";
     private static final String ROOT_DIR_NAME = "test-documents-root";
+    private static final String FAIL_OPEN_SEGMENT = "__fail_open__";
 
     @Override
     public boolean onCreate() {
@@ -60,7 +61,7 @@ public class TestContentProvider extends ContentProvider {
     public ParcelFileDescriptor openFile(@NonNull Uri uri, @NonNull String mode) throws FileNotFoundException {
         String documentId = documentIdFromUri(uri);
         File file = requireFile(documentId);
-        if (documentId.contains(TestDocumentsStore.FAIL_OPEN_SEGMENT)) {
+        if (documentId.contains(FAIL_OPEN_SEGMENT)) {
             throw new FileNotFoundException("Simulated write failure for " + documentId);
         }
         if (TestProviderConfig.shouldFailOnOpen(documentId, file.getName())) {

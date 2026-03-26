@@ -39,6 +39,11 @@ import com.animation.libelulart.model.AnimationProject
 import com.animation.libelulart.model.BrushPreset
 import com.animation.libelulart.model.BrushShape
 import com.animation.libelulart.model.BrushSettings
+import com.animation.libelulart.model.CanvasSelectionAction
+import com.animation.libelulart.model.CanvasSelectionActionRequest
+import com.animation.libelulart.model.CanvasSelectionHandleLayout
+import com.animation.libelulart.model.CanvasSelectionClipboard
+import com.animation.libelulart.model.CanvasSelectionTransformMode
 import com.animation.libelulart.model.DEFAULT_CANVAS_COLOR
 import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.Frame
@@ -137,6 +142,18 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         private set
     var currentTool by mutableStateOf(DrawingTool.PEN)
         private set
+    var hasCanvasSelection by mutableStateOf(false)
+        private set
+    var isCanvasSelectionPanelVisible by mutableStateOf(false)
+        private set
+    var canvasSelectionTransformMode by mutableStateOf(CanvasSelectionTransformMode.NORMAL)
+        private set
+    var canvasSelectionHandleLayout by mutableStateOf(CanvasSelectionHandleLayout.FOUR)
+        private set
+    var pendingCanvasSelectionAction by mutableStateOf<CanvasSelectionActionRequest?>(null)
+        private set
+    var canPasteCanvasSelection by mutableStateOf(false)
+        private set
     var lastAppliedPresetId by mutableStateOf<String?>(null)
         private set
     var brushPresetSelectionPulse by mutableIntStateOf(0)
@@ -178,6 +195,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     private var playbackJob: Job? = null
     private var onionSkinEnabledBeforePlayback: Boolean = false
     private var shouldRestoreOnionSkinAfterPlayback: Boolean = false
+    private var canvasSelectionActionNonce = 0L
+    private var canvasSelectionClipboard: CanvasSelectionClipboard? = null
 
     // Canvas dimensions
     var canvasWidth by mutableIntStateOf(1920)
@@ -216,6 +235,14 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun updateTimelineOverviewScaleY(scale: Float) {
         timelineOverviewScaleY = scale.coerceIn(0.35f, 1f)
+    }
+
+    fun invalidateTimelineStructure() {
+        cachedTimelineSceneIndex = null
+        timelineDragSession = null
+        timelineResizeSession = null
+        timelineDataVersion++
+        timelineVersion++
     }
 
     var currentSubFrameIndex by mutableIntStateOf(0)
@@ -513,9 +540,85 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectTool(tool: DrawingTool) {
         currentTool = tool
+        isCanvasSelectionPanelVisible = tool == DrawingTool.TRANSFORM
+        canvasSelectionTransformMode = if (tool == DrawingTool.TRANSFORM) {
+            CanvasSelectionTransformMode.FREE_DEFORM_4_POINT
+        } else {
+            CanvasSelectionTransformMode.NORMAL
+        }
         brushSettings = brushSettings.copy(tool = tool)
         syncBrushToProject()
     }
+
+    fun showCanvasSelectionPanel() {
+        isCanvasSelectionPanelVisible = true
+    }
+
+    fun hideCanvasSelectionPanel() {
+        isCanvasSelectionPanelVisible = false
+    }
+
+    fun setCanvasSelectionActive(active: Boolean) {
+        hasCanvasSelection = active
+        if (!active) {
+            if (currentTool != DrawingTool.TRANSFORM) {
+                hideCanvasSelectionPanel()
+            }
+            if (currentTool != DrawingTool.TRANSFORM) {
+                canvasSelectionTransformMode = CanvasSelectionTransformMode.NORMAL
+            }
+        }
+    }
+
+    fun enterCanvasFreeDeformMode() {
+        canvasSelectionTransformMode = CanvasSelectionTransformMode.FREE_DEFORM_4_POINT
+        if (currentTool != DrawingTool.TRANSFORM) {
+            selectTool(DrawingTool.TRANSFORM)
+        }
+    }
+
+    fun exitCanvasFreeDeformMode() {
+        canvasSelectionTransformMode = CanvasSelectionTransformMode.NORMAL
+    }
+
+    fun updateCanvasSelectionHandleLayout(layout: CanvasSelectionHandleLayout) {
+        canvasSelectionHandleLayout = layout
+    }
+
+    fun copyCanvasSelection() {
+        if (!hasCanvasSelection) return
+        requestCanvasSelectionAction(CanvasSelectionAction.COPY)
+    }
+
+    fun requestPasteCanvasSelection() {
+        if (!canPasteCanvasSelection) return
+        requestCanvasSelectionAction(CanvasSelectionAction.PASTE)
+    }
+
+    fun requestCanvasSelectionAction(action: CanvasSelectionAction) {
+        pendingCanvasSelectionAction = CanvasSelectionActionRequest(
+            action = action,
+            nonce = ++canvasSelectionActionNonce
+        )
+    }
+
+    fun onCanvasFrameContextChanged() {
+        if (currentTool == DrawingTool.TRANSFORM && isCanvasSelectionPanelVisible) {
+            hideCanvasSelectionPanel()
+        }
+    }
+
+    fun updateCanvasSelectionClipboard(clipboard: CanvasSelectionClipboard?) {
+        if (canvasSelectionClipboard === clipboard) {
+            canPasteCanvasSelection = clipboard != null
+            return
+        }
+        canvasSelectionClipboard?.bitmap?.takeIf { it !== clipboard?.bitmap && !it.isRecycled }?.recycle()
+        canvasSelectionClipboard = clipboard
+        canPasteCanvasSelection = clipboard != null
+    }
+
+    fun peekCanvasSelectionClipboard(): CanvasSelectionClipboard? = canvasSelectionClipboard
 
     fun getSuggestedBrushPresetName(): String {
         return buildDefaultPresetName(currentTool)
@@ -883,6 +986,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                     color = brushSettings.color
                     alpha = (brushOpacity * 255).toInt()
                 }
+                DrawingTool.TRANSFORM -> {
+                    color = brushSettings.color
+                    alpha = (brushOpacity * 255).toInt()
+                }
             }
         }
     }
@@ -890,17 +997,11 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     // ===== Frame Operations =====
 
     fun getCurrentScene(): Scene? {
-        val resolvedScene = SceneSelectionResolver.resolveActiveScene(
-            scenes = project.scenes,
-            requestedSceneId = currentSceneId ?: project.activeSceneId
-        ) ?: return null
-        if (currentSceneId != resolvedScene.id) {
-            currentSceneId = resolvedScene.id
+        return resolveActiveScene().also { scene ->
+            if (scene != null) {
+                syncResolvedActiveSceneIds(scene)
+            }
         }
-        if (project.activeSceneId != resolvedScene.id) {
-            project.activeSceneId = resolvedScene.id
-        }
-        return resolvedScene
     }
 
     fun getScenes(): List<Scene> = project.scenes.toList()
@@ -941,37 +1042,14 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         sceneId: Long,
         persistSelection: Boolean
     ) {
-        if (sceneId == currentSceneId && project.activeSceneId == sceneId) return
-        val scene = project.scenes.firstOrNull { it.id == sceneId } ?: return
-        stopPlayback()
-        clearUndoRedoStacks()
-        currentSceneId = scene.id
-        project.activeSceneId = scene.id
-        timelineDragSession = null
-        timelineScrubSession = null
-        timelineResizeSession = null
-        activeTimelineInteraction = TimelineActiveInteraction.NONE
-        blockResizeDirty = false
-        selectedBlockIds = emptySet()
-        isTimelineSelectionMode = false
-        isTimelineRangeMode = false
-        rangeStartSlot = null
-        rangeEndSlot = null
-        val firstBlock = scene.blocks
-            .sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id })
-            .firstOrNull()
-        currentBlockId = firstBlock?.id
-        lastFocusedBlockId = firstBlock?.id
-        currentLayerIndex = 0
-        currentFrameIndex = firstBlock?.timeIndex ?: 0
-        currentSubFrameIndex = 0
-        frameVersion++
-        timelineVersion++
-        contentVersion++
-        updateCurrentProjectSceneSummary(markUpdatedAt = persistSelection)
-        if (persistSelection) {
-            scheduleAutosave()
-        }
+        val scene = resolveActiveScene(sceneId) ?: return
+        if (scene.id == currentSceneId && project.activeSceneId == scene.id) return
+        syncSceneScopedState(
+            scene = scene,
+            persistSelection = persistSelection,
+            clearUndoHistory = true,
+            markContentChanged = true
+        )
     }
 
     fun createScene(name: String = "Scene ${project.scenes.size + 1}") {
@@ -991,9 +1069,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         if (scene.name == finalName) return
         val index = project.scenes.indexOf(scene)
         project.scenes[index] = scene.copy(name = finalName)
-        if (currentSceneId == sceneId) {
-            currentSceneId = project.scenes[index].id
-        }
+        resolveActiveScene()?.let(::syncResolvedActiveSceneIds)
         updateCurrentProjectSceneSummary()
         timelineVersion++
         frameVersion++
@@ -1832,8 +1908,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun selectHistoryTarget(target: RasterHistoryTarget) {
-        currentSceneId = target.scene.id
-        project.activeSceneId = target.scene.id
+        syncResolvedActiveSceneIds(target.scene)
         currentBlockId = target.block.id
         lastFocusedBlockId = target.block.id
         currentFrameIndex = target.block.timeIndex
@@ -1876,8 +1951,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (!appliedAny) return false
 
-        currentSceneId = scene.id
-        project.activeSceneId = scene.id
+        syncResolvedActiveSceneIds(scene)
         isTimelineSelectionMode = entry.selectionModeActive
         isTimelineRangeMode = false
         rangeStartSlot = null
@@ -2630,6 +2704,15 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 resizedBlockIds = session.resizedBlockIds,
                 initialStatesById = initialStatesById
             )
+        } else {
+            val resizedBlockId = session.resizedBlockIds.firstOrNull()
+            val resizedBlock = scene.blocks.firstOrNull { it.id == resizedBlockId }
+            if (resizedBlock != null) {
+                pushForwardFollowingBlocksInLane(
+                    resizedBlock = resizedBlock,
+                    resizedUnits = resizedBlock.frame.durationMultiplier.toInt().coerceAtLeast(1)
+                )
+            }
         }
 
         timelineDataVersion++
@@ -3316,8 +3399,50 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         return ok
     }
 
+    fun saveProjectNowAsync(
+        refreshList: Boolean = true,
+        projectToSave: AnimationProject = buildPersistenceSnapshot(),
+        onCompleted: ((Boolean) -> Unit)? = null
+    ) {
+        autoSaveJob?.cancel()
+        val requestedGeneration = ++saveGeneration
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                autoSaveMutex.withLock {
+                    if (requestedGeneration != saveGeneration) {
+                        return@withLock false
+                    }
+                    persistProjectSnapshot(projectToSave)
+                }
+            }
+            if (ok && refreshList) {
+                availableProjects = withContext(Dispatchers.IO) {
+                    projectRepository.listProjects()
+                }
+            }
+            onCompleted?.invoke(ok)
+        }
+    }
+
     fun loadProject(projectId: String): Boolean {
         val loadedProject = projectRepository.loadProject(projectId) ?: return false
+        return applyLoadedProject(projectId, loadedProject)
+    }
+
+    fun loadProjectAsync(
+        projectId: String,
+        onCompleted: ((Boolean) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val loadedProject = withContext(Dispatchers.IO) {
+                projectRepository.loadProject(projectId)
+            }
+            val ok = loadedProject?.let { applyLoadedProject(projectId, it) } ?: false
+            onCompleted?.invoke(ok)
+        }
+    }
+
+    private fun applyLoadedProject(projectId: String, loadedProject: AnimationProject): Boolean {
         recycleProjectBitmaps()
         stopPlayback()
         clearUndoRedoStacks()
@@ -3562,41 +3687,25 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             ensureSceneBlocksInitialized(scene)
             normalizeSceneBlocks(scene)
         }
-        val resolvedActiveSceneId = SceneSelectionResolver.resolveActiveSceneId(
-            scenes = project.scenes,
-            requestedSceneId = project.activeSceneId
-        )
-        project.activeSceneId = resolvedActiveSceneId
-        currentSceneId = resolvedActiveSceneId
+        resolveActiveScene(project.activeSceneId)?.let(::syncResolvedActiveSceneIds)
     }
 
     private fun initializeSceneSelection() {
-        val selectedScene = getCurrentScene() ?: return
-        val firstBlock = selectedScene.blocks
-            .sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id })
-            .firstOrNull()
-        currentSceneId = selectedScene.id
-        currentBlockId = firstBlock?.id
-        lastFocusedBlockId = firstBlock?.id
-        currentLayerIndex = 0
-        currentFrameIndex = firstBlock?.timeIndex ?: 0
-        currentSubFrameIndex = 0
-        timelineDragSession = null
-        timelineScrubSession = null
-        timelineResizeSession = null
-        activeTimelineInteraction = TimelineActiveInteraction.NONE
-        blockResizeDirty = false
-        selectedBlockIds = emptySet()
-        isTimelineSelectionMode = false
-        isTimelineRangeMode = false
-        rangeStartSlot = null
-        rangeEndSlot = null
+        val selectedScene = resolveActiveScene() ?: return
+        syncSceneScopedState(
+            scene = selectedScene,
+            persistSelection = false,
+            clearUndoHistory = false,
+            markContentChanged = false
+        )
     }
 
     private fun buildExportProject(sceneScope: ExportSceneScope): AnimationProject {
         return when (sceneScope) {
             ExportSceneScope.CURRENT_SCENE -> {
-                val scene = getCurrentScene() ?: SceneSelectionResolver.resolveActiveScene(project) ?: Scene()
+                val scene = resolveActiveScene()
+                    ?: SceneSelectionResolver.resolveActiveScene(project)
+                    ?: Scene()
                 project.copy(
                     scenes = mutableListOf(scene),
                     activeSceneId = scene.id
@@ -3671,6 +3780,67 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun resolveActiveScene(requestedSceneId: Long? = currentSceneId ?: project.activeSceneId): Scene? {
+        return SceneSelectionResolver.resolveActiveScene(
+            scenes = project.scenes,
+            requestedSceneId = requestedSceneId
+        )
+    }
+
+    private fun syncResolvedActiveSceneIds(scene: Scene) {
+        currentSceneId = scene.id
+        project.activeSceneId = scene.id
+    }
+
+    private fun getFirstBlockInScene(scene: Scene): TimelineBlock? {
+        return scene.blocks
+            .sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id })
+            .firstOrNull()
+    }
+
+    private fun resetSceneScopedUiState() {
+        timelineDragSession = null
+        timelineScrubSession = null
+        timelineResizeSession = null
+        activeTimelineInteraction = TimelineActiveInteraction.NONE
+        blockResizeDirty = false
+        selectedBlockIds = emptySet()
+        isTimelineSelectionMode = false
+        isTimelineRangeMode = false
+        rangeStartSlot = null
+        rangeEndSlot = null
+    }
+
+    private fun syncSceneScopedState(
+        scene: Scene,
+        persistSelection: Boolean,
+        clearUndoHistory: Boolean,
+        markContentChanged: Boolean
+    ) {
+        stopPlayback()
+        if (clearUndoHistory) {
+            clearUndoRedoStacks()
+        }
+        syncResolvedActiveSceneIds(scene)
+        resetSceneScopedUiState()
+
+        val firstBlock = getFirstBlockInScene(scene)
+        currentBlockId = firstBlock?.id
+        lastFocusedBlockId = firstBlock?.id
+        currentLayerIndex = 0
+        currentFrameIndex = firstBlock?.timeIndex ?: 0
+        currentSubFrameIndex = 0
+        frameVersion++
+        timelineVersion++
+        if (markContentChanged) {
+            contentVersion++
+        }
+        updateCurrentProjectSceneSummary(markUpdatedAt = persistSelection)
+        if (persistSelection) {
+            scheduleAutosave()
+        }
+    }
+
     fun deleteCurrentLayer() {
         val frame = getCurrentFrame() ?: return
         if (frame.layers.size <= 1) return
@@ -3692,6 +3862,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         stopPlayback()
         autoSaveJob?.cancel()
         saveProjectNow()
+        canvasSelectionClipboard?.bitmap?.takeIf { !it.isRecycled }?.recycle()
+        canvasSelectionClipboard = null
         recycleProjectBitmaps()
     }
 

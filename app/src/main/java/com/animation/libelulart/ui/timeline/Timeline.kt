@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.animation.libelulart.ui.UiTestTags
 import androidx.compose.ui.zIndex
 import com.animation.libelulart.model.TimelineBlock
 import com.animation.libelulart.timeline.TimelineActiveInteraction
@@ -130,6 +131,7 @@ private const val TIMELINE_MIN_OVERVIEW_SCALE_Y = 0.35f
 private const val TIMELINE_MAX_OVERVIEW_SCALE_Y = 1f
 private const val TIMELINE_PAN_X_STEP_DEADZONE_PX = 0.12f
 private const val TIMELINE_PAN_Y_STEP_DEADZONE_PX = 0.18f
+private const val TIMELINE_ONE_FINGER_PAN_START_THRESHOLD_PX = 3f
 private const val TIMELINE_SCROLL_X_SMOOTHING = 0.72f
 private const val TIMELINE_SCROLL_Y_SMOOTHING = 0.42f
 private const val TIMELINE_FLING_SAMPLE_WINDOW_MS = 90L
@@ -419,7 +421,10 @@ private fun TimelineHeader(
         else -> null
     }
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(UiTestTags.TIMELINE_HEADER)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -432,6 +437,7 @@ private fun TimelineHeader(
         TimelineIconButton(
             icon = if (viewModel.isPlaying) TimelineIcons.Pause else TimelineIcons.Play,
             contentDescription = "Play",
+            testTag = UiTestTags.TIMELINE_PLAY,
             active = viewModel.isPlaying,
             onClick = viewModel::togglePlayback
         )
@@ -439,6 +445,7 @@ private fun TimelineHeader(
         TimelineIconButton(
             icon = TimelineIcons.OnionSkin,
             contentDescription = "Onion Skin",
+            testTag = UiTestTags.TIMELINE_ONION,
             active = viewModel.onionSkinSettings.enabled,
             onClick = viewModel::toggleOnionSkin,
             onLongClick = onOpenOnionMenu
@@ -447,12 +454,14 @@ private fun TimelineHeader(
         TimelineIconButton(
             icon = TimelineIcons.Layers,
             contentDescription = "Layers",
+            testTag = UiTestTags.TIMELINE_LAYERS,
             active = showLayersPanel,
             onClick = onToggleLayersPanel
         )
         Spacer(modifier = Modifier.width(6.dp))
         TimelineHeaderActionChip(
             label = if (selectionModeActive) "Seleccion (${viewModel.getSelectedBlockCount()})" else "Seleccion",
+            testTag = UiTestTags.TIMELINE_SELECTION,
             active = selectionModeActive,
             onClick = {
                 if (selectionModeActive) {
@@ -466,6 +475,7 @@ private fun TimelineHeader(
         if (selectionModeActive) {
             TimelineHeaderActionChip(
                 label = "Rango",
+                testTag = UiTestTags.TIMELINE_RANGE,
                 active = viewModel.isTimelineRangeMode,
                 onClick = {
                     if (viewModel.isTimelineRangeMode) {
@@ -478,6 +488,7 @@ private fun TimelineHeader(
             Spacer(modifier = Modifier.width(6.dp))
             TimelineHeaderActionChip(
                 label = "Ripple",
+                testTag = UiTestTags.TIMELINE_RIPPLE,
                 active = viewModel.isTimelineRippleMode,
                 onClick = viewModel::toggleTimelineRippleMode
             )
@@ -485,22 +496,26 @@ private fun TimelineHeader(
             if (rangeStart != null || rangeEnd != null || viewModel.isTimelineRangeMode) {
                 TimelineHeaderActionChip(
                     label = "Limpiar",
+                    testTag = UiTestTags.TIMELINE_CLEAR_RANGE,
                     onClick = viewModel::clearRangeSelection
                 )
                 Spacer(modifier = Modifier.width(6.dp))
             }
             TimelineHeaderActionChip(
                 label = "Duplicar",
+                testTag = UiTestTags.TIMELINE_DUPLICATE_SELECTION,
                 onClick = viewModel::duplicateSelectedBlocks
             )
             Spacer(modifier = Modifier.width(6.dp))
             TimelineHeaderActionChip(
                 label = "Borrar",
+                testTag = UiTestTags.TIMELINE_DELETE_SELECTION,
                 onClick = viewModel::deleteSelectedBlocks
             )
             Spacer(modifier = Modifier.width(6.dp))
             TimelineHeaderActionChip(
                 label = "Cancelar",
+                testTag = UiTestTags.TIMELINE_CANCEL_SELECTION,
                 onClick = viewModel::exitTimelineSelectionMode
             )
             Spacer(modifier = Modifier.width(6.dp))
@@ -520,18 +535,21 @@ private fun TimelineHeader(
                     TimelineIconButton(
                         icon = TimelineIcons.FrameActions,
                         contentDescription = "Agregar frame",
+                        testTag = UiTestTags.TIMELINE_ADD_FRAME,
                         onClick = viewModel::addFrame
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     TimelineIconButton(
                         icon = TimelineIcons.DuplicateFrame,
                         contentDescription = "Duplicar frame",
+                        testTag = UiTestTags.TIMELINE_DUPLICATE_FRAME,
                         onClick = viewModel::duplicateFrame
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     TimelineIconButton(
                         icon = TimelineIcons.DeleteFrame,
                         contentDescription = "Borrar frame",
+                        testTag = UiTestTags.TIMELINE_DELETE_FRAME,
                         isDestructive = true,
                         onClick = viewModel::deleteFrame
                     )
@@ -622,11 +640,13 @@ private fun TimelineHeader(
 @Composable
 private fun TimelineHeaderActionChip(
     label: String,
+    testTag: String,
     active: Boolean = false,
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
+            .testTag(testTag)
             .clip(RoundedCornerShape(16.dp))
             .background(
                 if (active) AccentPink.copy(alpha = 0.16f) else DarkSurfaceVariant.copy(alpha = 0.92f),
@@ -654,6 +674,7 @@ private fun TimelineHeaderActionChip(
 private fun TimelineIconButton(
     icon: ImageVector,
     contentDescription: String,
+    testTag: String,
     active: Boolean = false,
     isWide: Boolean = false,
     isDestructive: Boolean = false,
@@ -680,6 +701,7 @@ private fun TimelineIconButton(
 
     Box(
         modifier = Modifier
+            .testTag(testTag)
             .size(width = if (isWide) 42.dp else TIMELINE_BUTTON_SIZE, height = TIMELINE_BUTTON_SIZE)
             .background(backgroundColor, RoundedCornerShape(11.dp))
             .border(
@@ -791,7 +813,7 @@ private fun TimelineRuler(
     val playheadGeometry = TimelineGeometry(slotWidthPx, 0f, 0f, paddingPx)
     val latestTotalColumns by rememberUpdatedState(totalColumns)
 
-    BoxWithConstraints(modifier = modifier.clipToBounds().testTag("timelineRuler")) {
+BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELINE_RULER)) {
         val viewportWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
         val navigationModifier = rememberTimelineNavigationModifier(
             viewModel = viewModel,
@@ -963,13 +985,15 @@ private fun TimelineRuler(
                             val shouldStartPan = hasMeaningfulOneFingerPan(
                                 startPosition = startPosition,
                                 currentPosition = change.position,
-                                allowVerticalPan = false
+                                allowVerticalPan = false,
+                                thresholdPx = TIMELINE_ONE_FINGER_PAN_START_THRESHOLD_PX
                             )
                             if (!didPan && shouldStartPan) {
                                 moved = true
                                 didPan = true
+                                lastPanPosition = change.position
                                 motionSamples.clear()
-                                recordTimelineMotionSample(motionSamples, SystemClock.uptimeMillis(), lastPanPosition)
+                                recordTimelineMotionSample(motionSamples, SystemClock.uptimeMillis(), change.position)
                             }
                             if (didPan) {
                                 val panDeltaX = applyPanDeadzone(
@@ -1177,7 +1201,7 @@ private fun TimelineSurface(
         }
     }
 
-    BoxWithConstraints(modifier = modifier.clipToBounds().testTag("timelineSurface")) {
+BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELINE_SURFACE)) {
         val viewportWidthPx = with(density) { maxWidth.toPx() }
         val viewportHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
         val navigationModifier = rememberTimelineNavigationModifier(
@@ -1726,13 +1750,15 @@ private fun TimelineSurface(
                                 val shouldStartPan = hasMeaningfulOneFingerPan(
                                     startPosition = startViewportPosition,
                                     currentPosition = change.position,
-                                    allowVerticalPan = true
+                                    allowVerticalPan = true,
+                                    thresholdPx = TIMELINE_ONE_FINGER_PAN_START_THRESHOLD_PX
                                 )
                                 if (!didPan && shouldStartPan) {
                                     moved = true
                                     didPan = true
+                                    lastPanPosition = change.position
                                     motionSamples.clear()
-                                    recordTimelineMotionSample(motionSamples, SystemClock.uptimeMillis(), lastPanPosition)
+                                    recordTimelineMotionSample(motionSamples, SystemClock.uptimeMillis(), change.position)
                                 }
                                 if (didPan) {
                                     val panDeltaX = applyPanDeadzone(
@@ -2400,7 +2426,7 @@ private fun hasMeaningfulOneFingerPan(
     startPosition: Offset,
     currentPosition: Offset,
     allowVerticalPan: Boolean,
-    thresholdPx: Float = 6f
+    thresholdPx: Float
 ): Boolean {
     val deltaX = abs(currentPosition.x - startPosition.x)
     val deltaY = abs(currentPosition.y - startPosition.y)

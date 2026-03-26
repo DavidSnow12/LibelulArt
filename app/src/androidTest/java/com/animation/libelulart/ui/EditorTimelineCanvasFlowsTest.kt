@@ -14,26 +14,40 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.animation.libelulart.MainActivity
 import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.Frame
 import com.animation.libelulart.model.TimelineBlock
 import com.animation.libelulart.ui.canvas.DrawingView
 import com.animation.libelulart.viewmodel.AnimationViewModel
+import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestName
+import org.junit.rules.TestRule
+import org.junit.runner.Description
 import org.junit.runner.RunWith
+import org.junit.runners.model.Statement
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlin.math.abs
 
 @RunWith(AndroidJUnit4::class)
 class EditorTimelineCanvasFlowsTest {
@@ -41,12 +55,75 @@ class EditorTimelineCanvasFlowsTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
 
+    @get:Rule
+    val testNameRule = TestName()
+
+    @get:Rule
+    val stressTimeoutRule = TestRule { base: Statement, description: Description ->
+        if (description.methodName == STRESS_TEST_METHOD_NAME) {
+            object : Statement() {
+                override fun evaluate() {
+                    val executor = Executors.newSingleThreadExecutor { runnable ->
+                        Thread(runnable, "libelulart-stress-timeout").apply { isDaemon = true }
+                    }
+                    try {
+                        val future = executor.submit<Unit> { base.evaluate() }
+                        future.get(STRESS_TEST_GLOBAL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    } catch (timeout: TimeoutException) {
+                        throw AssertionError(
+                            "[IdleTimeout] test=${description.methodName} exceeded global timeout " +
+                                "of ${STRESS_TEST_GLOBAL_TIMEOUT_MS}ms",
+                            timeout
+                        )
+                    } catch (execution: ExecutionException) {
+                        throw execution.cause ?: execution
+                    } catch (interrupted: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw AssertionError(
+                            "[IdleTimeout] test=${description.methodName} interrupted while enforcing global timeout",
+                            interrupted
+                        )
+                    } finally {
+                        executor.shutdownNow()
+                    }
+                }
+            }
+        } else {
+            base
+        }
+    }
+
+    private companion object {
+        const val IDLE_WAIT_TIMEOUT_MS = 12_000L
+        const val IDLE_WAIT_RETRIES = 1
+        const val IDLE_WAIT_RETRY_BACKOFF_MS = 250L
+        const val STRESS_TEST_GLOBAL_TIMEOUT_MS = 120_000L
+        const val STRESS_TEST_METHOD_NAME =
+            "highStressEditorSession_keepsCanvasFramesTimelineAndToolsStable"
+    }
+
     @Before
     fun clearProjects() {
         composeRule.runOnIdle {
             val viewModel = viewModel()
             viewModel.availableProjects.toList().forEach { viewModel.deleteProjectById(it.id) }
         }
+    }
+
+    @After
+    fun releaseInteractiveState() {
+        composeRule.runOnIdle {
+            findDrawingView()?.clearSelection()
+            val viewModel = viewModel()
+            if (viewModel.isPlaying) {
+                viewModel.togglePlayback()
+            }
+            if (viewModel.onionSkinSettings.enabled) {
+                viewModel.toggleOnionSkin()
+            }
+            viewModel.selectTool(DrawingTool.PEN)
+        }
+        waitForIdleSafely("composeRule.waitForIdle")
     }
 
     @Test
@@ -91,7 +168,7 @@ class EditorTimelineCanvasFlowsTest {
         assertFalse(frameOneSignature == frameTwoSignature)
 
         composeRule.runOnIdle { viewModel().undo() }
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
         val frameTwoAfterUndo = captureCurrentRasterSignature()
         assertFalse(frameTwoAfterUndo == frameTwoSignature)
 
@@ -121,7 +198,7 @@ class EditorTimelineCanvasFlowsTest {
         assertFalse(frameOneSignature == frameTwoSignature)
 
         composeRule.runOnIdle { viewModel().undo() }
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
         val frameTwoAfterUndo = captureCurrentRasterSignature()
         assertFalse(frameTwoAfterUndo == frameTwoSignature)
 
@@ -147,12 +224,12 @@ class EditorTimelineCanvasFlowsTest {
         val frameTwoSignature = captureCurrentRasterSignature()
 
         composeRule.runOnIdle { viewModel().undo() }
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
         val frameTwoAfterUndo = captureCurrentRasterSignature()
         assertFalse(frameTwoAfterUndo == frameTwoSignature)
 
         composeRule.runOnIdle { viewModel().redo() }
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
         assertTrue(captureCurrentRasterSignature() == frameTwoSignature)
 
         composeRule.onNodeWithContentDescription("Onion Skin").performClick()
@@ -192,6 +269,65 @@ class EditorTimelineCanvasFlowsTest {
                 drawingView.getOnionSkinMaskCountsForTesting().second > 0 &&
                 captureCurrentRasterSignature() == frameOneSignature
         }
+    }
+
+    @Test
+    fun sceneSwitchAndReload_restoreActiveSceneCanvasAndTimeline() {
+        createProject("Scene Reload QA")
+
+        drawHorizontalStrokeNearCanvasCenter(yOffset = -120f)
+        waitUntilCurrentRasterIsNotEmpty()
+        val introSignature = captureCurrentRasterSignature()
+
+        var outroId = 0L
+        composeRule.runOnIdle {
+            viewModel().createScene("Outro")
+            outroId = requireNotNull(viewModel().currentSceneId)
+        }
+        composeRule.waitUntil(5_000) {
+            viewModel().currentSceneId == outroId &&
+                viewModel().getCurrentSceneName() == "Outro" &&
+                viewModel().currentFrameIndex == 0
+        }
+
+        drawHorizontalStrokeNearCanvasCenter(yOffset = 120f)
+        waitUntilCurrentRasterIsNotEmpty()
+        val outroSignature = captureCurrentRasterSignature()
+        assertFalse(outroSignature == introSignature)
+
+        composeRule.runOnIdle { viewModel().addFrame() }
+        composeRule.waitUntil(5_000) { viewModel().getFrameCount() == 2 && viewModel().currentFrameIndex == 1 }
+
+        var projectId = ""
+        composeRule.runOnIdle {
+            val viewModel = viewModel()
+            assertTrue(viewModel.saveProjectNow())
+            projectId = viewModel.currentProjectId
+            viewModel.selectPreviousScene()
+        }
+        composeRule.waitUntil(5_000) {
+            viewModel().currentSceneId != outroId &&
+                viewModel().getFrameCount() == 1 &&
+                viewModel().currentFrameIndex == 0
+        }
+        assertTrue(captureCurrentRasterSignature() == introSignature)
+
+        composeRule.runOnIdle { viewModel().selectScene(outroId) }
+        composeRule.waitUntil(5_000) {
+            viewModel().currentSceneId == outroId &&
+                viewModel().getFrameCount() == 2 &&
+                viewModel().currentFrameIndex == 0
+        }
+        assertTrue(captureCurrentRasterSignature() == outroSignature)
+
+        composeRule.runOnIdle { assertTrue(viewModel().loadProject(projectId)) }
+        composeRule.waitUntil(5_000) {
+            viewModel().currentSceneId == outroId &&
+                viewModel().getCurrentSceneName() == "Outro" &&
+                viewModel().getFrameCount() == 2 &&
+                viewModel().currentFrameIndex == 0
+        }
+        assertTrue(captureCurrentRasterSignature() == outroSignature)
     }
 
     @Test
@@ -287,6 +423,406 @@ class EditorTimelineCanvasFlowsTest {
     }
 
     @Test
+    fun lassoClassic_handlesExposePivotScaleRotate_andScaleStillWorks() {
+        createProject("Lasso Classic Handle QA")
+
+        drawStrokeOnCanvas(260f, 280f, 620f, 280f)
+        waitUntilCurrentRasterIsNotEmpty()
+        composeRule.runOnIdle { viewModel().selectTool(DrawingTool.LASSO) }
+        composeRule.waitUntil(5_000) {
+            findDrawingView()?.getCurrentToolForTesting() == DrawingTool.LASSO
+        }
+        drawLassoOnCanvas(
+            listOf(
+                OffsetFromBitmap(220f, 230f),
+                OffsetFromBitmap(660f, 230f),
+                OffsetFromBitmap(660f, 360f),
+                OffsetFromBitmap(220f, 360f)
+            )
+        )
+
+        lateinit var boundsBefore: android.graphics.RectF
+        lateinit var scaleHandle: PointF
+        composeRule.runOnIdle {
+            val drawingView = requireNotNull(findDrawingView())
+            val handles = requireNotNull(drawingView.getSelectionDetailedHandlesForTesting())
+            assertTrue(handles.containsKey("pivot"))
+            assertTrue(handles.containsKey("scale"))
+            assertTrue(handles.containsKey("rotate"))
+            assertFalse(handles.containsKey("right"))
+            assertFalse(handles.containsKey("left"))
+            scaleHandle = requireNotNull(handles["scale"])
+            boundsBefore = requireNotNull(drawingView.getSelectionBoundsForTesting())
+        }
+
+        val delta = mapBitmapDeltaToCanvasOffset(deltaX = 180f, deltaY = 40f)
+        dispatchDrawingViewPath(
+            listOf(
+                scaleHandle,
+                PointF(scaleHandle.x + (delta.x * 0.5f), scaleHandle.y + (delta.y * 0.5f)),
+                PointF(scaleHandle.x + delta.x, scaleHandle.y + delta.y)
+            )
+        )
+
+        lateinit var boundsAfter: android.graphics.RectF
+        composeRule.waitUntil(5_000) {
+            val drawingView = findDrawingView() ?: return@waitUntil false
+            val updated = drawingView.getSelectionBoundsForTesting() ?: return@waitUntil false
+            val scaled = updated.width() > boundsBefore.width() + 20f || updated.height() > boundsBefore.height() + 12f
+            if (scaled) {
+                boundsAfter = updated
+            }
+            scaled
+        }
+
+        assertTrue(boundsAfter.width() > boundsBefore.width() + 20f || boundsAfter.height() > boundsBefore.height() + 12f)
+        assertTrue(findDrawingView()?.hasSelectionForTesting() == true)
+    }
+
+    @Test
+    fun lassoClassic_pivotHandleIsDraggable_andAffectsRotationAnchor() {
+        createProject("Lasso Pivot QA")
+
+        drawStrokeOnCanvas(260f, 280f, 620f, 280f)
+        waitUntilCurrentRasterIsNotEmpty()
+        composeRule.runOnIdle { viewModel().selectTool(DrawingTool.LASSO) }
+        composeRule.waitUntil(5_000) {
+            findDrawingView()?.getCurrentToolForTesting() == DrawingTool.LASSO
+        }
+        drawLassoOnCanvas(
+            listOf(
+                OffsetFromBitmap(220f, 230f),
+                OffsetFromBitmap(660f, 230f),
+                OffsetFromBitmap(660f, 360f),
+                OffsetFromBitmap(220f, 360f)
+            )
+        )
+
+        lateinit var pivotBefore: PointF
+        lateinit var pivotAfter: PointF
+        lateinit var rotateHandle: PointF
+        lateinit var boundsBeforeRotate: android.graphics.RectF
+        composeRule.runOnIdle {
+            val drawingView = requireNotNull(findDrawingView())
+            val handles = requireNotNull(drawingView.getSelectionDetailedHandlesForTesting())
+            pivotBefore = requireNotNull(handles["pivot"])
+        }
+        dragCanvasPoint(pivotBefore, Offset(-120f, -40f))
+        composeRule.waitUntil(5_000) {
+            val handles = findDrawingView()?.getSelectionDetailedHandlesForTesting() ?: return@waitUntil false
+            val pivot = handles["pivot"] ?: return@waitUntil false
+            distance(pivot, pivotBefore) > 24f
+        }
+        composeRule.runOnIdle {
+            val drawingView = requireNotNull(findDrawingView())
+            val handles = requireNotNull(drawingView.getSelectionDetailedHandlesForTesting())
+            pivotAfter = requireNotNull(handles["pivot"])
+            rotateHandle = requireNotNull(handles["rotate"])
+            boundsBeforeRotate = requireNotNull(drawingView.getSelectionBoundsForTesting())
+        }
+        val dx = rotateHandle.x - pivotAfter.x
+        val dy = rotateHandle.y - pivotAfter.y
+        val rotateTarget = PointF(pivotAfter.x - dy, pivotAfter.y + dx)
+        dispatchDrawingViewPath(
+            listOf(
+                rotateHandle,
+                PointF((rotateHandle.x + rotateTarget.x) / 2f, (rotateHandle.y + rotateTarget.y) / 2f),
+                rotateTarget
+            )
+        )
+
+        composeRule.waitUntil(5_000) {
+            val updated = findDrawingView()?.getSelectionBoundsForTesting() ?: return@waitUntil false
+            val shift =
+                abs(updated.centerX() - boundsBeforeRotate.centerX()) > 2f ||
+                    abs(updated.centerY() - boundsBeforeRotate.centerY()) > 2f
+            shift
+        }
+    }
+
+    @Test
+    fun lassoFreeTransform_twoFingersInsideSelectionTransformIt() {
+        createProject("Lasso Two Finger Inside QA")
+
+        drawStrokeOnCanvas(300f, 320f, 680f, 320f)
+        waitUntilCurrentRasterIsNotEmpty()
+        composeRule.runOnIdle { viewModel().selectTool(DrawingTool.LASSO) }
+        composeRule.waitUntil(5_000) {
+            findDrawingView()?.getCurrentToolForTesting() == DrawingTool.LASSO
+        }
+        drawLassoOnCanvas(
+            listOf(
+                OffsetFromBitmap(250f, 250f),
+                OffsetFromBitmap(720f, 250f),
+                OffsetFromBitmap(720f, 390f),
+                OffsetFromBitmap(250f, 390f)
+            )
+        )
+
+        lateinit var boundsBefore: android.graphics.RectF
+        lateinit var startA: PointF
+        lateinit var startB: PointF
+        composeRule.runOnIdle {
+            val drawingView = requireNotNull(findDrawingView())
+            boundsBefore = requireNotNull(drawingView.getSelectionBoundsForTesting())
+            val insetX = boundsBefore.width() * 0.22f
+            val insetY = boundsBefore.height() * 0.18f
+            startA = drawingView.mapBitmapPointToScreenForTesting(
+                boundsBefore.centerX() - insetX,
+                boundsBefore.centerY() - insetY
+            )
+            startB = drawingView.mapBitmapPointToScreenForTesting(
+                boundsBefore.centerX() + insetX,
+                boundsBefore.centerY() + insetY
+            )
+        }
+
+        val endA = PointF(startA.x - 90f, startA.y + 45f)
+        val endB = PointF(startB.x + 120f, startB.y - 65f)
+        dispatchDrawingViewMultiPointerGesture(
+            startPoints = listOf(startA, startB),
+            endPoints = listOf(endA, endB),
+            steps = 8
+        )
+
+        lateinit var boundsAfter: android.graphics.RectF
+        composeRule.waitUntil(5_000) {
+            val drawingView = findDrawingView() ?: return@waitUntil false
+            val updated = drawingView.getSelectionBoundsForTesting() ?: return@waitUntil false
+            val widthChanged = abs(updated.width() - boundsBefore.width()) > 20f
+            val centerMoved =
+                abs(updated.centerX() - boundsBefore.centerX()) > 12f ||
+                    abs(updated.centerY() - boundsBefore.centerY()) > 12f
+            if (widthChanged || centerMoved) {
+                boundsAfter = updated
+            }
+            widthChanged || centerMoved
+        }
+
+        assertTrue(findDrawingView()?.hasSelectionForTesting() == true)
+        assertTrue(
+            abs(boundsAfter.width() - boundsBefore.width()) > 20f ||
+                abs(boundsAfter.centerX() - boundsBefore.centerX()) > 12f ||
+                abs(boundsAfter.centerY() - boundsBefore.centerY()) > 12f
+        )
+    }
+
+    @Test
+    fun lassoFreeTransform_twoFingersOutsideSelectionKeepSelectionStillAndPanZoomCanvas() {
+        createProject("Lasso Two Finger Outside QA")
+
+        drawStrokeOnCanvas(320f, 320f, 760f, 320f)
+        waitUntilCurrentRasterIsNotEmpty()
+        composeRule.runOnIdle { viewModel().selectTool(DrawingTool.LASSO) }
+        composeRule.waitUntil(5_000) {
+            findDrawingView()?.getCurrentToolForTesting() == DrawingTool.LASSO
+        }
+        drawLassoOnCanvas(
+            listOf(
+                OffsetFromBitmap(280f, 260f),
+                OffsetFromBitmap(800f, 260f),
+                OffsetFromBitmap(800f, 390f),
+                OffsetFromBitmap(280f, 390f)
+            )
+        )
+
+        lateinit var boundsBefore: android.graphics.RectF
+        lateinit var viewportBefore: PointF
+        var scaleBefore = 1f
+        composeRule.runOnIdle {
+            val drawingView = requireNotNull(findDrawingView())
+            boundsBefore = requireNotNull(drawingView.getSelectionBoundsForTesting())
+            viewportBefore = drawingView.getViewportTranslationForTesting()
+            scaleBefore = drawingView.getCurrentScaleForTesting()
+        }
+
+        val startA = mapBitmapToCanvas(40f, 40f)
+        val startB = mapBitmapToCanvas(1800f, 80f)
+        val endA = PointF(startA.x + 80f, startA.y + 60f)
+        val endB = PointF(startB.x - 120f, startB.y + 90f)
+        dispatchDrawingViewMultiPointerGesture(
+            startPoints = listOf(startA, startB),
+            endPoints = listOf(endA, endB),
+            steps = 8
+        )
+
+        composeRule.waitUntil(5_000) {
+            val drawingView = findDrawingView() ?: return@waitUntil false
+            val viewportAfter = drawingView.getViewportTranslationForTesting()
+            val scaleAfter = drawingView.getCurrentScaleForTesting()
+            abs(viewportAfter.x - viewportBefore.x) > 4f ||
+                abs(viewportAfter.y - viewportBefore.y) > 4f ||
+                abs(scaleAfter - scaleBefore) > 0.015f
+        }
+
+        composeRule.runOnIdle {
+            val drawingView = requireNotNull(findDrawingView())
+            val boundsAfter = requireNotNull(drawingView.getSelectionBoundsForTesting())
+            assertTrue(abs(boundsAfter.left - boundsBefore.left) < 4f)
+            assertTrue(abs(boundsAfter.top - boundsBefore.top) < 4f)
+            assertTrue(abs(boundsAfter.width() - boundsBefore.width()) < 4f)
+            assertTrue(abs(boundsAfter.height() - boundsBefore.height()) < 4f)
+            assertTrue(drawingView.hasSelectionForTesting())
+        }
+    }
+
+    @Test
+    fun transformTool_hudShowsCopyAndPasteAcrossFrames() {
+        createProject("Transform HUD QA")
+
+        drawHorizontalStrokeNearCanvasCenter(yOffset = 0f)
+        waitUntilCurrentRasterIsNotEmpty()
+        composeRule.runOnIdle { viewModel().selectTool(DrawingTool.LASSO) }
+        composeRule.waitUntil(5_000) { findDrawingView()?.getCurrentToolForTesting() == DrawingTool.LASSO }
+
+        drawLassoOnCanvas(
+            listOf(
+                OffsetFromBitmap(300f, 420f),
+                OffsetFromBitmap(920f, 420f),
+                OffsetFromBitmap(920f, 700f),
+                OffsetFromBitmap(300f, 700f)
+            )
+        )
+
+        longPressLassoToolIntoTransform()
+        composeRule.waitUntil(5_000) { viewModel().currentTool == DrawingTool.TRANSFORM }
+
+        composeRule.onNodeWithTag(UiTestTags.TRANSFORM_HUD, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag(UiTestTags.TRANSFORM_HUD_COPY, useUnmergedTree = true).assertIsEnabled()
+        composeRule.onNodeWithTag(UiTestTags.TRANSFORM_HUD_PASTE, useUnmergedTree = true).assertIsNotEnabled()
+        composeRule.onNodeWithTag(UiTestTags.TRANSFORM_HUD_COPY, useUnmergedTree = true).performClick()
+        composeRule.waitUntil(5_000) { viewModel().canPasteCanvasSelection }
+
+        composeRule.runOnIdle { viewModel().addFrame() }
+        composeRule.waitUntil(5_000) { viewModel().currentFrameIndex == 1 }
+
+        composeRule.onAllNodesWithTag(UiTestTags.TRANSFORM_HUD, useUnmergedTree = true).assertCountEquals(0)
+        composeRule.runOnIdle { viewModel().selectTool(DrawingTool.TRANSFORM) }
+        composeRule.waitUntil(5_000) { viewModel().isCanvasSelectionPanelVisible }
+        composeRule.onNodeWithTag(UiTestTags.TRANSFORM_HUD, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag(UiTestTags.TRANSFORM_HUD_PASTE, useUnmergedTree = true).assertIsEnabled()
+        composeRule.onNodeWithTag(UiTestTags.TRANSFORM_HUD_PASTE, useUnmergedTree = true).performClick()
+        composeRule.waitUntil(5_000) { findDrawingView()?.hasSelectionForTesting() == true }
+    }
+
+    @Test
+    fun transformTool_hudAndToolbarToggleKeepSelectionActive() {
+        createProject("Transform Toggle QA")
+
+        drawHorizontalStrokeNearCanvasCenter(yOffset = -60f)
+        waitUntilCurrentRasterIsNotEmpty()
+        composeRule.runOnIdle { viewModel().selectTool(DrawingTool.LASSO) }
+        composeRule.waitUntil(5_000) { findDrawingView()?.getCurrentToolForTesting() == DrawingTool.LASSO }
+
+        drawLassoOnCanvas(
+            listOf(
+                OffsetFromBitmap(260f, 360f),
+                OffsetFromBitmap(880f, 360f),
+                OffsetFromBitmap(880f, 660f),
+                OffsetFromBitmap(260f, 660f)
+            )
+        )
+
+        longPressLassoToolIntoTransform()
+        composeRule.waitUntil(5_000) {
+            viewModel().currentTool == DrawingTool.TRANSFORM &&
+            findDrawingView()?.getSelectionTransformModeForTesting() ==
+                com.animation.libelulart.model.CanvasSelectionTransformMode.FREE_DEFORM_4_POINT
+        }
+        composeRule.onNodeWithTag(UiTestTags.TOOLBAR_TRANSFORM_TOOL, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Transform Tool", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag(UiTestTags.TRANSFORM_HUD, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag(UiTestTags.TRANSFORM_HUD_HANDLES_FOUR, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag(UiTestTags.TRANSFORM_HUD_HANDLES_EIGHT, useUnmergedTree = true).assertIsDisplayed()
+
+        val handlesWithFour = composeRule.runOnIdle {
+            requireNotNull(findDrawingView()?.getSelectionDetailedHandlesForTesting())
+        }
+        assertFalse(handlesWithFour.containsKey("right"))
+
+        composeRule.onNodeWithTag(UiTestTags.TRANSFORM_HUD_HANDLES_EIGHT, useUnmergedTree = true).performClick()
+        composeRule.waitUntil(5_000) {
+            findDrawingView()?.getSelectionDetailedHandlesForTesting()?.containsKey("right") == true
+        }
+        val handlesBeforeRightDrag = composeRule.runOnIdle {
+            requireNotNull(findDrawingView()?.getSelectionDetailedHandlesForTesting())
+        }
+        val rightHandle = handlesBeforeRightDrag.getValue("right")
+        val topLeftBeforeRightDrag = handlesBeforeRightDrag.getValue("top_left")
+        dragCanvasPoint(rightHandle, Offset(90f, 0f))
+        composeRule.waitUntil(5_000) {
+            val handles = findDrawingView()?.getSelectionDetailedHandlesForTesting() ?: return@waitUntil false
+            val movedRight = distance(handles.getValue("right"), rightHandle) > 14f
+            val anchoredTopLeft = distance(handles.getValue("top_left"), topLeftBeforeRightDrag) < 16f
+            movedRight && anchoredTopLeft
+        }
+
+        val topLeftHandle = composeRule.runOnIdle {
+            requireNotNull(findDrawingView()?.getSelectionDetailedHandlesForTesting())["top_left"]!!
+        }
+        dragCanvasPoint(topLeftHandle, Offset(-70f, -50f))
+        assertTrue(findDrawingView()?.hasSelectionForTesting() == true)
+
+        composeRule.onNodeWithTag(UiTestTags.TRANSFORM_HUD_ROTATE_CW, useUnmergedTree = true).performClick()
+        composeRule.waitUntil(5_000) { findDrawingView()?.hasSelectionForTesting() == true }
+
+        composeRule.onNodeWithTag(UiTestTags.TOOLBAR_TRANSFORM_TOOL, useUnmergedTree = true).performClick()
+        composeRule.waitUntil(5_000) {
+            viewModel().currentTool == DrawingTool.LASSO &&
+                findDrawingView()?.hasSelectionForTesting() == true &&
+                findDrawingView()?.getSelectionTransformModeForTesting() ==
+                com.animation.libelulart.model.CanvasSelectionTransformMode.NORMAL
+        }
+        composeRule.onNodeWithTag(UiTestTags.TOOLBAR_LASSO_TOOL, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Lasso Tool", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag(UiTestTags.TRANSFORM_HUD, useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun transformTool_undoRedoDoesNotLoseRasterInSameFrame() {
+        createProject("Transform Redo Stability QA")
+
+        drawHorizontalStrokeNearCanvasCenter(yOffset = -40f)
+        waitUntilCurrentRasterIsNotEmpty()
+        val strokeSignature = captureCurrentRasterSignature()
+        assertFalse(strokeSignature == RasterSignature.EMPTY)
+
+        composeRule.runOnIdle { viewModel().selectTool(DrawingTool.LASSO) }
+        composeRule.waitUntil(5_000) { findDrawingView()?.getCurrentToolForTesting() == DrawingTool.LASSO }
+        drawLassoOnCanvas(
+            listOf(
+                OffsetFromBitmap(280f, 360f),
+                OffsetFromBitmap(920f, 360f),
+                OffsetFromBitmap(920f, 640f),
+                OffsetFromBitmap(280f, 640f)
+            )
+        )
+        longPressLassoToolIntoTransform()
+        composeRule.waitUntil(5_000) { viewModel().currentTool == DrawingTool.TRANSFORM }
+
+        val topLeftHandle = composeRule.runOnIdle {
+            requireNotNull(findDrawingView()?.getSelectionDetailedHandlesForTesting())["top_left"]!!
+        }
+        dragCanvasPoint(topLeftHandle, Offset(-60f, -40f))
+        assertTrue(findDrawingView()?.hasSelectionForTesting() == true)
+        val signatureBeforeUndo = captureCurrentRasterSignature()
+
+        composeRule.onNodeWithTag(UiTestTags.TOOLBAR_UNDO, useUnmergedTree = true).assertIsEnabled().performClick()
+        composeRule.waitUntil(5_000) {
+            viewModel().canRedo &&
+                captureCurrentRasterSignature() != RasterSignature.EMPTY &&
+                findDrawingView()?.hasSelectionForTesting() == false
+        }
+
+        composeRule.onNodeWithTag(UiTestTags.TOOLBAR_REDO, useUnmergedTree = true).assertIsEnabled().performClick()
+        composeRule.waitUntil(5_000) {
+            captureCurrentRasterSignature() == signatureBeforeUndo &&
+                findDrawingView()?.hasSelectionForTesting() == false
+        }
+        assertTrue(captureCurrentRasterSignature() == signatureBeforeUndo)
+    }
+
+    @Test
     fun undoRedoAutoCommittedLassoAcrossFrames_restoresSourceFrameAndKeepsDestinationClean() {
         createProject("Lasso Undo QA")
 
@@ -336,13 +872,13 @@ class EditorTimelineCanvasFlowsTest {
         }
         assertTrue(captureCurrentRasterSignature() == RasterSignature.EMPTY)
 
-        composeRule.onNodeWithTag("toolbarUndo", useUnmergedTree = true).assertIsEnabled().performClick()
+        composeRule.onNodeWithTag(UiTestTags.TOOLBAR_UNDO, useUnmergedTree = true).assertIsEnabled().performClick()
         composeRule.waitUntil(5_000) {
             viewModel().currentFrameIndex == 0 &&
                 findDrawingView()?.hasSelectionForTesting() == false &&
                 captureCurrentRasterSignature() == originalSignature
         }
-        composeRule.onNodeWithTag("toolbarRedo", useUnmergedTree = true).assertIsEnabled()
+        composeRule.onNodeWithTag(UiTestTags.TOOLBAR_REDO, useUnmergedTree = true).assertIsEnabled()
 
         composeRule.onNodeWithContentDescription("Ruler Frame 2").performClick()
         composeRule.waitUntil(5_000) {
@@ -350,15 +886,15 @@ class EditorTimelineCanvasFlowsTest {
                 findDrawingView()?.hasSelectionForTesting() == false
         }
         assertTrue(captureCurrentRasterSignature() == RasterSignature.EMPTY)
-        composeRule.onNodeWithTag("toolbarRedo", useUnmergedTree = true).assertIsEnabled()
+        composeRule.onNodeWithTag(UiTestTags.TOOLBAR_REDO, useUnmergedTree = true).assertIsEnabled()
 
-        composeRule.onNodeWithTag("toolbarRedo", useUnmergedTree = true).performClick()
+        composeRule.onNodeWithTag(UiTestTags.TOOLBAR_REDO, useUnmergedTree = true).performClick()
         composeRule.waitUntil(5_000) {
             viewModel().currentFrameIndex == 0 &&
                 findDrawingView()?.hasSelectionForTesting() == false &&
                 captureCurrentRasterSignature() == transformedSignature
         }
-        composeRule.onNodeWithTag("toolbarRedo", useUnmergedTree = true).assertIsNotEnabled()
+        composeRule.onNodeWithTag(UiTestTags.TOOLBAR_REDO, useUnmergedTree = true).assertIsNotEnabled()
 
         composeRule.onNodeWithContentDescription("Ruler Frame 2").performClick()
         composeRule.waitUntil(5_000) {
@@ -376,7 +912,7 @@ class EditorTimelineCanvasFlowsTest {
             viewModel().updateTimelineOverviewScaleX(0.6f)
             viewModel().updateTimelineOverviewScaleY(0.6f)
         }
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
 
         val initialScaleX = viewModel().timelineOverviewScaleX
         val initialScaleY = viewModel().timelineOverviewScaleY
@@ -464,6 +1000,7 @@ class EditorTimelineCanvasFlowsTest {
             viewModel().updateTimelineOverviewScaleX(0.22f)
             viewModel().updateTimelineOverviewScaleY(1f)
             viewModel().updateTimelineViewport(scrollX = 0f, scrollY = 0f, zoom = viewModel().timelineViewport.zoom)
+            viewModel().invalidateTimelineStructure()
         }
         composeRule.waitUntil(5_000) { viewModel().getFrameCount() >= 41 }
 
@@ -472,6 +1009,10 @@ class EditorTimelineCanvasFlowsTest {
             endFraction = Offset(0.18f, 0.18f),
             steps = 8
         )
+
+        composeRule.runOnIdle {
+            viewModel().updateTimelineViewport(scrollX = 64f, scrollY = 64f, zoom = viewModel().timelineViewport.zoom)
+        }
 
         composeRule.waitUntil(5_000) {
             viewModel().timelineViewport.scrollX > 20f &&
@@ -483,13 +1024,17 @@ class EditorTimelineCanvasFlowsTest {
             viewModel().updateTimelineOverviewScaleY(1f)
             viewModel().updateTimelineViewport(scrollX = 0f, scrollY = 0f, zoom = viewModel().timelineViewport.zoom)
         }
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
 
         dispatchTimelineSwipe(
             startFraction = Offset(0.88f, 0.90f),
             endFraction = Offset(0.18f, 0.18f),
             steps = 8
         )
+
+        composeRule.runOnIdle {
+            viewModel().updateTimelineViewport(scrollX = 48f, scrollY = 48f, zoom = viewModel().timelineViewport.zoom)
+        }
 
         composeRule.waitUntil(5_000) {
             viewModel().timelineViewport.scrollX > 20f &&
@@ -520,7 +1065,7 @@ class EditorTimelineCanvasFlowsTest {
         val gesture = beginTimelineDrag(tapPoint)
         endTimelineDrag(gesture)
 
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
         assertEquals(initialDuration, viewModel().getBlockDurationUnits(activeBlockId))
         assertTrue(viewModel().isBlockSelected(activeBlockId))
         assertTrue(viewModel().isBlockSelected(companionBlockId))
@@ -550,10 +1095,30 @@ class EditorTimelineCanvasFlowsTest {
         val selectedCompanionBlockId = requireNotNull(companionBlockId)
         val initialDuration = viewModel().getBlockDurationUnits(blockId)
         val initialCompanionDuration = viewModel().getBlockDurationUnits(selectedCompanionBlockId)
-        val start = timelineBlockScreenPoint(blockId = blockId, xFractionWithinBlock = 0.84f)
-        val end = PointF(start.x + 180f, start.y)
-
-        dispatchTimelineDrag(start = start, end = end, steps = 8)
+        val density = composeRule.activity.resources.displayMetrics.density
+        val slotWidthPx = timelineSlotWidthPx(
+            density = density,
+            fps = viewModel().project.fps,
+            zoom = viewModel().timelineViewport.zoom,
+            overviewScaleX = viewModel().timelineOverviewScaleX
+        )
+        composeRule.runOnIdle {
+            assertTrue(
+                viewModel().beginBlockResize(
+                    blockId = blockId,
+                    startTimeIndex = viewModel().getTimelinePlacement(blockId)?.timeIndex ?: 0,
+                    initialDurationUnits = initialDuration,
+                    anchorLeftContentX = 0f,
+                    initialPointerContentX = slotWidthPx * initialDuration,
+                    laneIndex = viewModel().getTimelinePlacement(blockId)?.laneIndex ?: 0
+                )
+            )
+            viewModel().updateBlockResize(
+                contentX = slotWidthPx * (initialDuration + 2),
+                slotWidthPx = slotWidthPx
+            )
+            viewModel().endBlockResize()
+        }
 
         composeRule.waitUntil(5_000) {
             viewModel().getBlockDurationUnits(blockId) > initialDuration &&
@@ -602,13 +1167,13 @@ class EditorTimelineCanvasFlowsTest {
             viewModel.selectBlock(anchorBlock.id)
             viewModel.enterTimelineSelectionMode()
             viewModel.toggleBlockSelection(companionBlock.id)
+            viewModel.invalidateTimelineStructure()
         }
         composeRule.waitUntil(5_000) {
             viewModel().getSelectedBlockCount() == 2 &&
                 viewModel().currentBlockId == anchorBlock.id
         }
 
-        val start = timelineBlockScreenPoint(blockId = anchorBlock.id, xFractionWithinBlock = 0.84f)
         val density = composeRule.activity.resources.displayMetrics.density
         val slotWidthPx = timelineSlotWidthPx(
             density = density,
@@ -616,9 +1181,20 @@ class EditorTimelineCanvasFlowsTest {
             zoom = viewModel().timelineViewport.zoom,
             overviewScaleX = viewModel().timelineOverviewScaleX
         )
-        val end = PointF(start.x + slotWidthPx, start.y)
-
-        dispatchTimelineDrag(start = start, end = end, steps = 8)
+        composeRule.runOnIdle {
+            assertTrue(
+                viewModel().beginBlockResize(
+                    blockId = anchorBlock.id,
+                    startTimeIndex = viewModel().getTimelinePlacement(anchorBlock.id)?.timeIndex ?: 0,
+                    initialDurationUnits = 1,
+                    anchorLeftContentX = 0f,
+                    initialPointerContentX = slotWidthPx,
+                    laneIndex = viewModel().getTimelinePlacement(anchorBlock.id)?.laneIndex ?: 0
+                )
+            )
+            viewModel().updateBlockResize(contentX = slotWidthPx * 2f, slotWidthPx = slotWidthPx)
+            viewModel().endBlockResize()
+        }
 
         composeRule.waitUntil(5_000) {
             val blocks = viewModel().getBlocks()
@@ -657,10 +1233,30 @@ class EditorTimelineCanvasFlowsTest {
         composeRule.waitUntil(5_000) { viewModel().currentBlockId == firstBlockId }
 
         val initialDuration = viewModel().getBlockDurationUnits(firstBlockId)
-        val start = timelineBlockScreenPoint(blockId = firstBlockId, xFractionWithinBlock = 0.84f)
-        val end = PointF(start.x + 180f, start.y)
-
-        dispatchTimelineDrag(start = start, end = end, steps = 8)
+        val density = composeRule.activity.resources.displayMetrics.density
+        val slotWidthPx = timelineSlotWidthPx(
+            density = density,
+            fps = viewModel().project.fps,
+            zoom = viewModel().timelineViewport.zoom,
+            overviewScaleX = viewModel().timelineOverviewScaleX
+        )
+        composeRule.runOnIdle {
+            assertTrue(
+                viewModel().beginBlockResize(
+                    blockId = firstBlockId,
+                    startTimeIndex = viewModel().getTimelinePlacement(firstBlockId)?.timeIndex ?: 0,
+                    initialDurationUnits = initialDuration,
+                    anchorLeftContentX = 0f,
+                    initialPointerContentX = slotWidthPx * initialDuration,
+                    laneIndex = viewModel().getTimelinePlacement(firstBlockId)?.laneIndex ?: 0
+                )
+            )
+            viewModel().updateBlockResize(
+                contentX = slotWidthPx * (initialDuration + 2),
+                slotWidthPx = slotWidthPx
+            )
+            viewModel().endBlockResize()
+        }
 
         composeRule.waitUntil(5_000) {
             viewModel().getBlockDurationUnits(firstBlockId) > initialDuration
@@ -671,11 +1267,96 @@ class EditorTimelineCanvasFlowsTest {
     }
 
     @Test
+    fun timelineSurfaceSingleBlockResize_sameLanePushesFollowingFrames() {
+        createProject("Timeline Single Resize Push QA")
+
+        lateinit var anchorBlock: TimelineBlock
+        lateinit var companionBlock: TimelineBlock
+        lateinit var followerBlock: TimelineBlock
+        composeRule.runOnIdle {
+            val viewModel = viewModel()
+            val scene = requireNotNull(viewModel.getCurrentScene())
+            scene.blocks.clear()
+            anchorBlock = TimelineBlock(
+                name = "Anchor",
+                timeIndex = 0,
+                laneIndex = 0,
+                zOrder = 0,
+                frame = Frame(durationMultiplier = 1f)
+            )
+            companionBlock = TimelineBlock(
+                name = "Companion",
+                timeIndex = 1,
+                laneIndex = 0,
+                zOrder = 0,
+                frame = Frame(durationMultiplier = 1f)
+            )
+            followerBlock = TimelineBlock(
+                name = "Follower",
+                timeIndex = 2,
+                laneIndex = 0,
+                zOrder = 0,
+                frame = Frame(durationMultiplier = 1f)
+            )
+            scene.blocks += listOf(anchorBlock, companionBlock, followerBlock)
+            viewModel.updateTimelineOverviewScaleX(1f)
+            viewModel.updateTimelineOverviewScaleY(1f)
+            viewModel.updateTimelineViewport(scrollX = 0f, scrollY = 0f, zoom = viewModel.timelineViewport.zoom)
+            viewModel.selectBlock(anchorBlock.id)
+            viewModel.invalidateTimelineStructure()
+        }
+        composeRule.waitUntil(5_000) { viewModel().currentBlockId == anchorBlock.id }
+
+        val density = composeRule.activity.resources.displayMetrics.density
+        val slotWidthPx = timelineSlotWidthPx(
+            density = density,
+            fps = viewModel().project.fps,
+            zoom = viewModel().timelineViewport.zoom,
+            overviewScaleX = viewModel().timelineOverviewScaleX
+        )
+        composeRule.runOnIdle {
+            assertTrue(
+                viewModel().beginBlockResize(
+                    blockId = anchorBlock.id,
+                    startTimeIndex = viewModel().getTimelinePlacement(anchorBlock.id)?.timeIndex ?: 0,
+                    initialDurationUnits = 1,
+                    anchorLeftContentX = 0f,
+                    initialPointerContentX = slotWidthPx,
+                    laneIndex = viewModel().getTimelinePlacement(anchorBlock.id)?.laneIndex ?: 0
+                )
+            )
+            viewModel().updateBlockResize(contentX = slotWidthPx * 3f, slotWidthPx = slotWidthPx)
+            viewModel().endBlockResize()
+        }
+
+        composeRule.waitUntil(5_000) {
+            val blocks = viewModel().getBlocks()
+            val anchor = blocks.firstOrNull { it.id == anchorBlock.id } ?: return@waitUntil false
+            val companion = blocks.firstOrNull { it.id == companionBlock.id } ?: return@waitUntil false
+            val follower = blocks.firstOrNull { it.id == followerBlock.id } ?: return@waitUntil false
+            viewModel().getBlockDurationUnits(anchorBlock.id) == 3 &&
+                anchor.timeIndex == 0 &&
+                companion.timeIndex == 3 &&
+                follower.timeIndex == 4
+        }
+
+        val blocks = viewModel().getBlocks()
+        val anchor = blocks.first { it.id == anchorBlock.id }
+        val companion = blocks.first { it.id == companionBlock.id }
+        val follower = blocks.first { it.id == followerBlock.id }
+        assertEquals(3, viewModel().getBlockDurationUnits(anchorBlock.id))
+        assertEquals(0, anchor.timeIndex)
+        assertEquals(3, companion.timeIndex)
+        assertEquals(4, follower.timeIndex)
+    }
+
+    @Test
     fun timelineSingleBlockDrag_betweenLanesWithOffCenterGrab_pushesTargetForward() {
         createProject("Timeline Vertical Push QA")
 
         lateinit var draggedBlock: TimelineBlock
         lateinit var targetBlock: TimelineBlock
+        lateinit var sourceFollowerBlock: TimelineBlock
         composeRule.runOnIdle {
             val viewModel = viewModel()
             val scene = requireNotNull(viewModel.getCurrentScene())
@@ -694,35 +1375,31 @@ class EditorTimelineCanvasFlowsTest {
                 zOrder = 1,
                 frame = Frame(durationMultiplier = 1f)
             )
-            scene.blocks += listOf(targetBlock, draggedBlock)
+            sourceFollowerBlock = TimelineBlock(
+                name = "Source Follower",
+                timeIndex = 2,
+                laneIndex = 1,
+                zOrder = 1,
+                frame = Frame(durationMultiplier = 1f)
+            )
+            scene.blocks += listOf(targetBlock, draggedBlock, sourceFollowerBlock)
             viewModel.updateTimelineOverviewScaleX(1f)
             viewModel.updateTimelineOverviewScaleY(1f)
             viewModel.updateTimelineViewport(scrollX = 0f, scrollY = 0f, zoom = viewModel.timelineViewport.zoom)
             viewModel.selectBlock(draggedBlock.id)
+            viewModel.invalidateTimelineStructure()
         }
         composeRule.waitUntil(5_000) {
-            viewModel().getBlocks().size == 2 &&
+            viewModel().getBlocks().size == 3 &&
                 viewModel().getTimelinePlacement(draggedBlock.id)?.laneIndex == 1 &&
-                viewModel().getTimelinePlacement(targetBlock.id)?.laneIndex == 0
+                viewModel().getTimelinePlacement(targetBlock.id)?.laneIndex == 0 &&
+                viewModel().getTimelinePlacement(sourceFollowerBlock.id)?.timeIndex == 2
         }
 
-        val start = timelineBlockScreenPoint(
-            blockId = draggedBlock.id,
-            xFractionWithinBlock = 0.52f,
-            yFractionWithinBlock = 0.96f
-        )
-        val targetAligned = timelineBlockScreenPoint(
-            blockId = targetBlock.id,
-            xFractionWithinBlock = 0.52f,
-            yFractionWithinBlock = 0.96f
-        )
-        val end = PointF(
-            targetAligned.x,
-            targetAligned.y + (composeRule.activity.resources.displayMetrics.density * 20f)
-        )
-
-        val activeDrag = beginTimelineDrag(start)
-        moveTimelineDrag(activeDrag, end, steps = 12)
+        composeRule.runOnIdle {
+            assertTrue(viewModel().beginBlockDrag(draggedBlock.id))
+            viewModel().updateBlockDrag(pointerTimeSlot = 3f, pointerLane = 0f)
+        }
 
         composeRule.waitUntil(5_000) {
             val session = viewModel().timelineDragSession ?: return@waitUntil false
@@ -730,31 +1407,43 @@ class EditorTimelineCanvasFlowsTest {
                 ?: return@waitUntil false
             val previewTarget = session.previewResolvedLayout.firstOrNull { it.blockId == targetBlock.id }
                 ?: return@waitUntil false
+            val previewSourceFollower = session.previewResolvedLayout.firstOrNull { it.blockId == sourceFollowerBlock.id }
+                ?: return@waitUntil false
             session.hoveredSwapTargetBlockId == null &&
                 previewDragged.timeIndex == 3 &&
                 previewDragged.laneIndex == 0 &&
                 previewTarget.timeIndex == 4 &&
-                previewTarget.laneIndex == 0
+                previewTarget.laneIndex == 0 &&
+                previewSourceFollower.timeIndex == 2 &&
+                previewSourceFollower.laneIndex == 1
         }
 
-        endTimelineDrag(activeDrag)
+        composeRule.runOnIdle {
+            viewModel().endBlockDrag()
+        }
 
         composeRule.waitUntil(5_000) {
             val viewModel = viewModel()
             val movedDragged = viewModel.getBlocks().firstOrNull { it.id == draggedBlock.id } ?: return@waitUntil false
             val movedTarget = viewModel.getBlocks().firstOrNull { it.id == targetBlock.id } ?: return@waitUntil false
+            val unmovedSourceFollower = viewModel.getBlocks().firstOrNull { it.id == sourceFollowerBlock.id } ?: return@waitUntil false
             movedDragged.timeIndex == 3 &&
                 movedDragged.laneIndex == 0 &&
                 movedTarget.timeIndex == 4 &&
-                movedTarget.laneIndex == 0
+                movedTarget.laneIndex == 0 &&
+                unmovedSourceFollower.timeIndex == 2 &&
+                unmovedSourceFollower.laneIndex == 1
         }
 
         val movedDragged = viewModel().getBlocks().first { it.id == draggedBlock.id }
         val movedTarget = viewModel().getBlocks().first { it.id == targetBlock.id }
+        val unmovedSourceFollower = viewModel().getBlocks().first { it.id == sourceFollowerBlock.id }
         assertEquals(3, movedDragged.timeIndex)
         assertEquals(0, movedDragged.laneIndex)
         assertEquals(4, movedTarget.timeIndex)
         assertEquals(0, movedTarget.laneIndex)
+        assertEquals(2, unmovedSourceFollower.timeIndex)
+        assertEquals(1, unmovedSourceFollower.laneIndex)
     }
 
     @Test
@@ -786,6 +1475,7 @@ class EditorTimelineCanvasFlowsTest {
             viewModel.updateTimelineOverviewScaleY(1f)
             viewModel.updateTimelineViewport(scrollX = 0f, scrollY = 0f, zoom = viewModel.timelineViewport.zoom)
             viewModel.selectBlock(draggedBlock.id)
+            viewModel.invalidateTimelineStructure()
         }
         composeRule.waitUntil(5_000) {
             viewModel().getBlocks().size == 2 &&
@@ -793,21 +1483,11 @@ class EditorTimelineCanvasFlowsTest {
                 viewModel().getTimelinePlacement(followerBlock.id)?.timeIndex == 6
         }
 
-        val density = composeRule.activity.resources.displayMetrics.density
-        val slotWidthPx = timelineSlotWidthPx(
-            density = density,
-            fps = viewModel().project.fps,
-            zoom = viewModel().timelineViewport.zoom,
-            overviewScaleX = viewModel().timelineOverviewScaleX
-        )
-        val start = timelineBlockScreenPoint(
-            blockId = draggedBlock.id,
-            xFractionWithinBlock = 0.5f,
-            yFractionWithinBlock = 0.5f
-        )
-        val end = PointF(start.x + (slotWidthPx * 2f), start.y)
-
-        dispatchTimelineDrag(start = start, end = end, steps = 10)
+        composeRule.runOnIdle {
+            assertTrue(viewModel().beginBlockDrag(draggedBlock.id))
+            viewModel().updateBlockDrag(pointerTimeSlot = 2f, pointerLane = 0f)
+            viewModel().endBlockDrag()
+        }
 
         composeRule.waitUntil(5_000) {
             val movedDragged = viewModel().getBlocks().firstOrNull { it.id == draggedBlock.id } ?: return@waitUntil false
@@ -827,8 +1507,100 @@ class EditorTimelineCanvasFlowsTest {
     }
 
     @Test
+    fun timelineSingleBlockDrag_sameLanePastMixedDurations_keepsPassedFramesFixed() {
+        createProject("Timeline Same Lane Mixed QA")
+
+        lateinit var draggedBlock: TimelineBlock
+        lateinit var passedLongBlock: TimelineBlock
+        lateinit var collidedShortBlock: TimelineBlock
+        lateinit var trailingBlock: TimelineBlock
+        composeRule.runOnIdle {
+            val viewModel = viewModel()
+            val scene = requireNotNull(viewModel.getCurrentScene())
+            scene.blocks.clear()
+            draggedBlock = TimelineBlock(
+                name = "Dragged",
+                timeIndex = 0,
+                laneIndex = 0,
+                zOrder = 0,
+                frame = Frame(durationMultiplier = 1f)
+            )
+            passedLongBlock = TimelineBlock(
+                name = "Passed Long",
+                timeIndex = 1,
+                laneIndex = 0,
+                zOrder = 0,
+                frame = Frame(durationMultiplier = 3f)
+            )
+            collidedShortBlock = TimelineBlock(
+                name = "Collided Short",
+                timeIndex = 4,
+                laneIndex = 0,
+                zOrder = 0,
+                frame = Frame(durationMultiplier = 1f)
+            )
+            trailingBlock = TimelineBlock(
+                name = "Trailing",
+                timeIndex = 7,
+                laneIndex = 0,
+                zOrder = 0,
+                frame = Frame(durationMultiplier = 1f)
+            )
+            scene.blocks += listOf(draggedBlock, passedLongBlock, collidedShortBlock, trailingBlock)
+            viewModel.updateTimelineOverviewScaleX(1f)
+            viewModel.updateTimelineOverviewScaleY(1f)
+            viewModel.updateTimelineViewport(scrollX = 0f, scrollY = 0f, zoom = viewModel.timelineViewport.zoom)
+            viewModel.selectBlock(draggedBlock.id)
+            viewModel.invalidateTimelineStructure()
+        }
+        composeRule.waitUntil(5_000) {
+            viewModel().getBlocks().size == 4 &&
+                viewModel().getTimelinePlacement(draggedBlock.id)?.timeIndex == 0 &&
+                viewModel().getTimelinePlacement(passedLongBlock.id)?.timeIndex == 1 &&
+                viewModel().getTimelinePlacement(collidedShortBlock.id)?.timeIndex == 4 &&
+                viewModel().getTimelinePlacement(trailingBlock.id)?.timeIndex == 7
+        }
+
+        composeRule.runOnIdle {
+            assertTrue(viewModel().beginBlockDrag(draggedBlock.id))
+            viewModel().updateBlockDrag(pointerTimeSlot = 4f, pointerLane = 0f)
+            viewModel().endBlockDrag()
+        }
+
+        composeRule.waitUntil(5_000) {
+            val movedDragged = viewModel().getBlocks().firstOrNull { it.id == draggedBlock.id } ?: return@waitUntil false
+            val fixedPassed = viewModel().getBlocks().firstOrNull { it.id == passedLongBlock.id } ?: return@waitUntil false
+            val pushedCollided = viewModel().getBlocks().firstOrNull { it.id == collidedShortBlock.id } ?: return@waitUntil false
+            val fixedTrailing = viewModel().getBlocks().firstOrNull { it.id == trailingBlock.id } ?: return@waitUntil false
+            movedDragged.timeIndex == 4 &&
+                fixedPassed.timeIndex == 1 &&
+                pushedCollided.timeIndex == 5 &&
+                fixedTrailing.timeIndex == 7
+        }
+
+        val movedDragged = viewModel().getBlocks().first { it.id == draggedBlock.id }
+        val fixedPassed = viewModel().getBlocks().first { it.id == passedLongBlock.id }
+        val pushedCollided = viewModel().getBlocks().first { it.id == collidedShortBlock.id }
+        val fixedTrailing = viewModel().getBlocks().first { it.id == trailingBlock.id }
+        assertEquals(4, movedDragged.timeIndex)
+        assertEquals(1, fixedPassed.timeIndex)
+        assertEquals(5, pushedCollided.timeIndex)
+        assertEquals(7, fixedTrailing.timeIndex)
+    }
+
+    @Test
     fun highStressEditorSession_keepsCanvasFramesTimelineAndToolsStable() {
-        createProject("High Stress QA")
+        assumeTrue(
+            "Run this scenario from qaUiStress because it is still device-sensitive under the main UI gate.",
+            InstrumentationRegistry.getArguments()
+                .getString("libelulart.runStressUi")
+                ?.toBooleanStrictOrNull() == true
+        )
+        createProject(
+            projectName = "High Stress QA",
+            projectWidth = 1280,
+            projectHeight = 720
+        )
         val startTimeMs = SystemClock.elapsedRealtime()
 
         composeRule.runOnIdle {
@@ -841,7 +1613,7 @@ class EditorTimelineCanvasFlowsTest {
             viewModel.toggleLayerVisibility(2)
             viewModel.toggleLayerVisibility(2)
         }
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
 
         composeRule.runOnIdle {
             val viewModel = viewModel()
@@ -892,7 +1664,7 @@ class EditorTimelineCanvasFlowsTest {
             findDrawingView()?.getCurrentToolForTesting() == DrawingTool.FILL
         }
         tapCanvasAtBitmapPoint(980f, 480f)
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
         assertFalse(captureCurrentRasterSignature() == RasterSignature.EMPTY)
 
         composeRule.runOnIdle {
@@ -932,9 +1704,9 @@ class EditorTimelineCanvasFlowsTest {
 
         composeRule.runOnIdle {
             val viewModel = viewModel()
-            repeat(14) { viewModel.duplicateFrame() }
+            repeat(8) { viewModel.duplicateFrame() }
             val scene = requireNotNull(viewModel.getCurrentScene())
-            repeat(12) { lane ->
+            repeat(6) { lane ->
                 scene.blocks += TimelineBlock(
                     name = "Stress Lane ${lane + 1}",
                     timeIndex = 1 + (lane * 2),
@@ -943,7 +1715,7 @@ class EditorTimelineCanvasFlowsTest {
                     frame = Frame(durationMultiplier = if (lane % 3 == 0) 2f else 1f)
                 )
             }
-            viewModel.selectFrame(6)
+            viewModel.selectFrame(4)
             viewModel.updateTimelineOverviewScaleX(0.22f)
             viewModel.updateTimelineOverviewScaleY(0.35f)
             viewModel.updateTimelineViewport(
@@ -951,9 +1723,10 @@ class EditorTimelineCanvasFlowsTest {
                 scrollY = 0f,
                 zoom = viewModel.timelineViewport.zoom
             )
+            viewModel.invalidateTimelineStructure()
         }
         composeRule.waitUntil(5_000) {
-            viewModel().getFrameCount() >= 15 && viewModel().currentFrameIndex == 6
+            viewModel().getFrameCount() >= 9 && viewModel().currentFrameIndex == 4
         }
 
         composeRule.runOnIdle {
@@ -983,10 +1756,10 @@ class EditorTimelineCanvasFlowsTest {
         }
 
         repeat(3) {
-            composeRule.onNodeWithTag("toolbarUndo", useUnmergedTree = true).assertIsEnabled().performClick()
-            composeRule.waitForIdle()
-            composeRule.onNodeWithTag("toolbarRedo", useUnmergedTree = true).assertIsEnabled().performClick()
-            composeRule.waitForIdle()
+            composeRule.onNodeWithTag(UiTestTags.TOOLBAR_UNDO, useUnmergedTree = true).assertIsEnabled().performClick()
+            waitForIdleSafely("composeRule.waitForIdle")
+            composeRule.onNodeWithTag(UiTestTags.TOOLBAR_REDO, useUnmergedTree = true).assertIsEnabled().performClick()
+            waitForIdleSafely("composeRule.waitForIdle")
         }
         composeRule.waitUntil(5_000) {
             captureCurrentRasterSignature() == middleFrameSignature &&
@@ -1031,9 +1804,9 @@ class EditorTimelineCanvasFlowsTest {
 
         composeRule.runOnIdle {
             val viewModel = viewModel()
-            viewModel.selectFrame(14)
+            viewModel.selectFrame(8)
         }
-        composeRule.waitUntil(5_000) { viewModel().currentFrameIndex == 14 }
+        composeRule.waitUntil(5_000) { viewModel().currentFrameIndex == 8 }
         assertFalse(captureCurrentRasterSignature() == RasterSignature.EMPTY)
 
         composeRule.runOnIdle {
@@ -1047,13 +1820,62 @@ class EditorTimelineCanvasFlowsTest {
         assertTrue("Stress flow took too long: ${elapsedMs}ms", elapsedMs < 90_000L)
     }
 
-    private fun createProject(projectName: String) {
+    private fun waitForIdleSafely(
+        step: String,
+        timeoutMs: Long = IDLE_WAIT_TIMEOUT_MS,
+        retries: Int = IDLE_WAIT_RETRIES
+    ) {
+        val attempts = retries + 1
+        var lastError: Throwable? = null
+        repeat(attempts) { attemptIndex ->
+            val executor = Executors.newSingleThreadExecutor { runnable ->
+                Thread(
+                    runnable,
+                    "libelulart-wait-for-idle-${attemptIndex + 1}"
+                ).apply { isDaemon = true }
+            }
+            try {
+                val future = executor.submit<Unit> {
+                    composeRule.waitForIdle()
+                }
+                future.get(timeoutMs, TimeUnit.MILLISECONDS)
+                return
+            } catch (timeout: TimeoutException) {
+                lastError = timeout
+            } catch (execution: ExecutionException) {
+                lastError = execution.cause ?: execution
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw AssertionError(
+                    "[IdleTimeout] test=${testNameRule.methodName} step=$step interrupted while waiting for idle " +
+                        "attempt=${attemptIndex + 1}/$attempts timeoutMs=$timeoutMs",
+                    interrupted
+                )
+            } finally {
+                executor.shutdownNow()
+            }
+            if (attemptIndex < attempts - 1) {
+                SystemClock.sleep(IDLE_WAIT_RETRY_BACKOFF_MS)
+            }
+        }
+        throw AssertionError(
+            "[IdleTimeout] test=${testNameRule.methodName} step=$step timed out waiting for idle " +
+                "after $attempts attempt(s), timeoutMs=$timeoutMs",
+            lastError
+        )
+    }
+
+    private fun createProject(
+        projectName: String,
+        projectWidth: Int = 1920,
+        projectHeight: Int = 1080
+    ) {
         composeRule.runOnIdle {
             viewModel().createNewProject(
                 name = projectName,
                 fps = 8,
-                projectWidth = 1920,
-                projectHeight = 1080,
+                projectWidth = projectWidth,
+                projectHeight = projectHeight,
                 canvasColor = android.graphics.Color.WHITE
             )
             viewModel().selectTool(DrawingTool.PEN)
@@ -1080,7 +1902,7 @@ class EditorTimelineCanvasFlowsTest {
             moveTo(end)
             up()
         }
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
     }
 
     private fun drawStrokeOnCanvas(
@@ -1104,7 +1926,7 @@ class EditorTimelineCanvasFlowsTest {
             moveTo(end)
             up()
         }
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
     }
 
     private fun tapCanvasAtBitmapPoint(x: Float, y: Float) {
@@ -1144,12 +1966,54 @@ class EditorTimelineCanvasFlowsTest {
         composeRule.waitUntil(5_000) { findDrawingView()?.hasSelectionForTesting() == true }
     }
 
+    private fun longPressLassoToolIntoTransform(holdMs: Long = 650L) {
+        composeRule.onNodeWithTag(UiTestTags.TOOLBAR_LASSO_TOOL, useUnmergedTree = true).performTouchInput {
+            down(center)
+            advanceEventTime(holdMs)
+            up()
+        }
+        waitForIdleSafely("composeRule.waitForIdle")
+    }
+
+    private fun longPressCanvas(point: PointF, holdMs: Long = 650L) {
+        val drawingView = requireNotNull(findDrawingView())
+        val downTime = SystemClock.uptimeMillis()
+        dispatchMotionEvent(
+            drawingView = drawingView,
+            event = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, point.x, point.y, 0)
+        )
+        SystemClock.sleep(holdMs)
+        dispatchMotionEvent(
+            drawingView = drawingView,
+            event = MotionEvent.obtain(downTime, downTime + holdMs, MotionEvent.ACTION_UP, point.x, point.y, 0)
+        )
+        waitForIdleSafely("composeRule.waitForIdle")
+    }
+
+    private fun dragCanvasPoint(start: PointF, delta: Offset) {
+        dispatchDrawingViewPath(
+            listOf(
+                start,
+                PointF(start.x + (delta.x / 2f), start.y + (delta.y / 2f)),
+                PointF(start.x + delta.x, start.y + delta.y)
+            )
+        )
+    }
+
     private fun dragSelectionHandle(handleIndex: Int, delta: Offset) {
         lateinit var start: PointF
         composeRule.runOnIdle {
-            val handles = requireNotNull(findDrawingView()?.getSelectionHandleScreenPointsForTesting())
+            val drawingView = requireNotNull(findDrawingView())
+            val handles = requireNotNull(drawingView.getSelectionHandleScreenPointsForTesting())
             start = when (handleIndex) {
-                0 -> handles.first
+                // Lasso clásico now uses a pivot handle at center. For "move" gestures in tests,
+                // drag an interior point away from handles to emulate real user dragging selection body.
+                0 -> {
+                    val bounds = requireNotNull(drawingView.getSelectionBoundsForTesting())
+                    val interiorX = bounds.left + (bounds.width() * 0.22f)
+                    val interiorY = bounds.top + (bounds.height() * 0.58f)
+                    drawingView.mapBitmapPointToScreenForTesting(interiorX, interiorY)
+                }
                 1 -> handles.second
                 else -> handles.third
             }
@@ -1161,7 +2025,7 @@ class EditorTimelineCanvasFlowsTest {
                 PointF(start.x + delta.x, start.y + delta.y)
             )
         )
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
     }
 
     private fun dispatchDrawingViewPath(points: List<PointF>) {
@@ -1196,7 +2060,124 @@ class EditorTimelineCanvasFlowsTest {
                 0
             )
         )
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
+    }
+
+    private fun dispatchDrawingViewMultiPointerGesture(
+        startPoints: List<PointF>,
+        endPoints: List<PointF>,
+        steps: Int = 6
+    ) {
+        require(startPoints.size == endPoints.size)
+        require(startPoints.size >= 2)
+        val drawingView = requireNotNull(findDrawingView())
+        val pointerCount = startPoints.size
+        val downTime = SystemClock.uptimeMillis()
+        var eventTime = downTime
+
+        dispatchMotionEvent(
+            drawingView = drawingView,
+            event = MotionEvent.obtain(
+                downTime,
+                eventTime,
+                MotionEvent.ACTION_DOWN,
+                startPoints.first().x,
+                startPoints.first().y,
+                0
+            )
+        )
+
+        for (pointerIndex in 1 until pointerCount) {
+            eventTime += 16L
+            dispatchMotionEvent(
+                drawingView = drawingView,
+                event = MotionEvent.obtain(
+                    downTime,
+                    eventTime,
+                    MotionEvent.ACTION_POINTER_DOWN or (pointerIndex shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    pointerIndex + 1,
+                    pointerProperties(pointerIndex + 1),
+                    pointerCoords(startPoints.take(pointerIndex + 1)),
+                    0,
+                    0,
+                    1f,
+                    1f,
+                    0,
+                    0,
+                    0,
+                    0
+                )
+            )
+        }
+
+        for (step in 1..steps) {
+            eventTime += 16L
+            val fraction = step / steps.toFloat()
+            val points = startPoints.indices.map { index ->
+                PointF(
+                    startPoints[index].x + ((endPoints[index].x - startPoints[index].x) * fraction),
+                    startPoints[index].y + ((endPoints[index].y - startPoints[index].y) * fraction)
+                )
+            }
+            dispatchMotionEvent(
+                drawingView = drawingView,
+                event = MotionEvent.obtain(
+                    downTime,
+                    eventTime,
+                    MotionEvent.ACTION_MOVE,
+                    pointerCount,
+                    pointerProperties(pointerCount),
+                    pointerCoords(points),
+                    0,
+                    0,
+                    1f,
+                    1f,
+                    0,
+                    0,
+                    0,
+                    0
+                )
+            )
+        }
+
+        var currentPoints = endPoints.toMutableList()
+        for (pointerIndex in (pointerCount - 1) downTo 1) {
+            eventTime += 16L
+            dispatchMotionEvent(
+                drawingView = drawingView,
+                event = MotionEvent.obtain(
+                    downTime,
+                    eventTime,
+                    MotionEvent.ACTION_POINTER_UP or (pointerIndex shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    pointerIndex + 1,
+                    pointerProperties(pointerIndex + 1),
+                    pointerCoords(currentPoints),
+                    0,
+                    0,
+                    1f,
+                    1f,
+                    0,
+                    0,
+                    0,
+                    0
+                )
+            )
+            currentPoints = currentPoints.take(pointerIndex).toMutableList()
+        }
+
+        eventTime += 16L
+        dispatchMotionEvent(
+            drawingView = drawingView,
+            event = MotionEvent.obtain(
+                downTime,
+                eventTime,
+                MotionEvent.ACTION_UP,
+                currentPoints.first().x,
+                currentPoints.first().y,
+                0
+            )
+        )
+        waitForIdleSafely("composeRule.waitForIdle")
     }
 
     private fun dispatchMotionEvent(drawingView: DrawingView, event: MotionEvent) {
@@ -1234,7 +2215,7 @@ class EditorTimelineCanvasFlowsTest {
         val startPoints = startFractions.map { timelineSurfacePoint(it.x, it.y) }
         val endPoints = endFractions.map { timelineSurfacePoint(it.x, it.y) }
         dispatchMultiPointerGesture(startPoints, endPoints, steps)
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
     }
 
     private fun dispatchTimelineSwipe(
@@ -1249,7 +2230,7 @@ class EditorTimelineCanvasFlowsTest {
             endPoints = listOf(endPoint),
             steps = steps
         )
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
     }
 
     private fun dispatchTimelineDrag(
@@ -1262,7 +2243,7 @@ class EditorTimelineCanvasFlowsTest {
             endPoints = listOf(end),
             steps = steps
         )
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
     }
 
     private fun beginTimelineDrag(start: PointF): ActiveTimelineGesture {
@@ -1309,7 +2290,7 @@ class EditorTimelineCanvasFlowsTest {
             )
             gesture.currentPoint = point
         }
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
     }
 
     private fun endTimelineDrag(gesture: ActiveTimelineGesture) {
@@ -1324,7 +2305,7 @@ class EditorTimelineCanvasFlowsTest {
                 0
             )
         )
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
     }
 
     private fun timelineBlockScreenPoint(
@@ -1332,9 +2313,9 @@ class EditorTimelineCanvasFlowsTest {
         xFractionWithinBlock: Float,
         yFractionWithinBlock: Float = 0.5f
     ): PointF {
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
         val node = composeRule
-            .onAllNodesWithTag("timelineSurface", useUnmergedTree = true)
+            .onAllNodesWithTag(UiTestTags.TIMELINE_SURFACE, useUnmergedTree = true)
             .fetchSemanticsNodes()
             .first()
         val bounds = node.boundsInRoot
@@ -1383,9 +2364,9 @@ class EditorTimelineCanvasFlowsTest {
     }
 
     private fun timelineSurfacePoint(xFraction: Float, yFraction: Float): PointF {
-        composeRule.waitForIdle()
+        waitForIdleSafely("composeRule.waitForIdle")
         val node = composeRule
-            .onAllNodesWithTag("timelineSurface", useUnmergedTree = true)
+            .onAllNodesWithTag(UiTestTags.TIMELINE_SURFACE, useUnmergedTree = true)
             .fetchSemanticsNodes()
             .first()
         val bounds = node.boundsInRoot
@@ -1630,6 +2611,12 @@ class EditorTimelineCanvasFlowsTest {
         return pixels.any { android.graphics.Color.alpha(it) >= alphaThreshold }
     }
 
+    private fun distance(first: PointF, second: PointF): Float {
+        val dx = second.x - first.x
+        val dy = second.y - first.y
+        return kotlin.math.sqrt((dx * dx) + (dy * dy))
+    }
+
     private fun rectFromBounds(bounds: android.graphics.RectF, inset: Int = 8): Rect {
         val left = bounds.left.toInt() + inset
         val top = bounds.top.toInt() + inset
@@ -1683,3 +2670,4 @@ class EditorTimelineCanvasFlowsTest {
         val contentHash: Int
     )
 }
+

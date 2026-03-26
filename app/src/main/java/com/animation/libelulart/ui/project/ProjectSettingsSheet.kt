@@ -28,11 +28,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.animation.libelulart.model.DEFAULT_CANVAS_COLOR
+import com.animation.libelulart.ui.UiTestTags
 import com.animation.libelulart.ui.theme.AccentPink
 import com.animation.libelulart.ui.theme.DarkPanel
 import com.animation.libelulart.ui.theme.DarkSurface
@@ -114,6 +116,7 @@ fun ProjectSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .testTag(UiTestTags.PROJECT_SHEET_ROOT)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -139,7 +142,9 @@ fun ProjectSettingsSheet(
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(UiTestTags.PROJECT_SHEET_NAME_INPUT),
                 label = { Text("Nombre") },
                 singleLine = true
             )
@@ -162,6 +167,7 @@ fun ProjectSettingsSheet(
                                 ProjectPresetChip(
                                     text = preset.label,
                                     selected = selectedPreset == preset.label,
+                                    testTag = UiTestTags.projectSheetPreset(preset.label),
                                     modifier = Modifier.weight(1f),
                                     onClick = {
                                         selectedPreset = preset.label
@@ -187,7 +193,9 @@ fun ProjectSettingsSheet(
                             width = it.filter(Char::isDigit)
                             selectedPreset = ""
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag(UiTestTags.PROJECT_SHEET_WIDTH_INPUT),
                         label = { Text("Ancho") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true
@@ -198,7 +206,9 @@ fun ProjectSettingsSheet(
                             height = it.filter(Char::isDigit)
                             selectedPreset = ""
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag(UiTestTags.PROJECT_SHEET_HEIGHT_INPUT),
                         label = { Text("Alto") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true
@@ -209,7 +219,9 @@ fun ProjectSettingsSheet(
             OutlinedTextField(
                 value = fps,
                 onValueChange = { fps = it.filter(Char::isDigit) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(UiTestTags.PROJECT_SHEET_FPS_INPUT),
                 label = { Text("FPS (1-60)") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true
@@ -244,7 +256,9 @@ fun ProjectSettingsSheet(
                             color = canvasColor,
                             circular = true,
                             size = 34.dp,
-                            modifier = Modifier.clickable { showColorPicker = true }
+                            modifier = Modifier
+                                .testTag(UiTestTags.PROJECT_SHEET_COLOR_SWATCH)
+                                .clickable { showColorPicker = true }
                         )
                         DropdownMenu(
                             expanded = showColorPicker,
@@ -280,7 +294,9 @@ fun ProjectSettingsSheet(
             ) {
                 TextButton(
                     onClick = onDismiss,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(UiTestTags.PROJECT_SHEET_CANCEL)
                 ) {
                     Text("Cancelar")
                 }
@@ -296,7 +312,9 @@ fun ProjectSettingsSheet(
                             )
                         }
                     },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(UiTestTags.PROJECT_SHEET_CONFIRM),
                     enabled = isValid
                 ) {
                     Text(if (mode == ProjectSettingsMode.CREATE) "Crear" else "Guardar")
@@ -311,10 +329,12 @@ private fun ProjectPresetChip(
     text: String,
     selected: Boolean,
     onClick: () -> Unit,
+    testTag: String? = null,
     modifier: Modifier = Modifier
 ) {
     Box(
         modifier = modifier
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .background(
                 if (selected) AccentPink.copy(alpha = 0.18f) else DarkPanel,
                 RoundedCornerShape(14.dp)
