@@ -157,7 +157,7 @@ class DrawingViewAdvancedInteractionTest {
     }
 
     @Test
-    fun lassoMode_exposesOnlyPivotScaleRotateHandles() {
+    fun lassoMode_exposesPivotScaleRotateHandlesAndCenterReference() {
         val source = Bitmap.createBitmap(8, 4, Bitmap.Config.ARGB_8888).apply {
             eraseColor(Color.CYAN)
         }
@@ -178,11 +178,17 @@ class DrawingViewAdvancedInteractionTest {
         assertTrue(handles.containsKey("pivot"))
         assertTrue(handles.containsKey("scale"))
         assertTrue(handles.containsKey("rotate"))
+        assertTrue(handles.containsKey("center"))
         assertFalse(handles.containsKey("move"))
         assertFalse(handles.containsKey("top_left"))
         assertFalse(handles.containsKey("top_right"))
         assertFalse(handles.containsKey("bottom_right"))
         assertFalse(handles.containsKey("bottom_left"))
+        assertTrue(distance(handles.getValue("pivot"), handles.getValue("center")) < 8f)
+        assertTrue(handles.getValue("rotate").x > handles.getValue("center").x)
+        assertTrue(handles.getValue("rotate").y < handles.getValue("center").y)
+        assertTrue(handles.getValue("scale").x >= handles.getValue("center").x)
+        assertTrue(handles.getValue("scale").y >= handles.getValue("center").y)
     }
 
     @Test
@@ -303,7 +309,44 @@ class DrawingViewAdvancedInteractionTest {
     }
 
     @Test
-    fun lassoPivotDrag_changesRotateAnchorAndRotationShiftsSelectionCenter() {
+    fun lassoPivotDrag_movesAnchorWithoutMovingSelection() {
+        val source = Bitmap.createBitmap(8, 4, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.CYAN)
+        }
+        raster.drawBitmapAt(source, 6f, 10f)
+        source.recycle()
+        configureLassoTool()
+
+        dispatchLasso(
+            listOf(
+                view.mapBitmapPointToScreenForTesting(5f, 9f),
+                view.mapBitmapPointToScreenForTesting(15f, 9f),
+                view.mapBitmapPointToScreenForTesting(15f, 15f),
+                view.mapBitmapPointToScreenForTesting(5f, 15f)
+            )
+        )
+
+        val boundsBeforeMove = requireNotNull(view.getSelectionBoundsForTesting())
+        val handlesBeforeMove = requireNotNull(view.getSelectionDetailedHandlesForTesting())
+        val pivotStart = handlesBeforeMove.getValue("pivot")
+        dispatchDrag(
+            start = pivotStart,
+            points = listOf(PointF(pivotStart.x - 70f, pivotStart.y - 30f))
+        )
+
+        val boundsAfterMove = requireNotNull(view.getSelectionBoundsForTesting())
+        val centerShift = distance(
+            PointF(boundsBeforeMove.centerX(), boundsBeforeMove.centerY()),
+            PointF(boundsAfterMove.centerX(), boundsAfterMove.centerY())
+        )
+        assertTrue(centerShift < 4f)
+        val handlesAfterMove = requireNotNull(view.getSelectionDetailedHandlesForTesting())
+        assertTrue(distance(pivotStart, handlesAfterMove.getValue("pivot")) > 24f)
+        assertTrue(distance(handlesAfterMove.getValue("pivot"), handlesAfterMove.getValue("center")) > 18f)
+    }
+
+    @Test
+    fun lassoRotateAndScale_useMovedPivotAsAnchor() {
         val source = Bitmap.createBitmap(8, 4, Bitmap.Config.ARGB_8888).apply {
             eraseColor(Color.CYAN)
         }
@@ -324,13 +367,12 @@ class DrawingViewAdvancedInteractionTest {
         val pivotStart = handlesBeforePivot.getValue("pivot")
         dispatchDrag(
             start = pivotStart,
-            points = listOf(PointF(pivotStart.x - 120f, pivotStart.y - 40f))
+            points = listOf(PointF(pivotStart.x - 60f, pivotStart.y - 35f))
         )
 
         val handlesAfterPivot = requireNotNull(view.getSelectionDetailedHandlesForTesting())
         val pivotAfter = handlesAfterPivot.getValue("pivot")
-        assertTrue(distance(pivotStart, pivotAfter) > 24f)
-
+        val centerAfterPivot = handlesAfterPivot.getValue("center")
         val boundsBeforeRotate = requireNotNull(view.getSelectionBoundsForTesting())
         val rotateHandle = handlesAfterPivot.getValue("rotate")
         val dx = rotateHandle.x - pivotAfter.x
@@ -345,11 +387,26 @@ class DrawingViewAdvancedInteractionTest {
         )
 
         val boundsAfterRotate = requireNotNull(view.getSelectionBoundsForTesting())
-        val centerShift = distance(
-            PointF(boundsBeforeRotate.centerX(), boundsBeforeRotate.centerY()),
-            PointF(boundsAfterRotate.centerX(), boundsAfterRotate.centerY())
+        val centerAfterRotate = PointF(boundsAfterRotate.centerX(), boundsAfterRotate.centerY())
+        assertTrue(distance(PointF(boundsBeforeRotate.centerX(), boundsBeforeRotate.centerY()), centerAfterRotate) > 2f)
+        assertTrue(distance(pivotAfter, centerAfterRotate) >= distance(pivotAfter, centerAfterPivot))
+
+        val handlesAfterRotate = requireNotNull(view.getSelectionDetailedHandlesForTesting())
+        val scaleHandle = handlesAfterRotate.getValue("scale")
+        val pivotForScale = handlesAfterRotate.getValue("pivot")
+        dispatchDrag(
+            start = scaleHandle,
+            points = listOf(PointF(scaleHandle.x + 70f, scaleHandle.y + 55f))
         )
-        assertTrue(centerShift > 2f)
+
+        val boundsAfterScale = requireNotNull(view.getSelectionBoundsForTesting())
+        val centerAfterScale = PointF(boundsAfterScale.centerX(), boundsAfterScale.centerY())
+        assertTrue(
+            distance(centerAfterRotate, centerAfterScale) > 1f ||
+                boundsAfterScale.width() > boundsAfterRotate.width() + 1f ||
+                boundsAfterScale.height() > boundsAfterRotate.height() + 1f
+        )
+        assertTrue(distance(pivotForScale, centerAfterScale) > 10f)
     }
 
     @Test

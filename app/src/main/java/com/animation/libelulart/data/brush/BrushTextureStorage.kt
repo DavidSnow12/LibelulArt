@@ -38,6 +38,14 @@ class BrushTextureStorage(context: Context) {
 
     fun textureDirectory(): File = File(appContext.filesDir, TEXTURE_DIRECTORY_NAME)
 
+    fun listImportedTextures(): List<File> {
+        return textureDirectory()
+            .listFiles()
+            ?.filter { file -> file.isFile && file.extension.equals("png", ignoreCase = true) }
+            ?.sortedBy { file -> file.name.lowercase() }
+            .orEmpty()
+    }
+
     private fun decodeScaledBitmap(sourceUri: Uri): Bitmap? {
         val bounds = BitmapFactory.Options().apply {
             inJustDecodeBounds = true

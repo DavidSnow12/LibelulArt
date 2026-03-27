@@ -1,7 +1,7 @@
 # LibelulArt - Skills (Mapa de capacidades)
 
 > Objetivo: este documento describe que hace hoy la app, que partes estan confirmadas en codigo y que sigue pendiente.
-> Esta revision fue actualizada contra el estado real del proyecto el 2026-03-24.
+> Esta revision fue actualizada contra el estado real del proyecto el 2026-03-27.
 > La auditoria se hizo contrastando `main`, `viewmodel`, repositorios, export, UI Compose y la suite de tests presente en el repo, incluyendo los flujos nuevos de timeline y persistencia.
 
 ## 1) Resumen de la aplicacion
@@ -36,9 +36,12 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 9. **QA ampliado en dibujo y timeline**: ya hay tests especificos para texture brushes, factory presets, scene management y box/range selection.
 10. **Pipeline QA del modulo**: `app/build.gradle.kts` define `qaSmoke`, `qaDeep`, `qaUi` y verificaciones Jacoco por paquete para `data.project`, `viewmodel`, `timeline` y `export`.
 11. **Drag same-lane estabilizado**: mover un bloque dentro del mismo carril ya no compacta huecos ni atrae frames posteriores si no existe solape real.
-12. **Colision vertical por empuje**: al arrastrar un frame sobre otro en otro carril, el bloque destino ya no intercambia; el arrastrado ocupa el lugar y empuja hacia adelante a los siguientes.
+12. **Colision vertical restaurada**: el drag vertical entre carriles volvio al comportamiento libre anterior por insercion con empuje del destino; se elimino la variante que cerraba huecos del origen y bloqueaba el movimiento.
 13. **Resize grupal real por lane**: cuando varios frames seleccionados comparten carril, se redimensionan con el mismo delta sin montarse unos sobre otros, y empujan followers cuando hace falta.
 14. **Persistencia reforzada al salir/reabrir**: autosave y guardado final ahora se serializan para evitar que un snapshot viejo reintroduzca fotogramas al volver a abrir la app.
+15. **Memoria por frame y por herramienta**: cada frame recuerda su capa activa, `Pen` / `Brush` / `Eraser` guardan settings propios y los proyectos antiguos migran con fallback seguro.
+16. **Capas realmente individuales por frame**: los frames nuevos ya no heredan toda la pila de capas; comienzan con una sola capa propia, limpia y desacoplada.
+17. **Biblioteca de pinceles mas rica visualmente**: se reforzo el navegador vertical de brushes/texturas, el preview en vivo, el icono activo del toolbar y la infraestructura de thumbnails persistentes.
 
 ## 3) Mapa de modulos
 
@@ -48,15 +51,15 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 |---|---|---|---:|---|
 | **UI principal** | Editor, toolbar, feedback de export, escenas, ajustes de proyecto y panel flotante de capas | casi listo | **95%** | `AnimationScreen.kt`, `TopToolbar.kt`, `ScenesDialog.kt`, `ExportDialog.kt`, `ProjectSettingsSheet.kt` |
 | **Home / Proyectos** | Lista, miniaturas, crear/editar con resolucion/FPS/color, renombrar, borrar, abrir | casi listo | **94%** | `HomeScreen.kt`, `ProjectFileRepository.kt`, `ProjectSettingsSheet.kt` |
-| **Dibujo / Canvas** | Input nativo, herramientas, presion, smoothing, spacing, lasso, color de canvas y texturas de pincel | funcional | **94%** | `DrawingView.kt`, `DrawingCanvas.kt`, `AnimationViewModel.kt`, `BrushTextureStorage.kt`, `BrushTextureReferenceLoader.kt` |
-| **Biblioteca de pinceles** | Presets persistentes, presets de fabrica, renombrado, import/export JSON y feedback de biblioteca | funcional | **91%** | `BrushPreset.kt`, `BrushPresetRepository.kt`, `TopToolbar.kt`, `AnimationViewModel.kt` |
-| **Capas** | Crear, duplicar, borrar, renombrar, lock, visible, opacidad, merge, reorder | funcional | **88%** | `AnimationScreen.kt`, `AnimationViewModel.kt`, `WorkspaceCompositor.kt` |
+| **Dibujo / Canvas** | Input nativo, herramientas, presion, smoothing, spacing, lasso, color de canvas y texturas de pincel | funcional | **95%** | `DrawingView.kt`, `DrawingCanvas.kt`, `AnimationViewModel.kt`, `BrushTextureStorage.kt`, `BrushTextureReferenceLoader.kt` |
+| **Biblioteca de pinceles** | Presets persistentes, presets de fabrica, renombrado, import/export JSON, thumbnails y navegador visual de biblioteca | funcional | **93%** | `BrushPreset.kt`, `BrushPresetRepository.kt`, `TopToolbar.kt`, `AnimationViewModel.kt` |
+| **Capas** | Crear, duplicar, borrar, renombrar, lock, visible, opacidad, merge, reorder y memoria de capa activa por frame | funcional | **91%** | `AnimationScreen.kt`, `AnimationViewModel.kt`, `WorkspaceCompositor.kt` |
 | **Escenas** | Seleccion, CRUD basico, persistencia de escena activa y export por escena o todas | funcional | **84%** | `ScenesDialog.kt`, `AnimationViewModel.kt`, `SceneSelectionResolver.kt` |
-| **Timeline / Bloques** | Bloques por carril, drag, resize, scrub, zoom, playhead, range selection, box selection y drag grupal | casi listo | **98%** | `Timeline.kt`, `TimelineModels.kt`, `TimelineBoxSelection.kt`, `TimelineRangeSelection.kt`, `TimelineLayoutEngine.kt`, `AnimationViewModel.kt` |
+| **Timeline / Bloques** | Bloques por carril, drag, resize, scrub, zoom, playhead, range selection, box selection y drag grupal | casi listo | **97%** | `Timeline.kt`, `TimelineModels.kt`, `TimelineBoxSelection.kt`, `TimelineRangeSelection.kt`, `TimelineLayoutEngine.kt`, `AnimationViewModel.kt` |
 | **Onion Skin** | Toggle, prev/next, opacidad, color y cache de mascaras | funcional | **86%** | `DrawingCanvas.kt`, `OnionSkinRenderer.kt`, `AnimationViewModel.kt` |
 | **Playback** | Play/pause, loop completo, FPS, respeta slots y duracion variable | funcional | **80%** | `AnimationViewModel.kt` |
 | **Exportacion** | PNG, MP4 H264, MP4 Transparente experimental, GIF, calidad, escena actual/todas y fondo configurable | casi listo | **93%** | `AnimationExporter.kt`, `ExportModels.kt`, `PngSequenceExporter.kt`, `Mp4Exporter.kt`, `AlphaVideoExporter.kt`, `GifExporter.kt`, `ExportDialog.kt` |
-| **Persistencia** | Save/load, autosave, thumbnails, ultimo proyecto, color de canvas, escena activa, presets y migracion legacy | casi listo | **97%** | `ProjectFileRepository.kt`, `AnimationViewModel.kt`, `BrushPresetRepository.kt` |
+| **Persistencia** | Save/load, autosave, thumbnails, ultimo proyecto, color de canvas, escena activa, presets, memoria por herramienta/frame y migracion legacy | casi listo | **98%** | `ProjectFileRepository.kt`, `AnimationViewModel.kt`, `BrushPresetRepository.kt` |
 | **Previews / Cache** | Miniaturas de timeline/proyectos y cache de onion skin | funcional | **87%** | `FrameThumbnail.kt`, `PreviewBitmapCache.kt`, `DrawingCanvas.kt` |
 | **QA / Tests** | Suites JVM y Android reales para persistencia, viewmodel, timeline, escenas, render, canvas, export, presets y regresion UI estable | funcional | **84%** | `AnimationViewModelSceneManagementTest.kt`, `AnimationViewModelSaveLoadFlowTest.kt`, `AnimationViewModelTimelineFlowTest.kt`, `TimelineSelectionTest.kt`, `DrawingViewTextureBrushTest.kt`, `BrushPresetRepositoryTest.kt`, `ExportAndroidEndToEndTest.kt`, `EditorTimelineCanvasFlowsTest.kt`, `EditorComposeFlowsTest.kt`, `HomeToolbarRegressionTest.kt`, `app/build.gradle.kts`, `.github/workflows/android-ci.yml` |
 
@@ -96,6 +99,7 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - [x] Presion para tamano y opacidad.
 - [x] Estabilizacion, suavizado y spacing.
 - [x] Formas de pincel: `Round`, `Square`, `Calligraphy`, `Marker`, `Pencil`, `Airbrush`.
+- [x] `Pen`, `Brush` y `Eraser` recuerdan sus propios settings al cambiar de herramienta.
 - [x] Guardar, aplicar y borrar presets de pincel persistentes desde el panel Pro.
 - [x] Opacidad y tamano ajustables en sliders dedicados.
 - [x] Lasso con estampado de seleccion al cambiar de herramienta.
@@ -119,6 +123,9 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - [x] Presets de fabrica protegidos contra borrado o renombrado.
 - [x] 4 presets de fabrica sembrados automaticamente y sin duplicados.
 - [x] Presets conservan `customTexturePath`.
+- [x] Biblioteca visual vertical con rail de categorias, preview en vivo y panel tecnico desacoplado.
+- [x] Icono del brush activo en toolbar sincronizado con el estado actual del brush.
+- [x] Infraestructura de thumbnails persistentes para presets y texturas.
 - [ ] Organizacion por carpetas, tags o favoritos.
 - [ ] Import/export parcial por grupos o colecciones.
 
@@ -143,6 +150,8 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - [x] Lock / visible.
 - [x] Opacidad por capa.
 - [x] Merge down.
+- [x] Cada frame recuerda su capa activa al navegar, guardar y reabrir.
+- [x] Los frames nuevos empiezan con una sola capa propia, sin heredar la pila global.
 - [ ] Modos de mezcla.
 - [ ] Grupos de capas.
 - [ ] Operaciones por varias capas a la vez.
@@ -156,6 +165,7 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - [x] Drag en la misma lane sin compactacion automatica de huecos.
 - [x] Tap o drag leve sobre un bloque no altera el layout si no cambia realmente de destino.
 - [x] Colision vertical entre lanes resuelta por insercion + empuje, no por swap.
+- [x] Drag vertical restaurado al comportamiento libre anterior; ya no usa la variante que cerraba huecos del origen y endurecia el movimiento.
 - [x] Resize grupal con delta uniforme sin solape entre seleccionados de la misma lane.
 - [x] Resize grupal empuja followers no seleccionados hacia adelante cuando el grupo los alcanza.
 - [x] Playhead y scrubbing.
@@ -212,8 +222,10 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - [x] Restaurar escena activa al reabrir proyecto.
 - [x] Historial visible en Home.
 - [x] Guardado de brush settings.
+- [x] Guardado separado de settings para `Pen`, `Brush` y `Eraser`.
 - [x] Guardado del color de canvas.
 - [x] Guardado de capas, opacidad, bloques y tiles.
+- [x] Guardado de capa activa por frame.
 - [x] Persistencia local de presets de pincel.
 - [x] Persistencia de `customTexturePath` en brush settings.
 - [x] Serializacion de guardados para evitar que autosaves viejos reintroduzcan estados del timeline al reabrir.
@@ -236,6 +248,7 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - [x] Tests unitarios de layout del timeline, seleccion por rango, box selection y drag same-lane/cross-lane.
 - [x] Tests de persistencia real: round-trip, metadata, thumbnails, migracion legacy y recarga sin clonar bloques.
 - [x] Tests de `AnimationViewModel`: undo/redo, timeline flows, save/load, playback, escenas, presets y resize grupal por lane.
+- [x] Tests de memoria separada por herramienta (`Pen` / `Brush` / `Eraser`) y capa activa por frame.
 - [x] Tests unitarios de presets de pincel: repositorio, siembra factory, import/export y aplicacion desde `AnimationViewModel`.
 - [x] Tests de texture brushes y carga de texturas `asset://...`.
 - [x] Tests de render determinista: compositor y onion skin.
@@ -255,7 +268,7 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 
 1. **Escenas aun sin board visual completo**: ya hay CRUD y seleccion solidos, pero falta una vista mas rica con overview, thumbnails y reorder.
 2. **Modos de mezcla y grupos de capas**.
-3. **Biblioteca de pinceles aun sin organizacion avanzada**: ya hay factory presets, renombrado e import/export, pero faltan tags, carpetas, favoritos y mejor curacion visual.
+3. **Biblioteca de pinceles aun sin organizacion avanzada completa**: ya hay navegador visual, preview en vivo, thumbnails persistentes, factory presets, renombrado e import/export, pero faltan tags, carpetas, favoritos y una diferenciacion visual mas fuerte entre todas las miniaturas.
 4. **Timeline avanzado**: faltan markers, ripple mas inteligente y combinaciones de seleccion mas profundas.
 5. **Ajustes avanzados de exportacion**.
 6. **Cobertura de QA aun incompleta**: la base ya es seria, pero falta ampliar matriz de dispositivos y subir el liston de cobertura global.
@@ -289,7 +302,11 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - 2026-03-25: QA separado en `qaSmoke`, `qaDeep` y `qaUi`, con hooks Compose mas estables y nuevas regresiones instrumentadas para Home, toolbar, escenas, project sheet y timeline UI.
 - 2026-03-25: Fase 2A de QA iniciada con thresholds Jacoco mas exigentes, suite dedicada `qaUiExport`, stress opt-in `qaUiStress` y workflow CI con jobs pesados manuales/programados.
 - 2026-03-25: Fase 2B.1 anade matrix `phone/tablet` para export/stress en CI y nuevas regresiones UI para save/reopen y cambios de visibilidad del dialogo de export.
+- 2026-03-27: documentada la biblioteca visual de pinceles con rail vertical, preview en vivo, icono activo en toolbar y soporte de thumbnails persistentes para presets/texturas.
+- 2026-03-27: documentada la memoria por herramienta para `Pen`, `Brush` y `Eraser`, junto con la persistencia de capa activa por frame.
+- 2026-03-27: documentado que los frames nuevos empiezan con una sola capa individual y no heredan la pila de capas de otros frames.
+- 2026-03-27: documentada la restauracion del drag vertical libre del timeline, revirtiendo la variante que endurecia el movimiento entre carriles.
 
 ---
 
-**Ultima actualizacion:** 2026-03-25
+**Ultima actualizacion:** 2026-03-27

@@ -132,10 +132,14 @@ class DrawingViewInteractionTest {
 
         assertTrue(view.hasSelectionForTesting())
         val before = requireNotNull(view.getSelectionBoundsForTesting())
-        val centerScreen = view.mapBitmapPointToScreenForTesting(before.centerX(), before.centerY())
-        val movedScreen = PointF(centerScreen.x + 12f, centerScreen.y + 6f)
+        val screenBounds = requireNotNull(view.getSelectionPanelAnchorForTesting())
+        val dragStart = PointF(
+            screenBounds.left + 2f,
+            screenBounds.bottom - 2f
+        )
+        val movedScreen = PointF(dragStart.x + 120f, dragStart.y + 60f)
 
-        dispatchStroke(centerScreen, movedScreen)
+        dispatchStroke(dragStart, movedScreen)
 
         val after = requireNotNull(view.getSelectionBoundsForTesting())
         assertTrue(after.left > before.left)

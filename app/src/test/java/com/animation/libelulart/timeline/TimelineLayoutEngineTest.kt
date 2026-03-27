@@ -129,7 +129,7 @@ class TimelineLayoutEngineTest {
         )
 
         assertPlacement(resolved, blockId = 50L, timeIndex = 0, laneIndex = 0)
-        assertPlacement(resolved, blockId = 52L, timeIndex = 3, laneIndex = 0)
+        assertPlacement(resolved, blockId = 52L, timeIndex = 5, laneIndex = 0)
         assertPlacement(resolved, blockId = 51L, timeIndex = 3, laneIndex = 1)
         assertPlacement(resolved, blockId = 53L, timeIndex = 5, laneIndex = 1)
     }
@@ -214,7 +214,7 @@ class TimelineLayoutEngineTest {
     }
 
     @Test
-    fun resolvePreviewLayout_singleDragPushesFollowersAndClosesSourceLane() {
+    fun resolvePreviewLayout_singleDragPushesFollowersAndKeepsSourceLaneFramesInPlace() {
         val sourceLead = block(id = 70L, timeIndex = 0, laneIndex = 0, durationUnits = 1)
         val dragged = block(id = 71L, timeIndex = 2, laneIndex = 0, durationUnits = 2)
         val sourceTail = block(id = 72L, timeIndex = 6, laneIndex = 0, durationUnits = 1)
@@ -230,7 +230,7 @@ class TimelineLayoutEngineTest {
         )
 
         assertPlacement(resolved, blockId = sourceLead.id, timeIndex = 0, laneIndex = 0)
-        assertPlacement(resolved, blockId = sourceTail.id, timeIndex = 4, laneIndex = 0)
+        assertPlacement(resolved, blockId = sourceTail.id, timeIndex = 6, laneIndex = 0)
         assertPlacement(resolved, blockId = dragged.id, timeIndex = 2, laneIndex = 1)
         assertPlacement(resolved, blockId = target.id, timeIndex = 4, laneIndex = 1)
         assertPlacement(resolved, blockId = follower.id, timeIndex = 5, laneIndex = 1)

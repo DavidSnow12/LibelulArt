@@ -172,6 +172,9 @@ class ProjectFileRepository(private val context: Context) {
                     put("stageLeft", project.stageLeft)
                     put("stageTop", project.stageTop)
                     put("brushSettings", brushSettingsToJson(project.brushSettings))
+                    put("penToolSettings", brushSettingsToJson(project.penToolSettings))
+                    put("brushToolSettings", brushSettingsToJson(project.brushToolSettings))
+                    put("eraserToolSettings", brushSettingsToJson(project.eraserToolSettings))
                     put("scenes", JSONArray().apply {
                         project.scenes.forEachIndexed { sceneIndex, scene ->
                             put(sceneToJson(scene, sceneIndex, framesDir, project))
@@ -202,6 +205,20 @@ class ProjectFileRepository(private val context: Context) {
                     scenes.add(sceneFromJson(sceneObj, projectDir, geometry))
                 }
 
+                val legacyBrushSettings = brushSettingsFromJson(obj.optJSONObject("brushSettings"))
+                val penToolSettings = brushSettingsFromJson(
+                    obj = obj.optJSONObject("penToolSettings"),
+                    fallback = legacyBrushSettings.copy(tool = DrawingTool.PEN)
+                )
+                val brushToolSettings = brushSettingsFromJson(
+                    obj = obj.optJSONObject("brushToolSettings"),
+                    fallback = legacyBrushSettings.copy(tool = DrawingTool.BRUSH)
+                )
+                val eraserToolSettings = brushSettingsFromJson(
+                    obj = obj.optJSONObject("eraserToolSettings"),
+                    fallback = legacyBrushSettings.copy(tool = DrawingTool.ERASER)
+                )
+
                 AnimationProject(
                     id = obj.optLong("id", System.nanoTime()),
                     name = obj.optString("name", "Proyecto"),
@@ -215,7 +232,10 @@ class ProjectFileRepository(private val context: Context) {
                     workspaceHeight = geometry.workspaceHeight,
                     stageLeft = geometry.stageLeft,
                     stageTop = geometry.stageTop,
-                    brushSettings = brushSettingsFromJson(obj.optJSONObject("brushSettings"))
+                    brushSettings = legacyBrushSettings,
+                    penToolSettings = penToolSettings,
+                    brushToolSettings = brushToolSettings,
+                    eraserToolSettings = eraserToolSettings
                 )
             }.getOrNull()
         }
@@ -333,6 +353,7 @@ class ProjectFileRepository(private val context: Context) {
     ): JSONObject {
         return JSONObject().apply {
             put("id", frame.id)
+            put("activeLayerId", frame.activeLayerId)
             put("durationMs", frame.durationMs)
             put("durationMultiplier", frame.durationMultiplier)
             put("layers", JSONArray().apply {
@@ -572,10 +593,11 @@ class ProjectFileRepository(private val context: Context) {
     private fun legacyFrameFromJson(obj: JSONObject, projectDir: File, geometry: ProjectGeometry): Frame {
         val path = obj.optString("bitmapPath", "")
         val sourceRef = bitmapSourceFromPath(projectDir, path)
-
+        val layer = Layer(sourceRef = sourceRef)
         return Frame(
             id = obj.optLong("id", System.nanoTime()),
-            layers = mutableListOf(Layer(sourceRef = sourceRef)),
+            layers = mutableListOf(layer),
+            activeLayerId = layer.id,
             durationMs = obj.optLong("durationMs", 125L),
             durationMultiplier = obj.optDouble("durationMultiplier", 1.0).toFloat()
         )
@@ -587,9 +609,14 @@ class ProjectFileRepository(private val context: Context) {
         for (i in 0 until layersArray.length()) {
             layers.add(layerFromJson(layersArray.getJSONObject(i), projectDir, geometry))
         }
+        val resolvedLayers = if (layers.isEmpty()) mutableListOf(Layer()) else layers
+        val resolvedActiveLayerId = obj.optLong("activeLayerId")
+            .takeIf { it != 0L && resolvedLayers.any { layer -> layer.id == it } }
+            ?: resolvedLayers.firstOrNull()?.id
         return Frame(
             id = obj.optLong("id", System.nanoTime()),
-            layers = if (layers.isEmpty()) mutableListOf(Layer()) else layers,
+            layers = resolvedLayers,
+            activeLayerId = resolvedActiveLayerId,
             durationMs = obj.optLong("durationMs", 125L),
             durationMultiplier = obj.optDouble("durationMultiplier", 1.0).toFloat()
         )
@@ -662,24 +689,27 @@ class ProjectFileRepository(private val context: Context) {
         }
     }
 
-    private fun brushSettingsFromJson(obj: JSONObject?): BrushSettings {
-        if (obj == null) return BrushSettings()
+    private fun brushSettingsFromJson(
+        obj: JSONObject?,
+        fallback: BrushSettings = BrushSettings()
+    ): BrushSettings {
+        if (obj == null) return fallback
         val tool = runCatching { DrawingTool.valueOf(obj.optString("tool", DrawingTool.PEN.name)) }
-            .getOrDefault(DrawingTool.PEN)
+            .getOrDefault(fallback.tool)
         val shape = runCatching { BrushShape.valueOf(obj.optString("shape", BrushShape.ROUND.name)) }
-            .getOrDefault(BrushShape.ROUND)
+            .getOrDefault(fallback.shape)
         return BrushSettings(
-            color = obj.optInt("color", BrushSettings().color),
-            size = obj.optDouble("size", BrushSettings().size.toDouble()).toFloat(),
-            opacity = obj.optDouble("opacity", BrushSettings().opacity.toDouble()).toFloat(),
+            color = obj.optInt("color", fallback.color),
+            size = obj.optDouble("size", fallback.size.toDouble()).toFloat(),
+            opacity = obj.optDouble("opacity", fallback.opacity.toDouble()).toFloat(),
             tool = tool,
-            pressureSizeEnabled = obj.optBoolean("pressureSizeEnabled", true),
-            pressureOpacityEnabled = obj.optBoolean("pressureOpacityEnabled", true),
-            stabilization = obj.optDouble("stabilization", 0.0).toFloat(),
-            smoothing = obj.optDouble("smoothing", 0.0).toFloat(),
+            pressureSizeEnabled = obj.optBoolean("pressureSizeEnabled", fallback.pressureSizeEnabled),
+            pressureOpacityEnabled = obj.optBoolean("pressureOpacityEnabled", fallback.pressureOpacityEnabled),
+            stabilization = obj.optDouble("stabilization", fallback.stabilization.toDouble()).toFloat(),
+            smoothing = obj.optDouble("smoothing", fallback.smoothing.toDouble()).toFloat(),
             shape = shape,
-            spacing = obj.optDouble("spacing", 0.0).toFloat(),
-            customTexturePath = obj.optString("customTexturePath").takeIf { it.isNotBlank() }
+            spacing = obj.optDouble("spacing", fallback.spacing.toDouble()).toFloat(),
+            customTexturePath = obj.optString("customTexturePath").takeIf { it.isNotBlank() } ?: fallback.customTexturePath
         )
     }
 

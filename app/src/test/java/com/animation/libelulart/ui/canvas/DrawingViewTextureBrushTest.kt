@@ -77,9 +77,11 @@ class DrawingViewTextureBrushTest {
 
         val bitmap = requireNotNull(view.getCurrentBitmap())
         val hasGapBetweenDabs = (9..23).any { x -> Color.alpha(bitmap.getPixel(x, 16)) == 0 }
+        val hasLeftCluster = (2..8).any { x -> Color.alpha(bitmap.getPixel(x, 16)) > 0 }
+        val hasRightCluster = (24..30).any { x -> Color.alpha(bitmap.getPixel(x, 16)) > 0 }
         assertTrue(hasGapBetweenDabs)
-        assertTrue(Color.alpha(bitmap.getPixel(6, 16)) > 0)
-        assertTrue(Color.alpha(bitmap.getPixel(26, 16)) > 0)
+        assertTrue(hasLeftCluster)
+        assertTrue(hasRightCluster)
         bitmap.recycle()
         texture.recycle()
     }
@@ -118,6 +120,49 @@ class DrawingViewTextureBrushTest {
             }
         }.count { it > 0 }
         assertTrue(visiblePixelCount > 30)
+        bitmap.recycle()
+    }
+
+    @Test
+    fun texturedBrush_lowSpacingKeepsInkStrokeContinuous() {
+        val loader = BrushTextureReferenceLoader(context)
+        val texture = requireNotNull(loader.load("asset://brushes/ink_tip.png"))
+
+        view.setToolConfig(
+            tool = DrawingTool.PEN,
+            color = Color.BLACK,
+            size = 7f,
+            opacity = 1f,
+            pressureSizeEnabled = true,
+            pressureOpacityEnabled = false,
+            stabilization = 0.2f,
+            smoothing = 0.14f,
+            brushShape = BrushShape.ROUND,
+            spacing = 0.06f,
+            textureBitmap = texture
+        )
+
+        dispatchStroke(
+            start = view.mapBitmapPointToScreenForTesting(3f, 16f),
+            middle = view.mapBitmapPointToScreenForTesting(16f, 16f),
+            end = view.mapBitmapPointToScreenForTesting(29f, 16f)
+        )
+
+        val bitmap = requireNotNull(view.getCurrentBitmap())
+        val centerLine = (4..28).map { x -> Color.alpha(bitmap.getPixel(x, 16)) > 0 }
+        var currentTransparentRun = 0
+        var longestTransparentRun = 0
+        centerLine.forEach { isVisible ->
+            if (isVisible) {
+                longestTransparentRun = maxOf(longestTransparentRun, currentTransparentRun)
+                currentTransparentRun = 0
+            } else {
+                currentTransparentRun++
+            }
+        }
+        longestTransparentRun = maxOf(longestTransparentRun, currentTransparentRun)
+
+        assertTrue(longestTransparentRun <= 2)
         bitmap.recycle()
     }
 

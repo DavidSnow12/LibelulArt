@@ -547,7 +547,7 @@ class AnimationViewModelTimelineFlowTest {
     }
 
     @Test
-    fun addFrame_createsEmptyLayersWithReferenceStructureWithoutSharingContent() {
+    fun addFrame_startsWithSingleDefaultLayerWithoutSharingContent() {
         anchor.frame = Frame(durationMs = 200L, durationMultiplier = 1f).apply {
             layers[0].name = "Sketch"
             layers[0].opacity = 0.42f
@@ -560,10 +560,11 @@ class AnimationViewModelTimelineFlowTest {
         val insertedLayer = requireNotNull(viewModel.getCurrentLayer())
         val referenceLayer = anchor.frame.layers.first()
 
-        assertEquals("Sketch", insertedLayer.name)
-        assertEquals(0.42f, insertedLayer.opacity, 0.0001f)
-        assertFalse(insertedLayer.isVisible)
-        assertTrue(insertedLayer.isLocked)
+        assertEquals("Drawing", insertedLayer.name)
+        assertEquals(1f, insertedLayer.opacity, 0.0001f)
+        assertTrue(insertedLayer.isVisible)
+        assertFalse(insertedLayer.isLocked)
+        assertEquals(1, requireNotNull(viewModel.getCurrentFrame()).layers.size)
         assertEquals(200L, requireNotNull(viewModel.getCurrentFrame()).durationMs)
         assertFalse(insertedLayer.id == referenceLayer.id)
         assertNull(insertedLayer.bitmap)

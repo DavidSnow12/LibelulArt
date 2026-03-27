@@ -171,4 +171,99 @@ class AnimationViewModelSaveLoadFlowTest {
             reader.currentBlockId
         )
     }
+
+    @Test
+    fun frameSelection_restoresActiveLayerPerFrameAndPersistsAcrossReload() {
+        val writer = AnimationViewModel(application)
+        writer.createNewProject(name = "Layer Memory QA", fps = 12, projectWidth = 6, projectHeight = 4)
+
+        writer.addLayer()
+        writer.addLayer()
+        assertEquals(3, writer.getLayerCount())
+
+        writer.selectLayer(2)
+        val firstFrameLayerId = requireNotNull(writer.getCurrentFrame()).layers[2].id
+
+        writer.addFrame()
+        assertEquals(1, writer.currentFrameIndex)
+        assertEquals(0, writer.currentLayerIndex)
+
+        writer.selectLayer(0)
+        val secondFrame = requireNotNull(writer.getCurrentFrame())
+        val secondFrameLayerId = secondFrame.layers[0].id
+        assertEquals(secondFrameLayerId, secondFrame.activeLayerId)
+
+        writer.selectFrame(0)
+        assertEquals(2, writer.currentLayerIndex)
+        assertEquals(firstFrameLayerId, requireNotNull(writer.getCurrentFrame()).activeLayerId)
+        assertEquals("L3", writer.getRememberedLayerLabelForBlock(requireNotNull(writer.currentBlockId)))
+
+        writer.selectFrame(1)
+        assertEquals(0, writer.currentLayerIndex)
+        assertEquals(secondFrameLayerId, requireNotNull(writer.getCurrentFrame()).activeLayerId)
+        assertEquals("L1", writer.getRememberedLayerLabelForBlock(requireNotNull(writer.currentBlockId)))
+
+        assertTrue(writer.saveProjectNow())
+        val projectId = writer.currentProjectId
+
+        val reader = AnimationViewModel(application)
+        assertEquals(projectId, reader.currentProjectId)
+
+        reader.selectFrame(0)
+        assertEquals(2, reader.currentLayerIndex)
+        assertEquals(
+            reader.getCurrentFrame()?.layers?.get(2)?.id,
+            reader.getCurrentFrame()?.activeLayerId
+        )
+        assertEquals("L3", reader.getRememberedLayerLabelForBlock(requireNotNull(reader.currentBlockId)))
+
+        reader.selectFrame(1)
+        assertEquals(0, reader.currentLayerIndex)
+        assertEquals(
+            reader.getCurrentFrame()?.layers?.get(0)?.id,
+            reader.getCurrentFrame()?.activeLayerId
+        )
+        assertEquals("L1", reader.getRememberedLayerLabelForBlock(requireNotNull(reader.currentBlockId)))
+    }
+
+    @Test
+    fun addFrame_startsWithSingleIndependentLayerAndDoesNotInheritVisibilityOrOpacity() {
+        val writer = AnimationViewModel(application)
+        writer.createNewProject(name = "Independent Layers QA", fps = 12, projectWidth = 6, projectHeight = 4)
+
+        writer.addLayer()
+        writer.addLayer()
+        writer.selectLayer(1)
+        writer.toggleLayerVisibility(1)
+        writer.setLayerOpacity(1, 0.34f)
+        assertEquals(3, writer.getLayerCount())
+
+        writer.addFrame()
+
+        assertEquals(1, writer.currentFrameIndex)
+        assertEquals(1, writer.getLayerCount())
+        assertEquals(0, writer.currentLayerIndex)
+        assertTrue(writer.getCurrentLayers().single().isVisible)
+        assertEquals(1f, writer.getCurrentLayers().single().opacity)
+
+        writer.selectFrame(0)
+        assertEquals(3, writer.getLayerCount())
+        assertEquals(false, writer.getCurrentLayers()[1].isVisible)
+        assertEquals(0.34f, writer.getCurrentLayers()[1].opacity)
+
+        assertTrue(writer.saveProjectNow())
+        val projectId = writer.currentProjectId
+        val reader = AnimationViewModel(application)
+        assertEquals(projectId, reader.currentProjectId)
+
+        reader.selectFrame(1)
+        assertEquals(1, reader.getLayerCount())
+        assertTrue(reader.getCurrentLayers().single().isVisible)
+        assertEquals(1f, reader.getCurrentLayers().single().opacity)
+
+        reader.selectFrame(0)
+        assertEquals(3, reader.getLayerCount())
+        assertEquals(false, reader.getCurrentLayers()[1].isVisible)
+        assertEquals(0.34f, reader.getCurrentLayers()[1].opacity)
+    }
 }

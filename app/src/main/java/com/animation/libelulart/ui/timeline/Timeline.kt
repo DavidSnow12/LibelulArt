@@ -1,5 +1,7 @@
 package com.animation.libelulart.ui.timeline
 
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Typeface
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -51,6 +53,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -1134,6 +1137,14 @@ private fun TimelineSurface(
     val rangeHandleHeightPx = with(density) { TIMELINE_RANGE_HANDLE_HEIGHT.toPx() }
     val rangeHandleHitPaddingPx = with(density) { TIMELINE_RANGE_HANDLE_HIT_PADDING.toPx() }
     val previewContentInsetPx = 3f
+    val dragLaneBadgeTextPaint = remember(density) {
+        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(128, 255, 255, 255)
+            textAlign = AndroidPaint.Align.CENTER
+            textSize = with(density) { 10.sp.toPx() }
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+    }
     val previewTargetLongEdgePx = viewModel.getTimelinePreviewLongEdgePx(
         detailMode = detailMode,
         availableHeightPx = (rowHeightPx - (previewContentInsetPx * 2f)).coerceAtLeast(1f)
@@ -1244,6 +1255,7 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
         val effectiveScrollX = viewport.scrollX - renderOffsetX
         val playheadX = paddingPx + ((viewModel.getEffectivePlayheadSlot() + 0.5f) * slotWidthPx) - effectiveScrollX
         val rowStep = rowHeightPx + rowSpacingPx
+        val activeDragSession = viewModel.timelineDragSession
 
         Box(
             modifier = Modifier
@@ -1967,6 +1979,25 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                 }
                             }
                         }
+                    }
+                    if (activeDragSession != null && placement.blockId == activeDragSession.anchorBlockId) {
+                        val laneLabel = (placement.laneIndex + 1).toString()
+                        val badgeHeightPx = if (detailMode == TimelineDetailMode.COMPACT) 16f else 18f
+                        val badgeWidthPx = 24f
+                        val badgeLeftPx = (blockLeftPx + blockWidthPx - badgeWidthPx - 6f).coerceAtLeast(blockLeftPx + 4f)
+                        val badgeTopPx = (blockTopPx + rowHeightPx - badgeHeightPx - 6f).coerceAtLeast(blockTopPx + 4f)
+                        drawRoundRect(
+                            color = Color(0xFF8E8E93).copy(alpha = 0.28f),
+                            topLeft = Offset(badgeLeftPx, badgeTopPx),
+                            size = Size(badgeWidthPx, badgeHeightPx),
+                            cornerRadius = CornerRadius(badgeHeightPx * 0.5f, badgeHeightPx * 0.5f)
+                        )
+                        drawContext.canvas.nativeCanvas.drawText(
+                            laneLabel,
+                            badgeLeftPx + (badgeWidthPx * 0.5f),
+                            badgeTopPx + (badgeHeightPx * 0.68f),
+                            dragLaneBadgeTextPaint
+                        )
                     }
                     drawRect(
                         color = if (isActive) Color(0xFFFF2D55) else Color(0xFF48484A),

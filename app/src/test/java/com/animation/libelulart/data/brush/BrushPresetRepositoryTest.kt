@@ -171,14 +171,14 @@ class BrushPresetRepositoryTest {
     }
 
     @Test
-    fun initializeFactoryPresets_seedsExactlyFourAndDoesNotDuplicate() {
+    fun initializeFactoryPresets_seedsExactlyEightAndDoesNotDuplicate() {
         val repository = BrushPresetRepository(application)
 
         val first = repository.initializeFactoryPresets()
         val second = repository.initializeFactoryPresets()
 
-        assertEquals(4, first.count { it.isFactoryPreset })
-        assertEquals(4, second.count { it.isFactoryPreset })
+        assertEquals(8, first.count { it.isFactoryPreset })
+        assertEquals(8, second.count { it.isFactoryPreset })
         assertEquals(first.map { it.id }, second.map { it.id })
     }
 
@@ -228,5 +228,34 @@ class BrushPresetRepositoryTest {
         assertEquals(0, result.imported)
         assertEquals(1, result.skipped)
         assertTrue(repository.loadPresets().none { it.id == "external-factory" })
+    }
+
+    @Test
+    fun loadPresets_acceptsLegacyFactoryKeysWithoutMigration() {
+        val presetFile = File(application.filesDir, BrushPresetRepository.BRUSH_PRESETS_JSON)
+        presetFile.writeText(
+            """
+            {
+              "version": 1,
+              "presets": [
+                {
+                  "id": "legacy-1",
+                  "name": "Legacy Inker",
+                  "tool": "PEN",
+                  "shape": "ROUND",
+                  "factoryKey": "hb_pencil",
+                  "customTexturePath": "asset://brushes/pencil_tip.png"
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+
+        val loaded = BrushPresetRepository(application).loadPresets().single()
+
+        assertEquals("legacy-1", loaded.id)
+        assertEquals("Legacy Inker", loaded.name)
+        assertEquals("asset://brushes/pencil_tip.png", loaded.customTexturePath)
+        assertNull(loaded.factoryKey)
     }
 }

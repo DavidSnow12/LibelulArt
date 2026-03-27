@@ -43,10 +43,27 @@ private const val MAX_SELECTION_SCALE_FACTOR = 8f
 private const val MIN_SIGNED_SCALE_MAGNITUDE = 0.02f
 private const val FREE_DEFORM_MESH_WIDTH = 8
 private const val FREE_DEFORM_MESH_HEIGHT = 8
-private const val ROTATE_HANDLE_SCREEN_OFFSET_PX = 56f
+private const val ROTATE_HANDLE_SCREEN_OFFSET_PX = 34f
+private const val LASSO_ROTATE_HANDLE_RADIUS_PX = 22f
+private const val LASSO_SCALE_HANDLE_RADIUS_PX = 20f
+private const val LASSO_PIVOT_HIT_RADIUS_PX = 18f
+private const val LASSO_ROTATE_HIT_RADIUS_PX = 76f
+private const val LASSO_SCALE_HIT_RADIUS_PX = 72f
+private const val LASSO_ROTATE_VISUAL_TOUCH_PADDING_PX = 4f
+private const val LASSO_SCALE_VISUAL_TOUCH_PADDING_PX = 4f
 private const val MIN_LASSO_SCALE_FACTOR = 0.05f
 private const val MIN_FREE_DEFORM_AREA = 4f
 private const val MIN_FREE_DEFORM_EDGE = 2f
+
+private enum class BrushRenderProfile {
+    SKETCH_PENCIL,
+    CLEAN_INKER,
+    TECHNICAL_PEN,
+    BRUSH_PEN,
+    MARKER_FILL,
+    CALLIGRAPHY_NIB,
+    AIRBRUSH_SOFT
+}
 
 /**
  * Custom native Android View for high-performance drawing with zoom/pan.
@@ -260,7 +277,6 @@ class DrawingView @JvmOverloads constructor(
     private var pendingOutsideSelectionMoved = false
     private var pendingOutsideSelectionStartBitmap = PointF()
     private var pendingOutsideSelectionStartScreen = PointF()
-
     // Lasso outline paint (dashed)
     private val lassoPaint = Paint().apply {
         color = android.graphics.Color.WHITE
@@ -704,11 +720,15 @@ class DrawingView @JvmOverloads constructor(
         return PointF(pts[0], pts[1])
     }
 
-    private fun resetRotationPivotToSelectionCenter() {
-        rotationPivotLocal = PointF(
+    private fun selectionCenterLocal(): PointF {
+        return PointF(
             (selectionBounds.left + selectionBounds.right) / 2f,
             (selectionBounds.top + selectionBounds.bottom) / 2f
         )
+    }
+
+    private fun resetRotationPivotToSelectionCenter() {
+        rotationPivotLocal = selectionCenterLocal()
     }
 
     private fun clampPointToSelectionBounds(local: PointF): PointF {
@@ -871,58 +891,71 @@ class DrawingView @JvmOverloads constructor(
                 SelectionHandlePoint(LassoHandle.LEFT, leftMid.x, leftMid.y)
             )
         }
-        val centerLocal = PointF(
-            (selectionBounds.left + selectionBounds.right) / 2f,
-            (selectionBounds.top + selectionBounds.bottom) / 2f
-        )
+        val centerLocal = selectionCenterLocal()
         val scaleLocal = PointF(selectionBounds.right, selectionBounds.bottom)
-        val topCenterLocal = PointF(
-            (selectionBounds.left + selectionBounds.right) / 2f,
+        val topRightLocal = PointF(
+            selectionBounds.right,
             selectionBounds.top
         )
+        val pivotLocal = clampPointToSelectionBounds(rotationPivotLocal)
         val centerMapped = floatArrayOf(centerLocal.x, centerLocal.y)
         val scaleMapped = floatArrayOf(scaleLocal.x, scaleLocal.y)
-        val topCenterMapped = floatArrayOf(topCenterLocal.x, topCenterLocal.y)
-        val pivotPoint = mapSelectionLocalPointToBitmap(rotationPivotLocal.x, rotationPivotLocal.y)
-        val pivotMapped = floatArrayOf(pivotPoint.x, pivotPoint.y)
+        val topRightMapped = floatArrayOf(topRightLocal.x, topRightLocal.y)
+        val pivotMapped = floatArrayOf(pivotLocal.x, pivotLocal.y)
         selectionMatrix.mapPoints(centerMapped)
         selectionMatrix.mapPoints(scaleMapped)
-        selectionMatrix.mapPoints(topCenterMapped)
+        selectionMatrix.mapPoints(topRightMapped)
+        selectionMatrix.mapPoints(pivotMapped)
 
-        var directionX = topCenterMapped[0] - pivotMapped[0]
-        var directionY = topCenterMapped[1] - pivotMapped[1]
+        var directionX = topRightMapped[0] - centerMapped[0]
+        var directionY = topRightMapped[1] - centerMapped[1]
         var directionLength = hypot(directionX, directionY)
         if (directionLength < 0.0001f) {
-            directionX = topCenterMapped[0] - centerMapped[0]
-            directionY = topCenterMapped[1] - centerMapped[1]
-            directionLength = hypot(directionX, directionY)
-        }
-        if (directionLength < 0.0001f) {
-            directionX = 0f
+            directionX = 1f
             directionY = -1f
             directionLength = 1f
         }
         val offsetBitmap = ROTATE_HANDLE_SCREEN_OFFSET_PX / getCurrentScale().coerceAtLeast(0.1f)
-        val rotateX = pivotMapped[0] + (directionX / directionLength) * offsetBitmap
-        val rotateY = pivotMapped[1] + (directionY / directionLength) * offsetBitmap
+        val rotateX = topRightMapped[0] + (directionX / directionLength) * offsetBitmap
+        val rotateY = topRightMapped[1] + (directionY / directionLength) * offsetBitmap
 
         return listOf(
             SelectionHandlePoint(LassoHandle.PIVOT, pivotMapped[0], pivotMapped[1]),
             SelectionHandlePoint(LassoHandle.SCALE, scaleMapped[0], scaleMapped[1]),
             SelectionHandlePoint(LassoHandle.ROTATE, rotateX, rotateY)
-        ).map { point ->
-            val mapped = floatArrayOf(point.x, point.y)
-            // Points are already in bitmap space; keep conversion pipeline consistent for callers.
-            point.copy(x = mapped[0], y = mapped[1])
+        )
+    }
+
+    private fun findSelectionHandleScreenPoint(handle: LassoHandle): PointF? {
+        val handlePoint = buildSelectionHandlePointsInBitmapSpace()
+            .firstOrNull { it.type == handle } ?: return null
+        val screen = floatArrayOf(handlePoint.x, handlePoint.y)
+        viewportMatrix.mapPoints(screen)
+        return PointF(screen[0], screen[1])
+    }
+
+    private fun isTouchInsideVisualHandleZone(
+        handle: LassoHandle,
+        screenX: Float,
+        screenY: Float
+    ): Boolean {
+        val screenPoint = findSelectionHandleScreenPoint(handle) ?: return false
+        val dx = screenX - screenPoint.x
+        val dy = screenY - screenPoint.y
+        val radius = when (handle) {
+            LassoHandle.ROTATE -> LASSO_ROTATE_HANDLE_RADIUS_PX + LASSO_ROTATE_VISUAL_TOUCH_PADDING_PX
+            LassoHandle.SCALE -> LASSO_SCALE_HANDLE_RADIUS_PX + LASSO_SCALE_VISUAL_TOUCH_PADDING_PX
+            LassoHandle.PIVOT -> LASSO_PIVOT_HIT_RADIUS_PX
+            else -> 0f
         }
+        return (dx * dx) + (dy * dy) <= radius * radius
     }
 
     private fun findSelectionHandleAtScreen(screenX: Float, screenY: Float): LassoHandle {
         if (!hasSelection) return LassoHandle.NONE
         val handles = buildSelectionHandlePointsInBitmapSpace()
         if (handles.isEmpty()) return LassoHandle.NONE
-        val hitRadiusPx = 60f
-        val hitRadiusSq = hitRadiusPx * hitRadiusPx
+        val touchInsideSelection = isScreenPointInsideSelection(screenX, screenY)
         var closest = LassoHandle.NONE
         var closestDistance = Float.MAX_VALUE
         handles.forEach { handle ->
@@ -931,6 +964,21 @@ class DrawingView @JvmOverloads constructor(
             val dx = screenX - screen[0]
             val dy = screenY - screen[1]
             val distanceSq = (dx * dx) + (dy * dy)
+            val hitRadiusPx = when (handle.type) {
+                LassoHandle.PIVOT -> LASSO_PIVOT_HIT_RADIUS_PX
+                LassoHandle.ROTATE -> if (touchInsideSelection) {
+                    LASSO_ROTATE_HANDLE_RADIUS_PX + LASSO_ROTATE_VISUAL_TOUCH_PADDING_PX
+                } else {
+                    LASSO_ROTATE_HIT_RADIUS_PX
+                }
+                LassoHandle.SCALE -> if (touchInsideSelection) {
+                    LASSO_SCALE_HANDLE_RADIUS_PX + LASSO_SCALE_VISUAL_TOUCH_PADDING_PX
+                } else {
+                    LASSO_SCALE_HIT_RADIUS_PX
+                }
+                else -> 60f
+            }
+            val hitRadiusSq = hitRadiusPx * hitRadiusPx
             if (distanceSq <= hitRadiusSq && distanceSq < closestDistance) {
                 closestDistance = distanceSq
                 closest = handle.type
@@ -956,19 +1004,9 @@ class DrawingView @JvmOverloads constructor(
         if (handle == LassoHandle.PIVOT) {
             return
         }
-
-        if (handle == LassoHandle.ROTATE) {
-            val pivotLocal = floatArrayOf(rotationPivotLocal.x, rotationPivotLocal.y)
-            handleStartMatrix.mapPoints(pivotLocal)
-            handleAnchorBitmap = PointF(pivotLocal[0], pivotLocal[1])
-        } else {
-            val centerLocal = floatArrayOf(
-                (selectionBounds.left + selectionBounds.right) / 2f,
-                (selectionBounds.top + selectionBounds.bottom) / 2f
-            )
-            handleStartMatrix.mapPoints(centerLocal)
-            handleAnchorBitmap = PointF(centerLocal[0], centerLocal[1])
-        }
+        val pivotLocal = floatArrayOf(rotationPivotLocal.x, rotationPivotLocal.y)
+        handleStartMatrix.mapPoints(pivotLocal)
+        handleAnchorBitmap = PointF(pivotLocal[0], pivotLocal[1])
         val startVectorX = touchBitmap.x - handleAnchorBitmap.x
         val startVectorY = touchBitmap.y - handleAnchorBitmap.y
         handleStartDistance = hypot(startVectorX, startVectorY).coerceAtLeast(0.0001f)
@@ -1065,14 +1103,13 @@ class DrawingView @JvmOverloads constructor(
         }
         if (activeHandle == LassoHandle.PIVOT) {
             val inverse = Matrix()
-            if (!selectionMatrix.invert(inverse)) return
+            if (!handleStartMatrix.invert(inverse)) return
             val local = floatArrayOf(currentBitmap.x, currentBitmap.y)
             inverse.mapPoints(local)
             rotationPivotLocal = clampPointToSelectionBounds(PointF(local[0], local[1]))
             invalidate()
             return
         }
-
         val currentVectorX = currentBitmap.x - handleAnchorBitmap.x
         val currentVectorY = currentBitmap.y - handleAnchorBitmap.y
         when (activeHandle) {
@@ -1096,6 +1133,45 @@ class DrawingView @JvmOverloads constructor(
 
     private fun midpoint(ax: Float, ay: Float, bx: Float, by: Float): PointF {
         return PointF((ax + bx) * 0.5f, (ay + by) * 0.5f)
+    }
+
+    private fun drawPivotHandle(canvas: Canvas, x: Float, y: Float, scale: Float) {
+        val crossHalf = (13f / scale).coerceAtLeast(5f)
+        val originalStroke = handleStrokePaint.strokeWidth
+        handleStrokePaint.strokeWidth = (3.8f / scale).coerceAtLeast(1.2f)
+        canvas.drawLine(x - crossHalf, y, x + crossHalf, y, handleStrokePaint)
+        canvas.drawLine(x, y - crossHalf, x, y + crossHalf, handleStrokePaint)
+        handleStrokePaint.strokeWidth = originalStroke
+    }
+
+    private fun drawRotateHandleIcon(canvas: Canvas, x: Float, y: Float, radius: Float, scale: Float) {
+        canvas.drawCircle(x, y, radius, handlePaint)
+        canvas.drawCircle(x, y, radius, handleStrokePaint)
+        val originalStroke = handleStrokePaint.strokeWidth
+        handleStrokePaint.strokeWidth = (2.8f / scale).coerceAtLeast(1.1f)
+        val arcInset = radius * 0.52f
+        val arcRect = RectF(x - arcInset, y - arcInset, x + arcInset, y + arcInset)
+        canvas.drawArc(arcRect, 205f, 230f, false, handleStrokePaint)
+        val arrowX = x + radius * 0.24f
+        val arrowY = y - radius * 0.46f
+        val wing = radius * 0.22f
+        canvas.drawLine(arrowX, arrowY, arrowX - wing, arrowY + wing * 0.22f, handleStrokePaint)
+        canvas.drawLine(arrowX, arrowY, arrowX - wing * 0.18f, arrowY + wing, handleStrokePaint)
+        handleStrokePaint.strokeWidth = originalStroke
+    }
+
+    private fun drawScaleHandleIcon(canvas: Canvas, x: Float, y: Float, radius: Float, scale: Float) {
+        canvas.drawCircle(x, y, radius, handlePaint)
+        canvas.drawCircle(x, y, radius, handleStrokePaint)
+        val originalStroke = handleStrokePaint.strokeWidth
+        handleStrokePaint.strokeWidth = (2.8f / scale).coerceAtLeast(1.1f)
+        val inner = radius * 0.42f
+        canvas.drawLine(x - inner, y + inner, x + inner * 0.55f, y - inner * 0.55f, handleStrokePaint)
+        canvas.drawLine(x + inner * 0.55f, y - inner * 0.55f, x + inner * 0.55f, y - inner * 0.05f, handleStrokePaint)
+        canvas.drawLine(x + inner * 0.55f, y - inner * 0.55f, x + inner * 0.05f, y - inner * 0.55f, handleStrokePaint)
+        canvas.drawLine(x - inner, y + inner, x - inner, y + inner * 0.45f, handleStrokePaint)
+        canvas.drawLine(x - inner, y + inner, x - inner * 0.45f, y + inner, handleStrokePaint)
+        handleStrokePaint.strokeWidth = originalStroke
     }
 
     private fun applyAxisFreeDeformHandleDrag(
@@ -1315,66 +1391,110 @@ class DrawingView @JvmOverloads constructor(
         return previous + (current - previous) * follow
     }
 
+    private fun activeBrushProfile(): BrushRenderProfile {
+        return when (brushShape) {
+            BrushShape.PENCIL -> BrushRenderProfile.SKETCH_PENCIL
+            BrushShape.MARKER -> BrushRenderProfile.MARKER_FILL
+            BrushShape.CALLIGRAPHY -> BrushRenderProfile.CALLIGRAPHY_NIB
+            BrushShape.AIRBRUSH -> BrushRenderProfile.AIRBRUSH_SOFT
+            BrushShape.SQUARE -> BrushRenderProfile.TECHNICAL_PEN
+            BrushShape.ROUND -> {
+                if (currentTool == DrawingTool.BRUSH) BrushRenderProfile.BRUSH_PEN
+                else BrushRenderProfile.CLEAN_INKER
+            }
+        }
+    }
+
+    private fun pressureResponse(
+        pressure: Float,
+        floor: Float,
+        exponent: Float
+    ): Float {
+        return floor + pressure.pow(exponent) * (1f - floor)
+    }
+
+    private fun filteredStrokePoint(rawX: Float, rawY: Float, finishing: Boolean = false): PointF {
+        val stabilizedX = smoothCoordinate(lastRawDrawX, rawX, stabilizationAmount)
+        val stabilizedY = smoothCoordinate(lastRawDrawY, rawY, stabilizationAmount)
+        val smoothedX = smoothCoordinate(lastDrawX, stabilizedX, smoothingAmount)
+        val smoothedY = smoothCoordinate(lastDrawY, stabilizedY, smoothingAmount)
+        if (!finishing) {
+            return PointF(smoothedX, smoothedY)
+        }
+
+        val releaseAssist = (
+            0.28f +
+                (1f - stabilizationAmount.coerceIn(0f, 1f)) * 0.18f +
+                (1f - smoothingAmount.coerceIn(0f, 1f)) * 0.12f
+            ).coerceIn(0.2f, 0.68f)
+        return PointF(
+            smoothedX + (rawX - smoothedX) * releaseAssist,
+            smoothedY + (rawY - smoothedY) * releaseAssist
+        )
+    }
+
     private fun createDynamicPaint(pressure: Float): Paint {
         val normalizedPressure = pressure.coerceIn(0.05f, 1f)
-        val continuousStroke = effectiveBrushSpacing() <= 0f && !hasCustomTexture()
-        val sizePressureCurve = when (brushShape) {
-            BrushShape.MARKER -> normalizedPressure.pow(0.65f)
-            BrushShape.AIRBRUSH -> normalizedPressure.pow(1.35f)
-            BrushShape.PENCIL -> normalizedPressure.pow(1.1f)
-            else -> normalizedPressure
-        }
-        val opacityPressureCurve = when (brushShape) {
-            BrushShape.MARKER -> normalizedPressure.pow(0.5f)
-            BrushShape.AIRBRUSH -> normalizedPressure.pow(1.6f)
-            BrushShape.PENCIL -> normalizedPressure.pow(1.25f)
-            else -> normalizedPressure
-        }
+        val profile = activeBrushProfile()
         return Paint(currentPaint).apply {
             val sizePressureFactor = if (pressureSizeEnabled && currentTool != DrawingTool.ERASER) {
-                0.35f + sizePressureCurve * 0.65f
+                when (profile) {
+                    BrushRenderProfile.SKETCH_PENCIL -> pressureResponse(normalizedPressure, floor = 0.22f, exponent = 1.18f)
+                    BrushRenderProfile.CLEAN_INKER -> pressureResponse(normalizedPressure, floor = 0.18f, exponent = 0.82f)
+                    BrushRenderProfile.TECHNICAL_PEN -> pressureResponse(normalizedPressure, floor = 0.72f, exponent = 0.95f)
+                    BrushRenderProfile.BRUSH_PEN -> pressureResponse(normalizedPressure, floor = 0.16f, exponent = 0.72f)
+                    BrushRenderProfile.MARKER_FILL -> pressureResponse(normalizedPressure, floor = 0.58f, exponent = 0.68f)
+                    BrushRenderProfile.CALLIGRAPHY_NIB -> pressureResponse(normalizedPressure, floor = 0.32f, exponent = 0.78f)
+                    BrushRenderProfile.AIRBRUSH_SOFT -> pressureResponse(normalizedPressure, floor = 0.74f, exponent = 1.32f)
+                }
             } else {
                 1f
             }
-            strokeWidth = (brushSize * sizePressureFactor).coerceAtLeast(1f)
-            if (currentTool == DrawingTool.BRUSH) {
-                strokeWidth *= 1.5f
-            }
             if (currentTool == DrawingTool.ERASER) {
                 strokeWidth = brushSize * 2f
-            }
-
-            when (brushShape) {
-                BrushShape.MARKER -> {
-                    strokeWidth *= 1.2f
+            } else {
+                val baseWidthMultiplier = when (profile) {
+                    BrushRenderProfile.SKETCH_PENCIL -> 0.84f
+                    BrushRenderProfile.CLEAN_INKER -> 0.98f
+                    BrushRenderProfile.TECHNICAL_PEN -> 0.9f
+                    BrushRenderProfile.BRUSH_PEN -> 1.24f
+                    BrushRenderProfile.MARKER_FILL -> 1.18f
+                    BrushRenderProfile.CALLIGRAPHY_NIB -> 1.08f
+                    BrushRenderProfile.AIRBRUSH_SOFT -> 1.62f
                 }
-                BrushShape.PENCIL -> {
-                    strokeWidth *= 0.85f
-                }
-                BrushShape.AIRBRUSH -> {
-                    strokeWidth *= 1.6f
-                }
-                else -> Unit
+                strokeWidth = (brushSize * sizePressureFactor * baseWidthMultiplier).coerceAtLeast(1f)
             }
 
             val opacityPressureFactor = when {
                 currentTool == DrawingTool.ERASER -> 1f
                 !pressureOpacityEnabled -> 1f
-                continuousStroke -> 0.65f + opacityPressureCurve * 0.35f
-                else -> 0.25f + opacityPressureCurve * 0.75f
+                else -> when (profile) {
+                    BrushRenderProfile.SKETCH_PENCIL -> pressureResponse(normalizedPressure, floor = 0.18f, exponent = 1.35f)
+                    BrushRenderProfile.CLEAN_INKER -> pressureResponse(normalizedPressure, floor = 0.76f, exponent = 0.9f)
+                    BrushRenderProfile.TECHNICAL_PEN -> pressureResponse(normalizedPressure, floor = 0.92f, exponent = 1f)
+                    BrushRenderProfile.BRUSH_PEN -> pressureResponse(normalizedPressure, floor = 0.38f, exponent = 0.78f)
+                    BrushRenderProfile.MARKER_FILL -> pressureResponse(normalizedPressure, floor = 0.54f, exponent = 0.62f)
+                    BrushRenderProfile.CALLIGRAPHY_NIB -> pressureResponse(normalizedPressure, floor = 0.58f, exponent = 0.82f)
+                    BrushRenderProfile.AIRBRUSH_SOFT -> pressureResponse(normalizedPressure, floor = 0.12f, exponent = 1.58f)
+                }
             }
-            alpha = when (currentTool) {
-                DrawingTool.BRUSH -> ((brushOpacity * 180f) * opacityPressureFactor).toInt()
-                DrawingTool.ERASER -> 255
-                else -> ((brushOpacity * 255f) * opacityPressureFactor).toInt()
-            }.coerceIn(1, 255)
-
-            when (brushShape) {
-                BrushShape.MARKER -> alpha = (alpha * 0.85f).toInt().coerceIn(1, 255)
-                BrushShape.PENCIL -> alpha = (alpha * 0.7f).toInt().coerceIn(1, 255)
-                BrushShape.AIRBRUSH -> alpha = (alpha * 0.45f).toInt().coerceIn(1, 255)
-                else -> Unit
+            val alphaBase = when (currentTool) {
+                DrawingTool.BRUSH -> brushOpacity * 228f
+                DrawingTool.ERASER -> 255f
+                else -> brushOpacity * 255f
             }
+            val alphaProfileScale = when (profile) {
+                BrushRenderProfile.SKETCH_PENCIL -> 0.82f
+                BrushRenderProfile.CLEAN_INKER -> 1f
+                BrushRenderProfile.TECHNICAL_PEN -> 0.96f
+                BrushRenderProfile.BRUSH_PEN -> 0.94f
+                BrushRenderProfile.MARKER_FILL -> 0.88f
+                BrushRenderProfile.CALLIGRAPHY_NIB -> 0.92f
+                BrushRenderProfile.AIRBRUSH_SOFT -> 0.48f
+            }
+            alpha = (alphaBase * opacityPressureFactor * alphaProfileScale)
+                .toInt()
+                .coerceIn(1, 255)
         }
     }
 
@@ -1382,16 +1502,30 @@ class DrawingView @JvmOverloads constructor(
         val spacing = effectiveBrushSpacing()
         if (spacing <= 0f) return 0f
 
+        val profile = activeBrushProfile()
         val footprint = effectiveStampFootprint(paint)
-        val curve = spacing.pow(0.82f)
-        val spacingFactor = if (hasCustomTexture()) {
-            0.22f + curve * 1.28f
-        } else {
-            0.16f + curve * 0.72f
+        val curve = spacing.pow(0.9f)
+        val baseFactor = when (profile) {
+            BrushRenderProfile.SKETCH_PENCIL -> if (hasCustomTexture()) 0.08f else 0.06f
+            BrushRenderProfile.CLEAN_INKER -> if (hasCustomTexture()) 0.06f else 0.05f
+            BrushRenderProfile.TECHNICAL_PEN -> if (hasCustomTexture()) 0.07f else 0.06f
+            BrushRenderProfile.BRUSH_PEN -> if (hasCustomTexture()) 0.08f else 0.07f
+            BrushRenderProfile.MARKER_FILL -> if (hasCustomTexture()) 0.1f else 0.09f
+            BrushRenderProfile.CALLIGRAPHY_NIB -> if (hasCustomTexture()) 0.09f else 0.08f
+            BrushRenderProfile.AIRBRUSH_SOFT -> if (hasCustomTexture()) 0.14f else 0.12f
         }
-        val maxFactor = if (hasCustomTexture()) 1.6f else 0.9f
+        val maxFactor = when (profile) {
+            BrushRenderProfile.SKETCH_PENCIL -> if (hasCustomTexture()) 1.18f else 0.56f
+            BrushRenderProfile.CLEAN_INKER -> if (hasCustomTexture()) 1.28f else 0.5f
+            BrushRenderProfile.TECHNICAL_PEN -> if (hasCustomTexture()) 1.14f else 0.48f
+            BrushRenderProfile.BRUSH_PEN -> if (hasCustomTexture()) 1.52f else 0.58f
+            BrushRenderProfile.MARKER_FILL -> if (hasCustomTexture()) 1.35f else 0.68f
+            BrushRenderProfile.CALLIGRAPHY_NIB -> if (hasCustomTexture()) 1.18f else 0.62f
+            BrushRenderProfile.AIRBRUSH_SOFT -> if (hasCustomTexture()) 1.3f else 0.84f
+        }
+        val spacingFactor = baseFactor + (maxFactor - baseFactor) * curve
         return (footprint * spacingFactor)
-            .coerceAtLeast(footprint * 0.12f)
+            .coerceAtLeast(footprint * baseFactor)
             .coerceAtMost(footprint * maxFactor)
     }
 
@@ -1490,8 +1624,8 @@ class DrawingView @JvmOverloads constructor(
         val step = if (effectiveBrushSpacing() > 0f) {
             spacingDistance(maxPaint)
         } else {
-            (effectiveStampFootprint(maxPaint) * 0.18f).coerceAtLeast(1f)
-        }.coerceAtLeast(effectiveStampFootprint(maxPaint) * 0.12f)
+            (effectiveStampFootprint(maxPaint) * texturedContinuityStepFactor()).coerceAtLeast(1f)
+        }.coerceAtLeast(effectiveStampFootprint(maxPaint) * 0.08f)
 
         if (distance <= 0.001f) {
             drawStamp(raster, fromX, fromY, createDynamicPaint(toPressure), angle)
@@ -1555,11 +1689,27 @@ class DrawingView @JvmOverloads constructor(
 
     private fun effectiveStampFootprint(paint: Paint): Float {
         val base = paint.strokeWidth.coerceAtLeast(1f)
-        return when (brushShape) {
-            BrushShape.CALLIGRAPHY -> base * 0.9f
-            BrushShape.SQUARE -> base
-            BrushShape.ROUND, BrushShape.MARKER, BrushShape.PENCIL, BrushShape.AIRBRUSH -> base
+        return when (activeBrushProfile()) {
+            BrushRenderProfile.SKETCH_PENCIL -> base * 0.72f
+            BrushRenderProfile.CLEAN_INKER -> base * 0.84f
+            BrushRenderProfile.TECHNICAL_PEN -> base * 0.78f
+            BrushRenderProfile.BRUSH_PEN -> base * 0.9f
+            BrushRenderProfile.MARKER_FILL -> base * 1.02f
+            BrushRenderProfile.CALLIGRAPHY_NIB -> base * 0.84f
+            BrushRenderProfile.AIRBRUSH_SOFT -> base * 1.08f
         }.coerceAtLeast(1f)
+    }
+
+    private fun texturedContinuityStepFactor(): Float {
+        return when (activeBrushProfile()) {
+            BrushRenderProfile.SKETCH_PENCIL -> 0.12f
+            BrushRenderProfile.CLEAN_INKER -> 0.1f
+            BrushRenderProfile.TECHNICAL_PEN -> 0.1f
+            BrushRenderProfile.BRUSH_PEN -> 0.11f
+            BrushRenderProfile.MARKER_FILL -> 0.14f
+            BrushRenderProfile.CALLIGRAPHY_NIB -> 0.12f
+            BrushRenderProfile.AIRBRUSH_SOFT -> 0.18f
+        }
     }
 
     private fun drawStamp(raster: TiledLayerRaster, x: Float, y: Float, paint: Paint, angle: Float) {
@@ -1621,7 +1771,7 @@ class DrawingView @JvmOverloads constructor(
             this.shader = shader
             colorFilter = PorterDuffColorFilter(brushColor, PorterDuff.Mode.SRC_IN)
         }
-        canvas.drawRect(x - half, y - half, x + half, y + half, stampPaint)
+        canvas.drawOval(x - half, y - half, x + half, y + half, stampPaint)
     }
 
     private fun drawCalligraphyStamp(canvas: Canvas, x: Float, y: Float, paint: Paint, angle: Float) {
@@ -1805,15 +1955,34 @@ class DrawingView @JvmOverloads constructor(
 
                 // Draw selection handles for the active selection tool.
                 val handles = buildSelectionHandlePointsInBitmapSpace()
-                // Scale handle radius inversely with viewport zoom so handles stay ~20dp on screen
+                // Keep handles visually stable across zoom levels
                 val vals = FloatArray(9); viewportMatrix.getValues(vals)
                 val vScale = vals[android.graphics.Matrix.MSCALE_X].coerceAtLeast(0.1f)
-                val handleR = 20f / vScale
                 val strokeW = handleStrokePaint.strokeWidth
                 handleStrokePaint.strokeWidth = strokeW / vScale
                 handles.forEach { handle ->
-                    canvas.drawCircle(handle.x, handle.y, handleR, handlePaint)
-                    canvas.drawCircle(handle.x, handle.y, handleR, handleStrokePaint)
+                    when (handle.type) {
+                        LassoHandle.PIVOT -> drawPivotHandle(canvas, handle.x, handle.y, vScale)
+                        LassoHandle.ROTATE -> drawRotateHandleIcon(
+                            canvas = canvas,
+                            x = handle.x,
+                            y = handle.y,
+                            radius = LASSO_ROTATE_HANDLE_RADIUS_PX / vScale,
+                            scale = vScale
+                        )
+                        LassoHandle.SCALE -> drawScaleHandleIcon(
+                            canvas = canvas,
+                            x = handle.x,
+                            y = handle.y,
+                            radius = LASSO_SCALE_HANDLE_RADIUS_PX / vScale,
+                            scale = vScale
+                        )
+                        else -> {
+                            val handleR = 20f / vScale
+                            canvas.drawCircle(handle.x, handle.y, handleR, handlePaint)
+                            canvas.drawCircle(handle.x, handle.y, handleR, handleStrokePaint)
+                        }
+                    }
                 }
                 handleStrokePaint.strokeWidth = strokeW
             }
@@ -1932,13 +2101,38 @@ class DrawingView @JvmOverloads constructor(
                         val touchX = event.x
                         val touchY = event.y
                         val touchBitmap = screenToBitmap(touchX, touchY)
+                        val touchInsideSelection = isScreenPointInsideSelection(touchX, touchY)
                         val hitHandle = findSelectionHandleAtScreen(touchX, touchY)
-                        if (hitHandle != LassoHandle.NONE) {
-                            beginSelectionHandleTransform(hitHandle, touchBitmap)
+                        if (touchInsideSelection) {
+                            if (selectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT) {
+                                if (hitHandle != LassoHandle.NONE) {
+                                    beginSelectionHandleTransform(hitHandle, touchBitmap)
+                                    return true
+                                }
+                                beginSelectionHandleTransform(LassoHandle.MOVE, touchBitmap)
+                                return true
+                            }
+                            when {
+                                hitHandle == LassoHandle.PIVOT -> {
+                                    beginSelectionHandleTransform(hitHandle, touchBitmap)
+                                    return true
+                                }
+                                hitHandle == LassoHandle.ROTATE &&
+                                    isTouchInsideVisualHandleZone(LassoHandle.ROTATE, touchX, touchY) -> {
+                                    beginSelectionHandleTransform(hitHandle, touchBitmap)
+                                    return true
+                                }
+                                hitHandle == LassoHandle.SCALE &&
+                                    isTouchInsideVisualHandleZone(LassoHandle.SCALE, touchX, touchY) -> {
+                                    beginSelectionHandleTransform(hitHandle, touchBitmap)
+                                    return true
+                                }
+                            }
+                            beginSelectionHandleTransform(LassoHandle.MOVE, touchBitmap)
                             return true
                         }
-                        if (isScreenPointInsideSelection(touchX, touchY)) {
-                            beginSelectionHandleTransform(LassoHandle.MOVE, touchBitmap)
+                        if (hitHandle != LassoHandle.NONE) {
+                            beginSelectionHandleTransform(hitHandle, touchBitmap)
                             return true
                         }
                         if (canCreateSelectionWithCurrentTool()) {
@@ -2076,19 +2270,16 @@ class DrawingView @JvmOverloads constructor(
                         strokeUndoSaved = true
                     }
                     val rawPoint = screenToBitmap(event.x, event.y)
-                    val stabilizedX = smoothCoordinate(lastRawDrawX, rawPoint.x, stabilizationAmount)
-                    val stabilizedY = smoothCoordinate(lastRawDrawY, rawPoint.y, stabilizationAmount)
-                    val smoothedX = smoothCoordinate(lastDrawX, stabilizedX, smoothingAmount)
-                    val smoothedY = smoothCoordinate(lastDrawY, stabilizedY, smoothingAmount)
+                    val filteredPoint = filteredStrokePoint(rawPoint.x, rawPoint.y)
                     val pressure = ((lastDrawPressure + resolvePressure(event)) / 2f).coerceIn(0.05f, 1f)
 
-                    drawSegment(lastDrawX, lastDrawY, smoothedX, smoothedY, lastDrawPressure, pressure)
+                    drawSegment(lastDrawX, lastDrawY, filteredPoint.x, filteredPoint.y, lastDrawPressure, pressure)
 
-                    currentPath = Path().apply { moveTo(smoothedX, smoothedY) }
+                    currentPath = Path().apply { moveTo(filteredPoint.x, filteredPoint.y) }
                     lastRawDrawX = rawPoint.x
                     lastRawDrawY = rawPoint.y
-                    lastDrawX = smoothedX
-                    lastDrawY = smoothedY
+                    lastDrawX = filteredPoint.x
+                    lastDrawY = filteredPoint.y
                     lastDrawPressure = pressure
                     invalidate(); return true
                 }
@@ -2176,11 +2367,19 @@ class DrawingView @JvmOverloads constructor(
                         strokeUndoSaved = true
                     }
                     val bp = screenToBitmap(event.x, event.y)
+                    val filteredEndPoint = filteredStrokePoint(bp.x, bp.y, finishing = true)
                     val endPressure = ((lastDrawPressure + resolvePressure(event)) / 2f).coerceIn(0.05f, 1f)
-                    drawSegment(lastDrawX, lastDrawY, bp.x, bp.y, lastDrawPressure, endPressure)
+                    drawSegment(
+                        lastDrawX,
+                        lastDrawY,
+                        filteredEndPoint.x,
+                        filteredEndPoint.y,
+                        lastDrawPressure,
+                        endPressure
+                    )
                     if (hasCustomTexture() || effectiveBrushSpacing() > 0f) {
                         val paint = createDynamicPaint(endPressure)
-                        val stampAngle = atan2(bp.y - lastDrawY, bp.x - lastDrawX)
+                        val stampAngle = atan2(bp.y - filteredEndPoint.y, bp.x - filteredEndPoint.x)
                         currentLayerRaster?.let { raster ->
                             drawStamp(raster, bp.x, bp.y, paint, stampAngle)
                         }
@@ -2288,7 +2487,6 @@ class DrawingView @JvmOverloads constructor(
         selectionBounds = RectF(0f, 0f, w.toFloat(), h.toFloat())
         selectionMatrix = Matrix().apply { setTranslate(left.toFloat(), top.toFloat()) }
         resetRotationPivotToSelectionCenter()
-
         // Erase lasso-shaped area from the drawing
         raster.clearPath(
             path = lassoPath,

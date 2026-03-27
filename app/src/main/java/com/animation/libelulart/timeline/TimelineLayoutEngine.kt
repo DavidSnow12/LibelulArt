@@ -200,7 +200,9 @@ object TimelineLayoutEngine {
             val laneItems = otherPlacements
                 .filter { placement -> placement.laneIndex == lane }
                 .sortedWith(compareBy<TimelineBlockPlacement> { it.timeIndex }.thenBy { it.blockId })
-            val laneAfterRemoval = laneItems.map { placement -> placement.copy(laneIndex = lane, zOrder = lane) }
+            val laneAfterRemoval = laneItems.map { placement ->
+                placement.copy(laneIndex = lane, zOrder = lane)
+            }
             if (lane == normalizedTargetLane) {
                 resolved += insertDraggedBlockWithPush(
                     laneItems = laneAfterRemoval,

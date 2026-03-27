@@ -141,6 +141,12 @@ class BrushPresetRepository(context: Context) {
                 continue
             }
 
+            val rawFactoryKey = item.optString("factoryKey").takeIf { it.isNotBlank() }
+            if (rawFactoryKey in RESERVED_FACTORY_PRESET_KEYS) {
+                skippedCount++
+                continue
+            }
+
             val preset = brushPresetFromJson(item, strict = true)
             if (preset == null) {
                 skippedCount++
@@ -326,75 +332,142 @@ class BrushPresetRepository(context: Context) {
         private const val FACTORY_TEXTURE_PREFIX = "asset://brushes/"
         private const val FACTORY_CREATED_AT_BASE = 1L
         internal const val MAX_PRESET_NAME_LENGTH = 48
-
-        fun factorySortIndex(factoryKey: String?): Int {
-            return FACTORY_PRESET_KEYS.indexOf(factoryKey).takeIf { it >= 0 } ?: Int.MAX_VALUE
-        }
-
-        private val FACTORY_PRESET_KEYS = listOf(
+        private val LEGACY_FACTORY_PRESET_KEYS = setOf(
             "hb_pencil",
             "watercolor_pro",
             "charcoal",
             "real_inking"
         )
 
+        fun factorySortIndex(factoryKey: String?): Int {
+            return FACTORY_PRESET_KEYS.indexOf(factoryKey).takeIf { it >= 0 } ?: Int.MAX_VALUE
+        }
+
+        private val FACTORY_PRESET_KEYS = listOf(
+            "hb_sketch",
+            "draft_2b",
+            "clean_liner",
+            "technical_pen",
+            "brush_pen",
+            "marker_fill",
+            "dry_pencil",
+            "charcoal_edge"
+        )
+        private val RESERVED_FACTORY_PRESET_KEYS = FACTORY_PRESET_KEYS.toSet() + LEGACY_FACTORY_PRESET_KEYS
+
         private fun factoryPresetDefinitions(): List<FactoryPresetDefinition> {
             return listOf(
                 FactoryPresetDefinition(
-                    factoryKey = "hb_pencil",
-                    name = "Lapiz HB",
+                    factoryKey = "hb_sketch",
+                    name = "HB Sketch",
                     tool = DrawingTool.PEN,
                     textureReference = "${FACTORY_TEXTURE_PREFIX}pencil_tip.png",
-                    size = 5f,
-                    opacity = 0.62f,
-                    pressureSizeEnabled = true,
-                    pressureOpacityEnabled = false,
-                    stabilization = 0.08f,
-                    smoothing = 0.10f,
-                    shape = BrushShape.PENCIL,
-                    spacing = 0.08f
-                ),
-                FactoryPresetDefinition(
-                    factoryKey = "watercolor_pro",
-                    name = "Acuarela Pro",
-                    tool = DrawingTool.BRUSH,
-                    textureReference = "${FACTORY_TEXTURE_PREFIX}watercolor_tip.png",
-                    size = 18f,
-                    opacity = 0.26f,
+                    size = 4.5f,
+                    opacity = 0.56f,
                     pressureSizeEnabled = true,
                     pressureOpacityEnabled = true,
-                    stabilization = 0.04f,
-                    smoothing = 0.12f,
-                    shape = BrushShape.AIRBRUSH,
-                    spacing = 0.34f
+                    stabilization = 0.1f,
+                    smoothing = 0.08f,
+                    shape = BrushShape.PENCIL,
+                    spacing = 0.04f
                 ),
                 FactoryPresetDefinition(
-                    factoryKey = "charcoal",
-                    name = "Carboncillo",
-                    tool = DrawingTool.BRUSH,
-                    textureReference = "${FACTORY_TEXTURE_PREFIX}charcoal_tip.png",
-                    size = 20f,
-                    opacity = 0.58f,
+                    factoryKey = "draft_2b",
+                    name = "2B Draft",
+                    tool = DrawingTool.PEN,
+                    textureReference = "${FACTORY_TEXTURE_PREFIX}pencil_tip.png",
+                    size = 7.5f,
+                    opacity = 0.74f,
                     pressureSizeEnabled = true,
                     pressureOpacityEnabled = true,
                     stabilization = 0.06f,
-                    smoothing = 0.08f,
-                    shape = BrushShape.MARKER,
-                    spacing = 0.42f
+                    smoothing = 0.06f,
+                    shape = BrushShape.PENCIL,
+                    spacing = 0.07f
                 ),
                 FactoryPresetDefinition(
-                    factoryKey = "real_inking",
-                    name = "Entintado Real",
+                    factoryKey = "clean_liner",
+                    name = "Clean Liner",
                     tool = DrawingTool.PEN,
                     textureReference = "${FACTORY_TEXTURE_PREFIX}ink_tip.png",
-                    size = 7f,
+                    size = 4.2f,
                     opacity = 1f,
                     pressureSizeEnabled = true,
                     pressureOpacityEnabled = false,
-                    stabilization = 0.72f,
-                    smoothing = 0.20f,
+                    stabilization = 0.48f,
+                    smoothing = 0.16f,
                     shape = BrushShape.ROUND,
-                    spacing = 0.06f
+                    spacing = 0.03f
+                ),
+                FactoryPresetDefinition(
+                    factoryKey = "technical_pen",
+                    name = "Technical Pen",
+                    tool = DrawingTool.PEN,
+                    textureReference = null,
+                    size = 3.2f,
+                    opacity = 1f,
+                    pressureSizeEnabled = false,
+                    pressureOpacityEnabled = false,
+                    stabilization = 0.3f,
+                    smoothing = 0.08f,
+                    shape = BrushShape.ROUND,
+                    spacing = 0f
+                ),
+                FactoryPresetDefinition(
+                    factoryKey = "brush_pen",
+                    name = "Brush Pen",
+                    tool = DrawingTool.BRUSH,
+                    textureReference = "${FACTORY_TEXTURE_PREFIX}ink_tip.png",
+                    size = 9.5f,
+                    opacity = 0.9f,
+                    pressureSizeEnabled = true,
+                    pressureOpacityEnabled = true,
+                    stabilization = 0.24f,
+                    smoothing = 0.12f,
+                    shape = BrushShape.CALLIGRAPHY,
+                    spacing = 0.05f
+                ),
+                FactoryPresetDefinition(
+                    factoryKey = "marker_fill",
+                    name = "Marker Fill",
+                    tool = DrawingTool.BRUSH,
+                    textureReference = null,
+                    size = 18f,
+                    opacity = 0.78f,
+                    pressureSizeEnabled = false,
+                    pressureOpacityEnabled = false,
+                    stabilization = 0.08f,
+                    smoothing = 0.06f,
+                    shape = BrushShape.MARKER,
+                    spacing = 0.1f
+                ),
+                FactoryPresetDefinition(
+                    factoryKey = "dry_pencil",
+                    name = "Dry Pencil",
+                    tool = DrawingTool.PEN,
+                    textureReference = "${FACTORY_TEXTURE_PREFIX}charcoal_tip.png",
+                    size = 6f,
+                    opacity = 0.46f,
+                    pressureSizeEnabled = true,
+                    pressureOpacityEnabled = true,
+                    stabilization = 0.04f,
+                    smoothing = 0.06f,
+                    shape = BrushShape.PENCIL,
+                    spacing = 0.12f
+                ),
+                FactoryPresetDefinition(
+                    factoryKey = "charcoal_edge",
+                    name = "Charcoal Edge",
+                    tool = DrawingTool.BRUSH,
+                    textureReference = "${FACTORY_TEXTURE_PREFIX}charcoal_tip.png",
+                    size = 16f,
+                    opacity = 0.64f,
+                    pressureSizeEnabled = true,
+                    pressureOpacityEnabled = true,
+                    stabilization = 0.05f,
+                    smoothing = 0.07f,
+                    shape = BrushShape.MARKER,
+                    spacing = 0.18f
                 )
             )
         }
@@ -405,7 +478,7 @@ class BrushPresetRepository(context: Context) {
         val name: String,
         val color: Int = BrushPreset(name = "Preset").color,
         val tool: DrawingTool,
-        val textureReference: String,
+        val textureReference: String?,
         val size: Float,
         val opacity: Float,
         val pressureSizeEnabled: Boolean,

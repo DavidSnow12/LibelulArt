@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
 import com.animation.libelulart.export.WorkspaceCompositor
+import com.animation.libelulart.model.BrushSettings
+import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.test.TestProjectFactory
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -89,8 +91,13 @@ class ProjectFileRepositoryRoundTripTest {
         )
         val project = introProject.copy(
             scenes = mutableListOf(introScene, outroScene),
-            activeSceneId = outroScene.id
+            activeSceneId = outroScene.id,
+            brushSettings = BrushSettings(size = 11f, opacity = 0.62f, tool = DrawingTool.BRUSH),
+            penToolSettings = BrushSettings(size = 4f, opacity = 0.91f, tool = DrawingTool.PEN),
+            brushToolSettings = BrushSettings(size = 19f, opacity = 0.47f, tool = DrawingTool.BRUSH),
+            eraserToolSettings = BrushSettings(size = 31f, opacity = 1f, tool = DrawingTool.ERASER)
         )
+        introScene.blocks[0].frame.activeLayerId = introScene.blocks[0].frame.layers[1].id
 
         val projectId = repository.generateProjectId()
         createdProjectIds += projectId
@@ -114,10 +121,25 @@ class ProjectFileRepositoryRoundTripTest {
         assertEquals(2, loaded.scenes[0].blocks[0].frame.layers.size)
         assertEquals("Highlights", loaded.scenes[0].blocks[0].frame.layers[1].name)
         assertEquals(0.5f, loaded.scenes[0].blocks[0].frame.layers[1].opacity)
+        assertEquals(
+            loaded.scenes[0].blocks[0].frame.layers[1].id,
+            loaded.scenes[0].blocks[0].frame.activeLayerId
+        )
         assertTrue(loaded.scenes[1].blocks[0].frame.layers[0].isLocked)
         assertNull(loaded.scenes[0].blocks[0].frame.layers[0].bitmap)
         assertNull(loaded.scenes[0].blocks[0].frame.layers[0].raster)
         assertNotNull(loaded.scenes[0].blocks[0].frame.layers[0].sourceRef)
+        assertEquals(4f, loaded.penToolSettings.size)
+        assertEquals(0.91f, loaded.penToolSettings.opacity)
+        assertEquals(DrawingTool.PEN, loaded.penToolSettings.tool)
+        assertEquals(19f, loaded.brushToolSettings.size)
+        assertEquals(0.47f, loaded.brushToolSettings.opacity)
+        assertEquals(DrawingTool.BRUSH, loaded.brushToolSettings.tool)
+        assertEquals(31f, loaded.eraserToolSettings.size)
+        assertEquals(1f, loaded.eraserToolSettings.opacity)
+        assertEquals(DrawingTool.ERASER, loaded.eraserToolSettings.tool)
+        assertEquals(11f, loaded.brushSettings.size)
+        assertEquals(DrawingTool.BRUSH, loaded.brushSettings.tool)
 
         val loadedIntroBitmap = WorkspaceCompositor.renderSceneFrameStageBitmap(
             scene = loaded.scenes[0],

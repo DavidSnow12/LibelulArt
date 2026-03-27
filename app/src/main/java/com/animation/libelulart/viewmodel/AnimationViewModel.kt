@@ -21,7 +21,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.animation.libelulart.data.brush.ImportResult
 import com.animation.libelulart.data.brush.BrushPresetRepository
+import com.animation.libelulart.data.brush.BrushPreviewKind
+import com.animation.libelulart.data.brush.BrushPreviewSpec
+import com.animation.libelulart.data.brush.BrushPresetThumbnailStorage
+import com.animation.libelulart.data.brush.BrushTextureCatalog
 import com.animation.libelulart.data.brush.BrushTextureStorage
+import com.animation.libelulart.data.brush.BrushTextureThumbnailStorage
 import com.animation.libelulart.data.project.ProjectFileRepository
 import com.animation.libelulart.data.project.ProjectSummary
 import com.animation.libelulart.export.AlphaVideoCapability
@@ -37,8 +42,11 @@ import com.animation.libelulart.export.PreparedExportRequest
 import com.animation.libelulart.export.WorkspaceCompositor
 import com.animation.libelulart.model.AnimationProject
 import com.animation.libelulart.model.BrushPreset
+import com.animation.libelulart.model.BrushBrowserCategory
 import com.animation.libelulart.model.BrushShape
 import com.animation.libelulart.model.BrushSettings
+import com.animation.libelulart.model.BrushTextureEntry
+import com.animation.libelulart.model.browserCategory
 import com.animation.libelulart.model.CanvasSelectionAction
 import com.animation.libelulart.model.CanvasSelectionActionRequest
 import com.animation.libelulart.model.CanvasSelectionHandleLayout
@@ -90,7 +98,10 @@ import kotlin.math.roundToInt
 class AnimationViewModel(application: Application) : AndroidViewModel(application) {
 
     private val brushPresetRepository = BrushPresetRepository(application.applicationContext)
+    private val brushPresetThumbnailStorage = BrushPresetThumbnailStorage(application.applicationContext)
+    private val brushTextureCatalog = BrushTextureCatalog(application.applicationContext)
     private val brushTextureStorage = BrushTextureStorage(application.applicationContext)
+    private val brushTextureThumbnailStorage = BrushTextureThumbnailStorage(application.applicationContext)
     private val projectRepository = ProjectFileRepository(application.applicationContext)
     private val animationExporter = AnimationExporter(application.applicationContext)
     private val alphaVideoCapabilityProbe = AlphaVideoCapabilityProbe(application.applicationContext)
@@ -140,6 +151,39 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         private set
     var brushPresets by mutableStateOf<List<BrushPreset>>(emptyList())
         private set
+    var brushPresetThumbnailPaths by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+    var brushBrowserCategory by mutableStateOf(BrushBrowserCategory.SKETCHING)
+        private set
+    var brushBrowserCategories by mutableStateOf<List<BrushBrowserCategory>>(emptyList())
+        private set
+    var brushTextureEntries by mutableStateOf<List<BrushTextureEntry>>(emptyList())
+        private set
+    var brushTextureThumbnailPaths by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+    var isBrushLibraryCompactLayout by mutableStateOf(false)
+        private set
+    var showLivePreviewInTuningPanel by mutableStateOf(true)
+        private set
+    val activeBrushPreviewSpec: BrushPreviewSpec
+        get() = BrushPreviewSpec.fromPreset(
+            BrushPreset(
+                id = lastAppliedPresetId ?: "active-preview",
+                name = "Active Preview",
+                color = brushSettings.color,
+                tool = currentTool,
+                size = brushSettings.size,
+                opacity = brushSettings.opacity,
+                pressureSizeEnabled = brushSettings.pressureSizeEnabled,
+                pressureOpacityEnabled = brushSettings.pressureOpacityEnabled,
+                stabilization = brushSettings.stabilization,
+                smoothing = brushSettings.smoothing,
+                shape = brushSettings.shape,
+                spacing = brushSettings.spacing,
+                customTexturePath = brushSettings.customTexturePath
+            ),
+            BrushPreviewKind.LIVE_PREVIEW
+        )
     var currentTool by mutableStateOf(DrawingTool.PEN)
         private set
     var hasCanvasSelection by mutableStateOf(false)
@@ -318,6 +362,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         brushPresets = brushPresetRepository.initializeFactoryPresets()
+        refreshBrushPresetThumbnails()
+        refreshBrushTextureLibrary()
+        refreshBrushBrowserCategories()
         val loaded = projectRepository.loadLastOpenedProject()
         if (loaded != null) {
             currentProjectId = loaded.first
@@ -337,6 +384,11 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun normalizeBrushDefaults(settings: BrushSettings): BrushSettings {
         return settings.copy(
+            tool = when (settings.tool) {
+                DrawingTool.BRUSH -> DrawingTool.BRUSH
+                DrawingTool.ERASER -> DrawingTool.ERASER
+                else -> DrawingTool.PEN
+            },
             stabilization = settings.stabilization.coerceIn(0f, 1f).takeIf { it >= 0.02f } ?: 0f,
             smoothing = settings.smoothing.coerceIn(0f, 1f).takeIf { it >= 0.02f } ?: 0f,
             spacing = settings.spacing.coerceIn(0f, 1f).takeIf { it >= 0.02f } ?: 0f,
@@ -344,18 +396,103 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
+    private fun normalizePersistentBrushTool(tool: DrawingTool): DrawingTool {
+        return when (tool) {
+            DrawingTool.BRUSH -> DrawingTool.BRUSH
+            DrawingTool.ERASER -> DrawingTool.ERASER
+            else -> DrawingTool.PEN
+        }
+    }
+
+    private fun settingsForTool(tool: DrawingTool): BrushSettings {
+        return when (tool) {
+            DrawingTool.BRUSH -> project.brushToolSettings
+            DrawingTool.ERASER -> project.eraserToolSettings
+            else -> project.penToolSettings
+        }
+    }
+
+    private fun persistToolSettings(
+        tool: DrawingTool,
+        settings: BrushSettings
+    ) {
+        val normalizedTool = normalizePersistentBrushTool(tool)
+        val normalized = normalizeBrushDefaults(
+            settings.copy(tool = normalizedTool)
+        )
+        project = when (normalizedTool) {
+            DrawingTool.BRUSH -> project.copy(
+                brushSettings = if (currentTool == DrawingTool.BRUSH) normalized else project.brushSettings,
+                brushToolSettings = normalized
+            )
+
+            DrawingTool.ERASER -> project.copy(
+                brushSettings = if (currentTool == DrawingTool.ERASER) normalized else project.brushSettings,
+                eraserToolSettings = normalized
+            )
+
+            else -> project.copy(
+                brushSettings = if (currentTool == DrawingTool.PEN) normalized else project.brushSettings,
+                penToolSettings = normalized
+            )
+        }
+    }
+
+    private fun syncCurrentToolSettingsToProject() {
+        val normalized = normalizeBrushDefaults(
+            brushSettings.copy(tool = normalizePersistentBrushTool(currentTool))
+        )
+        brushSettings = normalized
+        brushSize = normalized.size
+        brushOpacity = normalized.opacity
+        persistToolSettings(currentTool, normalized)
+        project = project.copy(brushSettings = normalized)
+        scheduleAutosave()
+    }
+
+    private fun updateCurrentToolSettings(transform: (BrushSettings) -> BrushSettings) {
+        val next = normalizeBrushDefaults(
+            transform(brushSettings).copy(tool = normalizePersistentBrushTool(currentTool))
+        )
+        brushSettings = next
+        brushSize = next.size
+        brushOpacity = next.opacity
+        persistToolSettings(currentTool, next)
+        project = project.copy(brushSettings = next)
+        scheduleAutosave()
+    }
+
+    private fun syncToolSettingsFromProject(targetProject: AnimationProject): AnimationProject {
+        val legacy = normalizeBrushDefaults(targetProject.brushSettings)
+        val penSettings = normalizeBrushDefaults(targetProject.penToolSettings.copy(tool = DrawingTool.PEN))
+        val brushToolSettings = normalizeBrushDefaults(targetProject.brushToolSettings.copy(tool = DrawingTool.BRUSH))
+        val eraserToolSettings = normalizeBrushDefaults(targetProject.eraserToolSettings.copy(tool = DrawingTool.ERASER))
+        val activeTool = normalizePersistentBrushTool(legacy.tool)
+        val activeSettings = when (activeTool) {
+            DrawingTool.BRUSH -> brushToolSettings
+            DrawingTool.ERASER -> eraserToolSettings
+            else -> penSettings
+        }
+        val normalizedProject = targetProject.copy(
+            brushSettings = activeSettings,
+            penToolSettings = penSettings,
+            brushToolSettings = brushToolSettings,
+            eraserToolSettings = eraserToolSettings
+        )
+        applyBrushSettings(activeSettings, syncToProject = false)
+        return normalizedProject
+    }
+
     private fun syncBrushFromProject(targetProject: AnimationProject) {
-        val normalized = normalizeBrushDefaults(targetProject.brushSettings)
-        applyBrushSettings(normalized, syncToProject = false)
-        if (targetProject.brushSettings != normalized) {
-            project = targetProject.copy(brushSettings = normalized)
+        val normalizedProject = syncToolSettingsFromProject(targetProject)
+        if (targetProject != normalizedProject) {
+            project = normalizedProject
             scheduleAutosave()
         }
     }
 
     private fun syncBrushToProject() {
-        project = project.copy(brushSettings = brushSettings)
-        scheduleAutosave()
+        syncCurrentToolSettingsToProject()
     }
 
     private fun applyBrushSettings(
@@ -366,9 +503,12 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         brushSettings = normalized
         brushSize = normalized.size
         brushOpacity = normalized.opacity
-        currentTool = if (normalized.tool == DrawingTool.BRUSH) DrawingTool.BRUSH else DrawingTool.PEN
+        currentTool = normalizePersistentBrushTool(normalized.tool)
+        refreshBrushBrowserCategories()
         if (syncToProject) {
-            syncBrushToProject()
+            persistToolSettings(currentTool, normalized)
+            project = project.copy(brushSettings = normalized)
+            scheduleAutosave()
         }
     }
 
@@ -539,15 +679,40 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     // ===== Drawing Tool Operations =====
 
     fun selectTool(tool: DrawingTool) {
-        currentTool = tool
+        val normalizedTool = when (tool) {
+            DrawingTool.BRUSH -> DrawingTool.BRUSH
+            DrawingTool.PEN -> DrawingTool.PEN
+            DrawingTool.ERASER -> DrawingTool.ERASER
+            else -> tool
+        }
+        val previousBrushTool = currentTool
+        if (
+            previousBrushTool == DrawingTool.PEN ||
+            previousBrushTool == DrawingTool.BRUSH ||
+            previousBrushTool == DrawingTool.ERASER
+        ) {
+            persistToolSettings(previousBrushTool, brushSettings.copy(tool = previousBrushTool))
+        }
+        currentTool = normalizedTool
         isCanvasSelectionPanelVisible = tool == DrawingTool.TRANSFORM
         canvasSelectionTransformMode = if (tool == DrawingTool.TRANSFORM) {
             CanvasSelectionTransformMode.FREE_DEFORM_4_POINT
         } else {
             CanvasSelectionTransformMode.NORMAL
         }
-        brushSettings = brushSettings.copy(tool = tool)
-        syncBrushToProject()
+        if (
+            normalizedTool == DrawingTool.PEN ||
+            normalizedTool == DrawingTool.BRUSH ||
+            normalizedTool == DrawingTool.ERASER
+        ) {
+            val toolSettings = settingsForTool(normalizedTool).copy(tool = normalizedTool)
+            brushSettings = normalizeBrushDefaults(toolSettings)
+            brushSize = brushSettings.size
+            brushOpacity = brushSettings.opacity
+            project = project.copy(brushSettings = brushSettings)
+        }
+        refreshBrushBrowserCategories()
+        scheduleAutosave()
     }
 
     fun showCanvasSelectionPanel() {
@@ -666,6 +831,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             settings = brushSettings.copy(tool = if (currentTool == DrawingTool.BRUSH) DrawingTool.BRUSH else DrawingTool.PEN)
         )
         brushPresets = brushPresetRepository.savePreset(preset)
+        refreshBrushPresetThumbnails()
+        refreshBrushBrowserCategories()
         showBrushPresetFeedback("Preset guardado: ${brushPresets.lastOrNull { it.id == preset.id }?.name ?: preset.name}")
     }
 
@@ -684,6 +851,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         brushPresets = brushPresetRepository.deletePreset(presetId)
+        brushPresetThumbnailStorage.deleteThumbnail(presetId)
+        refreshBrushPresetThumbnails()
+        refreshBrushBrowserCategories()
         if (lastAppliedPresetId == presetId) {
             lastAppliedPresetId = null
         }
@@ -738,6 +908,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             brushPresetRepository.renamePreset(id, newName)
         }.onSuccess { updated ->
             brushPresets = updated
+            refreshBrushPresetThumbnails()
+            refreshBrushBrowserCategories()
             val finalName = updated.firstOrNull { it.id == id }?.name ?: newName.trim()
             dismissRenamePresetDialog()
             showBrushPresetFeedback("Preset renombrado: $finalName")
@@ -776,6 +948,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         }.onSuccess { result ->
             lastBrushPresetImportResult = result
             brushPresets = brushPresetRepository.loadPresets()
+            refreshBrushPresetThumbnails()
+            refreshBrushBrowserCategories()
             val isError = result.imported == 0
             showBrushPresetFeedback(buildImportSummary(result), isError = isError)
         }.onFailure { error ->
@@ -825,6 +999,51 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun refreshBrushPresetThumbnails() {
+        brushPresetThumbnailPaths = runCatching {
+            brushPresetThumbnailStorage.refreshThumbnails(brushPresets)
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun refreshBrushTextureLibrary() {
+        brushTextureEntries = runCatching {
+            brushTextureCatalog.loadEntries()
+        }.getOrDefault(emptyList())
+        brushTextureThumbnailPaths = runCatching {
+            brushTextureThumbnailStorage.refreshThumbnails(brushTextureEntries)
+        }.getOrDefault(emptyMap())
+        refreshBrushBrowserCategories()
+    }
+
+    private fun refreshBrushBrowserCategories() {
+        val visiblePresets = brushPresets
+            .filter { preset -> preset.tool == currentTool }
+            .ifEmpty { brushPresets }
+        val categories = buildList {
+            val factoryVisible = visiblePresets.filter { it.isFactoryPreset }
+            BrushBrowserCategory.entries
+                .filterNot { it == BrushBrowserCategory.USER_BRUSHES || it.isTextureCategory }
+                .forEach { category ->
+                    if (factoryVisible.any { it.browserCategory() == category }) {
+                        add(category)
+                    }
+                }
+            if (brushTextureEntries.any { it.browserCategory() == BrushBrowserCategory.TEXTURES }) {
+                add(BrushBrowserCategory.TEXTURES)
+            }
+            if (brushTextureEntries.any { it.browserCategory() == BrushBrowserCategory.IMPORTED }) {
+                add(BrushBrowserCategory.IMPORTED)
+            }
+            if (visiblePresets.any { !it.isFactoryPreset }) {
+                add(BrushBrowserCategory.USER_BRUSHES)
+            }
+        }.distinct()
+        brushBrowserCategories = categories
+        if (brushBrowserCategory !in categories) {
+            brushBrowserCategory = categories.firstOrNull() ?: BrushBrowserCategory.TEXTURES
+        }
+    }
+
     private fun readTextFromUri(uri: Uri): String {
         if (uri.scheme == "file") {
             val path = requireNotNull(uri.path) { "Ruta de archivo invalida" }
@@ -854,17 +1073,17 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setBrushColor(color: Int) {
-        brushSettings = brushSettings.copy(color = color)
-        syncBrushToProject()
+        updateCurrentToolSettings { it.copy(color = color) }
     }
 
     fun importBrushTexture(sourceUri: Uri) {
         runCatching {
             brushTextureStorage.importTexture(sourceUri)
         }.onSuccess { texturePath ->
-            brushSettings = brushSettings.copy(customTexturePath = texturePath)
+            updateCurrentToolSettings { it.copy(customTexturePath = texturePath) }
             lastFailedBrushTexturePath = null
-            syncBrushToProject()
+            refreshBrushTextureLibrary()
+            brushBrowserCategory = BrushBrowserCategory.IMPORTED
             showBrushPresetFeedback("Textura importada")
         }.onFailure { error ->
             showBrushPresetFeedback(
@@ -876,10 +1095,38 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun clearBrushTexture() {
         if (brushSettings.customTexturePath == null) return
-        brushSettings = brushSettings.copy(customTexturePath = null)
+        updateCurrentToolSettings { it.copy(customTexturePath = null) }
         lastFailedBrushTexturePath = null
-        syncBrushToProject()
         showBrushPresetFeedback("Textura quitada")
+    }
+
+    fun selectBrushBrowserCategory(category: BrushBrowserCategory) {
+        if (category in brushBrowserCategories) {
+            brushBrowserCategory = category
+        }
+    }
+
+    fun updateBrushLibraryCompactLayout(isCompact: Boolean) {
+        isBrushLibraryCompactLayout = isCompact
+    }
+
+    fun updateShowLivePreviewInTuningPanel(enabled: Boolean) {
+        showLivePreviewInTuningPanel = enabled
+    }
+
+    fun applyBrushTextureReference(reference: String?) {
+        val normalizedReference = reference?.takeIf { it.isNotBlank() }
+        if (brushSettings.customTexturePath == normalizedReference) return
+        updateCurrentToolSettings { it.copy(customTexturePath = normalizedReference) }
+        lastFailedBrushTexturePath = null
+        brushBrowserCategory = when {
+            normalizedReference.isNullOrBlank() -> BrushBrowserCategory.TEXTURES
+            normalizedReference.startsWith("asset://") -> BrushBrowserCategory.TEXTURES
+            else -> BrushBrowserCategory.IMPORTED
+        }
+        showBrushPresetFeedback(
+            if (normalizedReference == null) "Textura procedural activada" else "Textura aplicada"
+        )
     }
 
     fun onBrushTextureLoadFailed(texturePath: String) {
@@ -887,54 +1134,43 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         lastFailedBrushTexturePath = texturePath
-        brushSettings = brushSettings.copy(customTexturePath = null)
-        syncBrushToProject()
+        updateCurrentToolSettings { it.copy(customTexturePath = null) }
         showBrushPresetFeedback("La textura no se pudo cargar y se desactivo", isError = true)
     }
 
     fun updateBrushSize(size: Float) {
-        brushSize = size
-        brushSettings = brushSettings.copy(size = size)
-        syncBrushToProject()
+        updateCurrentToolSettings { it.copy(size = size) }
     }
 
     fun updateBrushOpacity(opacity: Float) {
-        brushOpacity = opacity
-        brushSettings = brushSettings.copy(opacity = opacity)
-        syncBrushToProject()
+        updateCurrentToolSettings { it.copy(opacity = opacity) }
     }
 
     fun setPressureSizeEnabled(enabled: Boolean) {
-        brushSettings = brushSettings.copy(pressureSizeEnabled = enabled)
-        syncBrushToProject()
+        updateCurrentToolSettings { it.copy(pressureSizeEnabled = enabled) }
     }
 
     fun setPressureOpacityEnabled(enabled: Boolean) {
-        brushSettings = brushSettings.copy(pressureOpacityEnabled = enabled)
-        syncBrushToProject()
+        updateCurrentToolSettings { it.copy(pressureOpacityEnabled = enabled) }
     }
 
     fun updateBrushStabilization(value: Float) {
         val snapped = if (value < 0.02f) 0f else value
-        brushSettings = brushSettings.copy(stabilization = snapped.coerceIn(0f, 1f))
-        syncBrushToProject()
+        updateCurrentToolSettings { it.copy(stabilization = snapped.coerceIn(0f, 1f)) }
     }
 
     fun updateBrushSmoothing(value: Float) {
         val snapped = if (value < 0.02f) 0f else value
-        brushSettings = brushSettings.copy(smoothing = snapped.coerceIn(0f, 1f))
-        syncBrushToProject()
+        updateCurrentToolSettings { it.copy(smoothing = snapped.coerceIn(0f, 1f)) }
     }
 
     fun setBrushShape(shape: BrushShape) {
-        brushSettings = brushSettings.copy(shape = shape)
-        syncBrushToProject()
+        updateCurrentToolSettings { it.copy(shape = shape) }
     }
 
     fun updateBrushSpacing(value: Float) {
         val snapped = if (value < 0.02f) 0f else value
-        brushSettings = brushSettings.copy(spacing = snapped.coerceIn(0f, 1f))
-        syncBrushToProject()
+        updateCurrentToolSettings { it.copy(spacing = snapped.coerceIn(0f, 1f)) }
     }
 
     /**
@@ -1540,7 +1776,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 lastFocusedBlockId = block.id
                 currentFrameIndex = block.timeIndex
                 currentSubFrameIndex = 0
-                currentLayerIndex = currentLayerIndex.coerceIn(0, block.frame.layers.lastIndex.coerceAtLeast(0))
+                currentLayerIndex = restoreFrameActiveLayer(block.frame, currentLayerIndex)
                 frameVersion++
             }
         }
@@ -1591,7 +1827,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 lastFocusedBlockId = block.id
                 currentFrameIndex = block.timeIndex
                 currentSubFrameIndex = 0
-                currentLayerIndex = currentLayerIndex.coerceIn(0, block.frame.layers.lastIndex.coerceAtLeast(0))
+                currentLayerIndex = restoreFrameActiveLayer(block.frame, currentLayerIndex)
                 frameVersion++
             }
         }
@@ -1667,6 +1903,45 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun getCurrentFrame(): Frame? {
         return getCurrentBlock()?.frame
+    }
+
+    fun getRememberedLayerIndexForBlock(blockId: Long): Int? {
+        val block = getBlocks().firstOrNull { it.id == blockId } ?: return null
+        if (block.frame.layers.isEmpty()) return null
+        return block.frame.activeLayerId
+            ?.let { activeId -> block.frame.layers.indexOfFirst { it.id == activeId } }
+            ?.takeIf { it >= 0 }
+            ?: 0
+    }
+
+    fun getRememberedLayerLabelForBlock(blockId: Long): String? {
+        return getRememberedLayerIndexForBlock(blockId)?.let { "L${it + 1}" }
+    }
+
+    private fun restoreFrameActiveLayer(
+        frame: Frame?,
+        fallbackIndex: Int = currentLayerIndex
+    ): Int {
+        if (frame == null) return 0
+        val layers = frame.layers
+        if (layers.isEmpty()) {
+            frame.activeLayerId = null
+            return 0
+        }
+        val restoredIndex = frame.activeLayerId
+            ?.let { activeId -> layers.indexOfFirst { it.id == activeId } }
+            ?.takeIf { it >= 0 }
+            ?: fallbackIndex.coerceIn(0, layers.lastIndex)
+        frame.activeLayerId = layers.getOrNull(restoredIndex)?.id ?: layers.first().id
+        return restoredIndex
+    }
+
+    private fun rememberCurrentFrameLayerSelection(
+        frame: Frame? = getCurrentFrame(),
+        selectedIndex: Int = currentLayerIndex
+    ) {
+        val targetFrame = frame ?: return
+        targetFrame.activeLayerId = targetFrame.layers.getOrNull(selectedIndex)?.id ?: targetFrame.layers.firstOrNull()?.id
     }
 
     fun getCurrentLayers(): MutableList<Layer> {
@@ -1914,6 +2189,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         currentFrameIndex = target.block.timeIndex
         currentSubFrameIndex = 0
         currentLayerIndex = target.layerIndex
+        rememberCurrentFrameLayerSelection(target.block.frame, target.layerIndex)
     }
 
     private fun buildTimelineLayoutHistoryEntry(sceneId: Long): TimelineLayoutHistoryEntry? {
@@ -2010,6 +2286,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val frame = getCurrentFrame() ?: return
         if (index !in frame.layers.indices) return
         currentLayerIndex = index
+        rememberCurrentFrameLayerSelection(frame, index)
         timelineVersion++
         frameVersion++
     }
@@ -2020,7 +2297,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         lastFocusedBlockId = block.id
         currentFrameIndex = block.timeIndex
         currentSubFrameIndex = 0
-        currentLayerIndex = currentLayerIndex.coerceIn(0, block.frame.layers.lastIndex.coerceAtLeast(0))
+        currentLayerIndex = restoreFrameActiveLayer(block.frame, currentLayerIndex)
         if (isTimelineSelectionMode) {
             selectedBlockIds = selectedBlockIds + block.id
         } else if (selectedBlockIds.isNotEmpty()) {
@@ -2038,14 +2315,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val activeBlock = getCurrentBlock()
         val lastFocusedBlock = getBlocks().firstOrNull { it.id == lastFocusedBlockId }
         val referenceBlock = activeBlock ?: lastFocusedBlock
-        val templateLayers = referenceBlock?.frame?.layers?.map { layer ->
-            createEmptyLayer(
-                name = layer.name,
-                opacity = layer.opacity,
-                isVisible = layer.isVisible,
-                isLocked = layer.isLocked
-            )
-        }?.toMutableList() ?: mutableListOf(createEmptyLayer())
+        val templateLayers = mutableListOf(createEmptyLayer())
         val targetTimeIndex = if (activeBlock != null) {
             activeBlock.timeIndex + activeBlock.frame.durationMultiplier.toInt().coerceAtLeast(1)
         } else {
@@ -2065,6 +2335,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             zOrder = targetLaneIndex,
             frame = Frame(
                 layers = templateLayers,
+                activeLayerId = templateLayers.firstOrNull()?.id,
                 durationMs = referenceBlock?.frame?.durationMs ?: 125L,
                 durationMultiplier = 1f
             )
@@ -2074,7 +2345,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         lastFocusedBlockId = newBlock.id
         currentFrameIndex = newBlock.timeIndex
         currentSubFrameIndex = 0
-        currentLayerIndex = 0
+        currentLayerIndex = restoreFrameActiveLayer(newBlock.frame, 0)
         if (!isTimelineSelectionMode) {
             selectedBlockIds = emptySet()
         }
@@ -2105,7 +2376,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         lastFocusedBlockId = nextBlock?.id ?: lastFocusedBlockId
         currentFrameIndex = nextBlock?.timeIndex ?: 0
         currentSubFrameIndex = 0
-        currentLayerIndex = currentLayerIndex.coerceIn(0, (nextBlock?.frame?.layers?.lastIndex ?: 0).coerceAtLeast(0))
+        currentLayerIndex = restoreFrameActiveLayer(nextBlock?.frame, currentLayerIndex)
         frameVersion++
         timelineVersion++
         contentVersion++
@@ -2124,6 +2395,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val duplicatedLayers = currentBlock.frame.layers.map { layer ->
             cloneLayer(layer)
         }.toMutableList()
+        val duplicatedActiveIndex = currentBlock.frame.activeLayerId
+            ?.let { activeId -> currentBlock.frame.layers.indexOfFirst { it.id == activeId } }
+            ?.takeIf { it >= 0 }
+            ?: currentLayerIndex.coerceIn(0, currentBlock.frame.layers.lastIndex.coerceAtLeast(0))
         val newBlock = TimelineBlock(
             name = "${currentBlock.name} Copy",
             timeIndex = targetTimeIndex,
@@ -2131,6 +2406,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             zOrder = currentBlock.zOrder,
             frame = Frame(
                 layers = duplicatedLayers,
+                activeLayerId = duplicatedLayers.getOrNull(duplicatedActiveIndex)?.id ?: duplicatedLayers.firstOrNull()?.id,
                 durationMs = currentBlock.frame.durationMs,
                 durationMultiplier = currentBlock.frame.durationMultiplier
             )
@@ -2150,7 +2426,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         lastFocusedBlockId = duplicatedBlock.id
         currentFrameIndex = duplicatedBlock.timeIndex
         currentSubFrameIndex = 0
-        currentLayerIndex = currentLayerIndex.coerceIn(0, duplicatedBlock.frame.layers.lastIndex.coerceAtLeast(0))
+        currentLayerIndex = restoreFrameActiveLayer(duplicatedBlock.frame, duplicatedActiveIndex)
         if (!isTimelineSelectionMode) {
             selectedBlockIds = emptySet()
         }
@@ -2185,7 +2461,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         lastFocusedBlockId = nextBlock?.id ?: lastFocusedBlockId
         currentFrameIndex = nextBlock?.timeIndex ?: 0
         currentSubFrameIndex = 0
-        currentLayerIndex = currentLayerIndex.coerceIn(0, (nextBlock?.frame?.layers?.lastIndex ?: 0).coerceAtLeast(0))
+        currentLayerIndex = restoreFrameActiveLayer(nextBlock?.frame, currentLayerIndex)
         selectedBlockIds = nextBlock?.let { setOf(it.id) }.orEmpty()
         frameVersion++
         timelineVersion++
@@ -2201,13 +2477,19 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val duplicateStartTime = selectedBlocks.maxOf { it.timeIndex + it.frame.durationMultiplier.toInt().coerceAtLeast(1) }
         val duplicateIds = mutableListOf<Long>()
         val duplicatedBlocks = selectedBlocks.map { block ->
+            val duplicatedLayers = block.frame.layers.map { cloneLayer(it) }.toMutableList()
+            val activeIndex = block.frame.activeLayerId
+                ?.let { activeId -> block.frame.layers.indexOfFirst { it.id == activeId } }
+                ?.takeIf { it >= 0 }
+                ?: 0
             TimelineBlock(
                 name = "${block.name} Copy",
                 timeIndex = block.timeIndex,
                 laneIndex = block.laneIndex,
                 zOrder = block.zOrder,
                 frame = Frame(
-                    layers = block.frame.layers.map { cloneLayer(it) }.toMutableList(),
+                    layers = duplicatedLayers,
+                    activeLayerId = duplicatedLayers.getOrNull(activeIndex)?.id ?: duplicatedLayers.firstOrNull()?.id,
                     durationMs = block.frame.durationMs,
                     durationMultiplier = block.frame.durationMultiplier
                 )
@@ -2228,10 +2510,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         lastFocusedBlockId = newAnchorId
         currentFrameIndex = scene.blocks.firstOrNull { it.id == newAnchorId }?.timeIndex ?: duplicateStartTime
         currentSubFrameIndex = 0
-        currentLayerIndex = currentLayerIndex.coerceIn(
-            0,
-            (scene.blocks.firstOrNull { it.id == newAnchorId }?.frame?.layers?.lastIndex ?: 0).coerceAtLeast(0)
-        )
+        currentLayerIndex = restoreFrameActiveLayer(scene.blocks.firstOrNull { it.id == newAnchorId }?.frame, currentLayerIndex)
         selectedBlockIds = duplicateIds.toSet()
         frameVersion++
         timelineVersion++
@@ -2508,7 +2787,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             getBlocks().firstOrNull { it.id == session.anchorBlockId }?.let { block ->
                 currentFrameIndex = block.timeIndex
                 lastFocusedBlockId = block.id
-                currentLayerIndex = currentLayerIndex.coerceIn(0, block.frame.layers.lastIndex.coerceAtLeast(0))
+                currentLayerIndex = restoreFrameActiveLayer(block.frame, currentLayerIndex)
             }
             if (isTimelineSelectionMode) {
                 selectedBlockIds = session.draggedBlockIds
@@ -3025,6 +3304,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val block = getPrimaryBlockAtFrame(currentFrameIndex)
         currentBlockId = block?.id
         if (block != null) lastFocusedBlockId = block.id
+        currentLayerIndex = restoreFrameActiveLayer(block?.frame, currentLayerIndex)
         frameVersion++
     }
 
@@ -3035,6 +3315,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val block = getPrimaryBlockAtFrame(currentFrameIndex)
         currentBlockId = block?.id
         if (block != null) lastFocusedBlockId = block.id
+        currentLayerIndex = restoreFrameActiveLayer(block?.frame, currentLayerIndex)
         frameVersion++
     }
 
@@ -3048,6 +3329,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             val block = getPrimaryBlockAtFrame(currentFrameIndex)
             currentBlockId = block?.id
             if (block != null) lastFocusedBlockId = block.id
+            currentLayerIndex = restoreFrameActiveLayer(block?.frame, currentLayerIndex)
             frameVersion++
         }
     }
@@ -3062,6 +3344,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             val block = getPrimaryBlockAtFrame(currentFrameIndex)
             currentBlockId = block?.id
             if (block != null) lastFocusedBlockId = block.id
+            currentLayerIndex = restoreFrameActiveLayer(block?.frame, currentLayerIndex)
             frameVersion++
         }
     }
@@ -3118,11 +3401,13 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val referenceFrame = getCurrentFrame() ?: return
         val insertIndex = newLayerIndex.coerceIn(0, referenceFrame.layers.size)
         val layerName = "Layer ${referenceFrame.layers.size + 1}"
+        val newLayer = createEmptyLayer(name = layerName)
         referenceFrame.layers.add(
             insertIndex.coerceIn(0, referenceFrame.layers.size),
-            createEmptyLayer(name = layerName)
+            newLayer
         )
         currentLayerIndex = insertIndex.coerceAtMost((getCurrentFrame()?.layers?.lastIndex ?: 0).coerceAtLeast(0))
+        referenceFrame.activeLayerId = newLayer.id
         markBlockVisualChanged(currentBlockId)
         timelineVersion++
         frameVersion++
@@ -3131,13 +3416,13 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun duplicateCurrentLayer() {
+        val frame = getCurrentFrame() ?: return
         val source = getCurrentLayer() ?: return
-        val insertIndex = (currentLayerIndex + 1).coerceAtMost(getCurrentFrame()?.layers?.size ?: 0)
-        getCurrentFrame()?.layers?.add(
-            insertIndex.coerceIn(0, getCurrentFrame()?.layers?.size ?: 0),
-            cloneLayer(source = source, nameOverride = "${source.name} Copy")
-        )
+        val insertIndex = (currentLayerIndex + 1).coerceAtMost(frame.layers.size)
+        val duplicatedLayer = cloneLayer(source = source, nameOverride = "${source.name} Copy")
+        frame.layers.add(insertIndex.coerceIn(0, frame.layers.size), duplicatedLayer)
         currentLayerIndex = insertIndex
+        frame.activeLayerId = duplicatedLayer.id
         markBlockVisualChanged(currentBlockId)
         timelineVersion++
         frameVersion++
@@ -3159,6 +3444,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val layer = currentFrame.layers.removeAt(fromIndex)
         currentFrame.layers.add(toIndex, layer)
         currentLayerIndex = toIndex
+        rememberCurrentFrameLayerSelection(currentFrame, toIndex)
         markBlockVisualChanged(currentBlockId)
         timelineVersion++
         frameVersion++
@@ -3193,6 +3479,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         topLayer.raster?.recycle()
         frame.layers.removeAt(currentLayerIndex)
         currentLayerIndex = (currentLayerIndex - 1).coerceAtLeast(0)
+        rememberCurrentFrameLayerSelection(frame, currentLayerIndex)
         markBlockVisualChanged(currentBlockId)
         timelineVersion++
         frameVersion++
@@ -3478,7 +3765,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             currentBlockId = block?.id
             block?.let {
                 lastFocusedBlockId = it.id
-                currentLayerIndex = currentLayerIndex.coerceIn(0, it.frame.layers.lastIndex.coerceAtLeast(0))
+                currentLayerIndex = restoreFrameActiveLayer(it.frame, currentLayerIndex)
             } ?: run {
                 currentLayerIndex = 0
             }
@@ -3719,13 +4006,19 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val blocks = source.blocks
             .sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id })
             .map { block ->
+                val clonedLayers = block.frame.layers.map { layer -> cloneLayer(layer) }.toMutableList()
+                val activeIndex = block.frame.activeLayerId
+                    ?.let { activeId -> block.frame.layers.indexOfFirst { it.id == activeId } }
+                    ?.takeIf { it >= 0 }
+                    ?: 0
                 TimelineBlock(
                     name = block.name,
                     timeIndex = block.timeIndex,
                     laneIndex = block.laneIndex,
                     zOrder = block.zOrder,
                     frame = Frame(
-                        layers = block.frame.layers.map { layer -> cloneLayer(layer) }.toMutableList(),
+                        layers = clonedLayers,
+                        activeLayerId = clonedLayers.getOrNull(activeIndex)?.id ?: clonedLayers.firstOrNull()?.id,
                         durationMs = block.frame.durationMs,
                         durationMultiplier = block.frame.durationMultiplier
                     )
@@ -3777,6 +4070,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                     layer.name = if (layerIndex == 0) "Drawing" else "Layer ${layerIndex + 1}"
                 }
             }
+            block.frame.activeLayerId = block.frame.activeLayerId
+                ?.takeIf { activeId -> block.frame.layers.any { it.id == activeId } }
+                ?: block.frame.layers.firstOrNull()?.id
         }
     }
 
@@ -3827,9 +4123,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val firstBlock = getFirstBlockInScene(scene)
         currentBlockId = firstBlock?.id
         lastFocusedBlockId = firstBlock?.id
-        currentLayerIndex = 0
         currentFrameIndex = firstBlock?.timeIndex ?: 0
         currentSubFrameIndex = 0
+        currentLayerIndex = restoreFrameActiveLayer(firstBlock?.frame, 0)
         frameVersion++
         timelineVersion++
         if (markContentChanged) {
@@ -3850,6 +4146,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         }
         frame.layers.removeAt(currentLayerIndex)
         currentLayerIndex = currentLayerIndex.coerceAtMost((getCurrentFrame()?.layers?.lastIndex ?: 0).coerceAtLeast(0))
+        rememberCurrentFrameLayerSelection(frame, currentLayerIndex)
         markBlockVisualChanged(currentBlockId)
         timelineVersion++
         frameVersion++

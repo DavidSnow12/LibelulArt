@@ -55,6 +55,7 @@ data class Layer(
 data class Frame(
     val id: Long = System.nanoTime(),
     val layers: MutableList<Layer> = mutableListOf(Layer()),
+    var activeLayerId: Long? = layers.firstOrNull()?.id,
     val durationMs: Long = 125L, // 8 FPS default
     var durationMultiplier: Float = 1f // 1 = normal width, 2 = double, etc.
 )
@@ -107,7 +108,10 @@ data class AnimationProject(
     var workspaceHeight: Int = canvasHeight * 3,
     var stageLeft: Int = canvasWidth,
     var stageTop: Int = canvasHeight,
-    var brushSettings: BrushSettings = BrushSettings()
+    var brushSettings: BrushSettings = BrushSettings(),
+    var penToolSettings: BrushSettings = brushSettings.copy(tool = DrawingTool.PEN),
+    var brushToolSettings: BrushSettings = brushSettings.copy(tool = DrawingTool.BRUSH),
+    var eraserToolSettings: BrushSettings = brushSettings.copy(tool = DrawingTool.ERASER)
 )
 
 /**
