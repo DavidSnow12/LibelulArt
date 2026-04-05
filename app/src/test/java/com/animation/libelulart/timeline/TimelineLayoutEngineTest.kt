@@ -1,5 +1,6 @@
 package com.animation.libelulart.timeline
 
+import com.animation.libelulart.model.AnimationClip
 import com.animation.libelulart.model.Frame
 import com.animation.libelulart.model.TimelineBlock
 import org.junit.Assert.assertEquals
@@ -396,6 +397,47 @@ class TimelineLayoutEngineTest {
 
         assertTrue(compressed < initialScale)
         assertTrue(expanded > initialScale)
+    }
+
+    @Test
+    fun hitTestBlock_usesClipDurationOverrideAcrossEntireRenderedWidth() {
+        val nested = block(id = 900L, timeIndex = 0, laneIndex = 0, durationUnits = 2)
+        val clipBlock = TimelineBlock(
+            id = 901L,
+            name = "Clip",
+            timeIndex = 3,
+            laneIndex = 1,
+            zOrder = 1,
+            clip = AnimationClip(
+                id = 999L,
+                name = "Nested",
+                blocks = mutableListOf(nested)
+            ),
+            clipDurationUnitsOverride = 5
+        )
+        val placement = TimelineBlockPlacement(
+            blockId = clipBlock.id,
+            timeIndex = clipBlock.timeIndex,
+            laneIndex = clipBlock.laneIndex,
+            zOrder = clipBlock.zOrder
+        )
+        val geometry = TimelineGeometry(
+            slotWidthPx = 40f,
+            rowHeightPx = 36f,
+            rowSpacingPx = 8f,
+            paddingPx = 12f
+        )
+
+        val hit = TimelineLayoutEngine.hitTestBlock(
+            placements = listOf(placement),
+            blocksById = mapOf(clipBlock.id to clipBlock),
+            contentX = 12f + (3 * 40f) + (5 * 40f) - 2f,
+            contentY = 12f + ((36f + 8f) * 1) + 18f,
+            geometry = geometry
+        )
+
+        assertEquals(clipBlock.id, hit?.blockId)
+        assertEquals(5 * 40f, hit?.widthPx ?: 0f, 0.001f)
     }
 
     private fun block(

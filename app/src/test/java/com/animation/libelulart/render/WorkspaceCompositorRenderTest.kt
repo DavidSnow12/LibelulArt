@@ -4,6 +4,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import com.animation.libelulart.export.ExportBackgroundMode
 import com.animation.libelulart.export.WorkspaceCompositor
+import com.animation.libelulart.model.AnimationClip
 import com.animation.libelulart.model.Frame
 import com.animation.libelulart.model.TimelineBlock
 import com.animation.libelulart.test.TestProjectFactory
@@ -14,6 +15,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -24,6 +26,11 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class WorkspaceCompositorRenderTest {
+
+    @After
+    fun tearDown() {
+        com.animation.libelulart.export.ClipRenderCache.clear()
+    }
 
     @Test
     fun renderSceneFrameStageBitmap_appliesSolidBackgroundWhenNoBlocksAreVisible() {
@@ -181,5 +188,62 @@ class WorkspaceCompositorRenderTest {
         assertFalse(slice.showCurrentLayer)
         assertNull(slice.currentLayerRaster)
         assertEquals(visible.raster, slice.layersBelowCurrent.single().first)
+    }
+
+    @Test
+    fun renderBlockStageBitmap_reusesCachedClipSourceWithoutRecyclingIt() {
+        val project = TestProjectFactory.project(canvasWidth = 4, canvasHeight = 4)
+        val nestedBlock = TimelineBlock(
+            name = "Nested",
+            timeIndex = 0,
+            laneIndex = 0,
+            zOrder = 0,
+            frame = Frame(
+                layers = mutableListOf(
+                    TestProjectFactory.solidStageLayer(project, Color.RED)
+                )
+            )
+        )
+        val clipHost = TimelineBlock(
+            name = "Clip Host",
+            timeIndex = 0,
+            laneIndex = 0,
+            zOrder = 0,
+            frame = Frame(),
+            clip = AnimationClip(
+                name = "Clip",
+                blocks = mutableListOf(nestedBlock)
+            )
+        )
+
+        val first = WorkspaceCompositor.renderBlockStageBitmap(
+            block = clipHost,
+            project = project,
+            parentFrameIndex = 0,
+            sceneId = 77L,
+            projectCacheKey = "project-cache",
+            clipPreviewVersionProvider = { 0 },
+            blockVisualTokenProvider = { "visual-$it" },
+            clipContentTokenProvider = { "clip-$it" }
+        )
+        val second = WorkspaceCompositor.renderBlockStageBitmap(
+            block = clipHost,
+            project = project,
+            parentFrameIndex = 0,
+            sceneId = 77L,
+            projectCacheKey = "project-cache",
+            clipPreviewVersionProvider = { 0 },
+            blockVisualTokenProvider = { "visual-$it" },
+            clipContentTokenProvider = { "clip-$it" }
+        )
+
+        assertNotNull(first)
+        assertNotNull(second)
+        assertFalse(first!!.isRecycled)
+        assertFalse(second!!.isRecycled)
+        assertBitmapPixel(first, 1, 1, Color.RED)
+        assertBitmapPixel(second, 1, 1, Color.RED)
+        first.recycle()
+        second.recycle()
     }
 }

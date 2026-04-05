@@ -1,6 +1,7 @@
 package com.animation.libelulart.timeline
 
 import com.animation.libelulart.model.TimelineBlock
+import com.animation.libelulart.model.durationUnits
 import kotlin.math.max
 import kotlin.math.min
 
@@ -16,7 +17,7 @@ object TimelineRangeSelection {
         return blocks
             .filter { block ->
                 val blockStart = block.timeIndex.coerceAtLeast(0)
-                val blockDuration = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
+                val blockDuration = block.durationUnits()
                 val blockEnd = blockStart + blockDuration - 1
                 blockStart <= normalizedEnd && blockEnd >= normalizedStart
             }

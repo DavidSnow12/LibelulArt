@@ -10,6 +10,7 @@ import android.view.MotionEvent
 import androidx.test.core.app.ApplicationProvider
 import com.animation.libelulart.model.BrushShape
 import com.animation.libelulart.model.CanvasSelectionHandleLayout
+import com.animation.libelulart.model.CanvasSelectionClipboard
 import com.animation.libelulart.model.CanvasSelectionTransformMode
 import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.TiledLayerRaster
@@ -17,6 +18,7 @@ import com.animation.libelulart.test.assertBitmapHasVisiblePixels
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -306,6 +308,96 @@ class DrawingViewAdvancedInteractionTest {
         } finally {
             otherAfterRebind.recycle()
         }
+    }
+
+    @Test
+    fun externalSelection_stampCommitsCornersWithoutPaintingRaster() {
+        val original = Bitmap.createBitmap(10, 4, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.MAGENTA)
+        }
+        val clipboard = CanvasSelectionClipboard(
+            bitmap = original,
+            originLeft = 6f,
+            originTop = 10f
+        )
+        val before = raster.snapshot(Rect(0, 0, 24, 24))
+        val beforeHash = bitmapHash(before)
+        before.recycle()
+
+        var committedCorners: FloatArray? = null
+        val eventOrder = mutableListOf<String>()
+        view.onExternalSelectionCommitted = { corners ->
+            committedCorners = corners
+            eventOrder += "commit"
+        }
+        view.onSelectionStateChanged = { active ->
+            eventOrder += "selection:$active"
+        }
+        configureLassoTool()
+
+        assertTrue(view.loadExternalSelectionSnapshot(clipboard))
+        original.recycle()
+        assertTrue(view.hasExternalSelection())
+
+        val selectionBounds = requireNotNull(view.getSelectionPanelAnchorForTesting())
+        val moveStartX = selectionBounds.left + selectionBounds.width() * 0.22f
+        val moveStartY = selectionBounds.top + selectionBounds.height() * 0.34f
+        dispatchDrag(
+            start = PointF(moveStartX, moveStartY),
+            points = listOf(
+                PointF(moveStartX + 24f, moveStartY + 12f),
+                PointF(moveStartX + 50f, moveStartY + 30f)
+            )
+        )
+
+        view.stampSelection()
+
+        assertFalse(view.hasSelectionForTesting())
+        assertNotNull(committedCorners)
+        val commitIndex = eventOrder.indexOf("commit")
+        val selectionClearedIndex = eventOrder.lastIndexOf("selection:false")
+        assertTrue(commitIndex >= 0)
+        assertTrue(selectionClearedIndex > commitIndex)
+        val after = raster.snapshot(Rect(0, 0, 24, 24))
+        try {
+            assertEquals(beforeHash, bitmapHash(after))
+        } finally {
+            after.recycle()
+        }
+    }
+
+    @Test
+    fun externalSelection_stampWithoutChangesClearsSelectionWithoutCommit() {
+        val original = Bitmap.createBitmap(10, 4, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.CYAN)
+        }
+        val clipboard = CanvasSelectionClipboard(
+            bitmap = original,
+            originLeft = 8f,
+            originTop = 12f
+        )
+
+        var committedCorners: FloatArray? = null
+        val eventOrder = mutableListOf<String>()
+        view.onExternalSelectionCommitted = { corners ->
+            committedCorners = corners
+            eventOrder += "commit"
+        }
+        view.onSelectionStateChanged = { active ->
+            eventOrder += "selection:$active"
+        }
+        configureLassoTool()
+
+        assertTrue(view.loadExternalSelectionSnapshot(clipboard))
+        original.recycle()
+        assertTrue(view.hasExternalSelection())
+
+        view.stampSelection()
+
+        assertFalse(view.hasSelectionForTesting())
+        assertNull(committedCorners)
+        assertFalse(eventOrder.contains("commit"))
+        assertTrue(eventOrder.lastOrNull() == "selection:false")
     }
 
     @Test

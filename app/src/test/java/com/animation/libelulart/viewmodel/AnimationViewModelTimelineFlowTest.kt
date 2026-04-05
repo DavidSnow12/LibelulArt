@@ -3,25 +3,34 @@ package com.animation.libelulart.viewmodel
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Matrix
 import androidx.compose.ui.geometry.Offset
 import androidx.test.core.app.ApplicationProvider
+import com.animation.libelulart.model.ClipInstanceTransform
+import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.Frame
 import com.animation.libelulart.model.TimelineBlock
+import com.animation.libelulart.model.clipInternalDurationUnits
+import com.animation.libelulart.model.durationUnits
+import com.animation.libelulart.model.isClipBlock
 import com.animation.libelulart.timeline.TimelineDetailMode
 import com.animation.libelulart.test.TestProjectFactory
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AnimationViewModelTimelineFlowTest {
 
     private lateinit var application: Application
@@ -47,6 +56,61 @@ class AnimationViewModelTimelineFlowTest {
     @After
     fun tearDown() {
         viewModel.availableProjects.forEach { viewModel.deleteProjectById(it.id) }
+    }
+
+    private fun firstVisiblePixel(bitmap: Bitmap): Int {
+        for (y in 0 until bitmap.height) {
+            for (x in 0 until bitmap.width) {
+                val pixel = bitmap.getPixel(x, y)
+                if (Color.alpha(pixel) > 0) {
+                    return pixel
+                }
+            }
+        }
+        return 0
+    }
+
+    private fun mapClipTransformToCorners(
+        transform: ClipInstanceTransform,
+        sourceCorners: FloatArray
+    ): FloatArray {
+        val mapped = sourceCorners.copyOf()
+        if (transform.deformQuad.size == 8) {
+            val stageCorners = floatArrayOf(
+                viewModel.project.stageLeft.toFloat(),
+                viewModel.project.stageTop.toFloat(),
+                (viewModel.project.stageLeft + viewModel.project.canvasWidth).toFloat(),
+                viewModel.project.stageTop.toFloat(),
+                (viewModel.project.stageLeft + viewModel.project.canvasWidth).toFloat(),
+                (viewModel.project.stageTop + viewModel.project.canvasHeight).toFloat(),
+                viewModel.project.stageLeft.toFloat(),
+                (viewModel.project.stageTop + viewModel.project.canvasHeight).toFloat()
+            )
+            val matrix = Matrix()
+            if (matrix.setPolyToPoly(stageCorners, 0, transform.deformQuad.toFloatArray(), 0, 4)) {
+                matrix.mapPoints(mapped)
+            }
+            return mapped
+        }
+        val pivotX = viewModel.project.stageLeft + (viewModel.project.canvasWidth * transform.pivotX)
+        val pivotY = viewModel.project.stageTop + (viewModel.project.canvasHeight * transform.pivotY)
+        val matrix = Matrix().apply {
+            postScale(transform.scaleX, transform.scaleY, pivotX, pivotY)
+            postRotate(transform.rotationDegrees, pivotX, pivotY)
+            postTranslate(transform.translationX, transform.translationY)
+        }
+        matrix.mapPoints(mapped)
+        return mapped
+    }
+
+    private fun assertCornersClose(expected: FloatArray, actual: FloatArray, epsilon: Float = 1.5f) {
+        assertEquals(expected.size, actual.size)
+        expected.indices.forEach { index ->
+            assertTrue(
+                "corner[$index] expected=${expected[index]} actual=${actual[index]}",
+                kotlin.math.abs(expected[index] - actual[index]) <= epsilon
+            )
+        }
     }
 
     @Test
@@ -94,6 +158,854 @@ class AnimationViewModelTimelineFlowTest {
 
         viewModel.deleteSelectedBlocks()
         assertEquals(beforeDuplicate, viewModel.getBlocks().size)
+    }
+
+    @Test
+    fun convertSelectionToClip_replacesBlocksAndSupportsIsolatedEditing() {
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+
+        assertTrue(viewModel.canConvertSelectionToClip())
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val rootBlocks = viewModel.getBlocks()
+        assertEquals(2, rootBlocks.size)
+        val clipBlock = rootBlocks.firstOrNull { it.clip != null }
+        assertTrue(clipBlock != null)
+        assertEquals(2, clipBlock!!.clip!!.blocks.size)
+        assertEquals(0, clipBlock.clip!!.blocks.minOf { it.timeIndex })
+        assertEquals(0, clipBlock.clip!!.blocks.minOf { it.laneIndex })
+
+        viewModel.selectBlock(clipBlock.id)
+        assertTrue(viewModel.canEnterCurrentClip())
+        viewModel.enterClip()
+
+        assertTrue(viewModel.isEditingClip)
+        assertEquals(2, viewModel.getBlocks().size)
+        assertFalse(viewModel.canConvertSelectionToClip())
+
+        viewModel.addFrame()
+        assertEquals(3, viewModel.getBlocks().size)
+
+        viewModel.exitClip()
+
+        assertFalse(viewModel.isEditingClip)
+        assertEquals(2, viewModel.getBlocks().size)
+        assertEquals(clipBlock.id, viewModel.currentBlockId)
+    }
+
+    @Test
+    fun clipInstanceTransform_commitsAsExternalQuadOnHostBlock() {
+        anchor.frame.layers.clear()
+        anchor.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.RED
+        )
+        companion.frame.layers.clear()
+        companion.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.BLUE
+        )
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+        viewModel.selectTool(DrawingTool.TRANSFORM)
+
+        assertTrue(viewModel.isCurrentBlockClipInstanceEditableOnCanvas())
+        val clipboard = viewModel.buildCurrentClipInstanceClipboard()
+        assertTrue(clipboard != null)
+        clipboard?.bitmap?.recycle()
+
+        val originalCorners = requireNotNull(viewModel.getCurrentClipInstanceInitialCorners())
+        val updatedCorners = originalCorners.copyOf().apply {
+            this[0] += 3f
+            this[1] += 2f
+            this[2] += 5f
+            this[3] += 2f
+            this[4] += 5f
+            this[5] += 4f
+            this[6] += 3f
+            this[7] += 4f
+        }
+
+        viewModel.commitCurrentClipInstanceTransform(updatedCorners)
+
+        val updatedBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.id == clipBlock.id })
+        assertTrue(updatedBlock.instanceTransform.deformQuad.isEmpty())
+        assertCornersClose(
+            expected = updatedCorners,
+            actual = mapClipTransformToCorners(updatedBlock.instanceTransform, originalCorners)
+        )
+    }
+
+    @Test
+    fun clipInstanceTransform_commitRemainsStableAfterPlayheadMovesToAnotherBlock() {
+        anchor.frame.layers.clear()
+        anchor.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.RED
+        )
+        companion.frame.layers.clear()
+        companion.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.BLUE
+        )
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+        viewModel.selectTool(DrawingTool.TRANSFORM)
+
+        val clipboard = requireNotNull(viewModel.buildCurrentClipInstanceClipboard())
+        clipboard.bitmap.recycle()
+
+        val originalCorners = requireNotNull(viewModel.getCurrentClipInstanceInitialCorners())
+        val updatedCorners = originalCorners.copyOf().apply {
+            this[0] += 2f
+            this[1] += 1f
+            this[2] += 2f
+            this[3] += 1f
+            this[4] += 2f
+            this[5] += 1f
+            this[6] += 2f
+            this[7] += 1f
+        }
+
+        // Move playhead away before commit; the clip focus should stay pinned.
+        viewModel.selectFrame(5)
+        assertEquals(clipBlock.id, viewModel.getTimelineFocusedBlockId())
+        assertTrue(viewModel.getCurrentBlock()?.isClipBlock() == true)
+
+        viewModel.commitCurrentClipInstanceTransform(updatedCorners)
+
+        val updatedBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.id == clipBlock.id })
+        assertTrue(updatedBlock.instanceTransform.deformQuad.isEmpty())
+        assertCornersClose(
+            expected = updatedCorners,
+            actual = mapClipTransformToCorners(updatedBlock.instanceTransform, originalCorners)
+        )
+    }
+
+    @Test
+    fun clipInstanceTransform_canBeAppliedConsecutivelyWithoutLosingVisibility() {
+        anchor.frame.layers.clear()
+        anchor.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.RED
+        )
+        companion.frame.layers.clear()
+        companion.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.BLUE
+        )
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+        viewModel.selectTool(DrawingTool.TRANSFORM)
+
+        repeat(2) { pass ->
+            val clipboard = requireNotNull(viewModel.buildCurrentClipInstanceClipboard())
+            clipboard.bitmap.recycle()
+            val corners = requireNotNull(viewModel.getCurrentClipInstanceInitialCorners())
+            val moved = corners.copyOf().apply {
+                val dx = 0.35f + (pass * 0.1f)
+                val dy = 0.2f
+                this[0] += dx
+                this[1] += dy
+                this[2] += dx
+                this[3] += dy
+                this[4] += dx
+                this[5] += dy
+                this[6] += dx
+                this[7] += dy
+            }
+            viewModel.commitCurrentClipInstanceTransform(moved)
+        }
+
+        val frame = requireNotNull(viewModel.renderFrameComposite(clipBlock.timeIndex))
+        try {
+            assertTrue(Color.alpha(firstVisiblePixel(frame)) > 0)
+        } finally {
+            frame.recycle()
+        }
+    }
+
+    @Test
+    fun clipInstanceTransform_commitsStableAffineStateBeforePlayback() {
+        anchor.frame.layers.clear()
+        anchor.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.RED,
+            rect = android.graphics.Rect(1, 1, 3, 3)
+        )
+        companion.frame.layers.clear()
+        companion.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.BLUE,
+            rect = android.graphics.Rect(1, 1, 3, 3)
+        )
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+        viewModel.selectTool(DrawingTool.TRANSFORM)
+
+        val clipboard = requireNotNull(viewModel.buildCurrentClipInstanceClipboard())
+        clipboard.bitmap.recycle()
+        val originalCorners = requireNotNull(viewModel.getCurrentClipInstanceInitialCorners())
+        val movedCorners = originalCorners.copyOf().apply {
+            for (index in indices step 2) {
+                this[index] += 1.5f
+                this[index + 1] += 0.75f
+            }
+        }
+
+        viewModel.commitCurrentClipInstanceTransform(movedCorners)
+        viewModel.togglePlayback()
+        assertTrue(viewModel.isPlaying)
+        viewModel.stopPlayback()
+
+        val updatedBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.id == clipBlock.id })
+        assertTrue(updatedBlock.instanceTransform.deformQuad.isEmpty())
+        assertTrue(updatedBlock.instanceTransform.translationX != 0f || updatedBlock.instanceTransform.translationY != 0f)
+
+        val frameAtStart = requireNotNull(viewModel.renderFrameComposite(clipBlock.timeIndex))
+        val frameAtEnd = requireNotNull(
+            viewModel.renderFrameComposite(
+                clipBlock.timeIndex + viewModel.getBlockDurationUnits(clipBlock.id) - 1
+            )
+        )
+        try {
+            assertTrue(Color.alpha(firstVisiblePixel(frameAtStart)) > 0)
+            assertTrue(Color.alpha(firstVisiblePixel(frameAtEnd)) > 0)
+        } finally {
+            frameAtStart.recycle()
+            frameAtEnd.recycle()
+        }
+    }
+
+    @Test
+    fun currentCanvasComposite_hidesClipHostWhileExternalSelectionIsActive() {
+        anchor.frame.layers.clear()
+        anchor.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.RED
+        )
+        companion.frame.layers.clear()
+        companion.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.RED
+        )
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+        viewModel.selectTool(DrawingTool.LASSO)
+
+        val before = viewModel.getCurrentCanvasComposite()
+        val beforeLayerCount =
+            before.layersBelowCurrent.size +
+                before.layersAboveCurrent.size +
+                if (before.currentLayerRaster != null) 1 else 0
+
+        val clipboard = requireNotNull(viewModel.buildCurrentClipInstanceClipboard())
+        clipboard.bitmap.recycle()
+        viewModel.setCanvasSelectionActive(true)
+
+        val duringSelection = viewModel.getCurrentCanvasComposite()
+        val duringLayerCount =
+            duringSelection.layersBelowCurrent.size +
+                duringSelection.layersAboveCurrent.size +
+                if (duringSelection.currentLayerRaster != null) 1 else 0
+        assertTrue(duringLayerCount < beforeLayerCount)
+        assertNull(duringSelection.currentLayerRaster)
+    }
+
+    @Test
+    fun clipInstanceClipboard_cropsToVisibleBoundsOfCurrentFrame() {
+        anchor.frame.layers.clear()
+        anchor.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.RED,
+            rect = android.graphics.Rect(1, 1, 3, 3)
+        )
+        companion.timeIndex = 1
+        companion.frame.layers.clear()
+        companion.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.BLUE,
+            rect = android.graphics.Rect(0, 0, 4, 4)
+        )
+
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+        viewModel.selectTool(DrawingTool.LASSO)
+
+        val clipboard = requireNotNull(viewModel.buildCurrentClipInstanceClipboard())
+        try {
+            assertEquals(2, clipboard.bitmap.width)
+            assertEquals(2, clipboard.bitmap.height)
+            assertEquals(viewModel.project.stageLeft + 1f, clipboard.originLeft)
+            assertEquals(viewModel.project.stageTop + 1f, clipboard.originTop)
+            val corners = requireNotNull(viewModel.getCurrentClipInstanceInitialCorners())
+            assertEquals(clipboard.originLeft, corners[0])
+            assertEquals(clipboard.originTop, corners[1])
+            assertEquals(clipboard.originLeft + 2f, corners[2])
+            assertEquals(clipboard.originTop + 2f, corners[5])
+        } finally {
+            clipboard.bitmap.recycle()
+        }
+    }
+
+    @Test
+    fun clipInstanceClipboard_returnsNullWhenCurrentFrameHasNoVisiblePixels() {
+        anchor.frame.layers.clear()
+        anchor.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.TRANSPARENT
+        )
+        companion.timeIndex = 1
+        companion.frame.layers.clear()
+        companion.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.BLUE,
+            rect = android.graphics.Rect(1, 1, 3, 3)
+        )
+
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+        viewModel.selectTool(DrawingTool.TRANSFORM)
+
+        assertNull(viewModel.buildCurrentClipInstanceClipboard())
+        assertNull(viewModel.getCurrentClipInstanceInitialCorners())
+    }
+
+    @Test
+    fun selectingTransformOnRootClipFallsBackToLasso() {
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+        viewModel.selectTool(DrawingTool.TRANSFORM)
+
+        assertEquals(DrawingTool.LASSO, viewModel.currentTool)
+        assertFalse(viewModel.isCanvasSelectionPanelVisible)
+        assertTrue(viewModel.isCurrentBlockClipInstanceEditableOnCanvas())
+    }
+
+    @Test
+    fun clipTimelinePreviewRemainsPinnedToFirstClipFrame() {
+        anchor.frame.layers.clear()
+        anchor.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.RED,
+            rect = android.graphics.Rect(0, 0, 4, 4)
+        )
+        companion.timeIndex = 1
+        companion.frame.layers.clear()
+        companion.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.BLUE,
+            rect = android.graphics.Rect(0, 0, 4, 4)
+        )
+
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+
+        viewModel.selectFrame(clipBlock.timeIndex)
+        val previewAtStart = requireNotNull(
+            viewModel.renderTimelineBlockPreviewBitmap(
+                blockId = clipBlock.id,
+                detailMode = TimelineDetailMode.DETAILED,
+                targetLongEdgePx = 4
+            )
+        )
+
+        viewModel.selectFrame(clipBlock.timeIndex + 1)
+        val previewAtNext = requireNotNull(
+            viewModel.renderTimelineBlockPreviewBitmap(
+                blockId = clipBlock.id,
+                detailMode = TimelineDetailMode.DETAILED,
+                targetLongEdgePx = 4
+            )
+        )
+
+        try {
+            assertEquals(Color.RED, firstVisiblePixel(previewAtStart))
+            assertEquals(Color.RED, firstVisiblePixel(previewAtNext))
+        } finally {
+            previewAtStart.recycle()
+            previewAtNext.recycle()
+        }
+    }
+
+    @Test
+    fun clipTimelinePreviewCacheKey_staysStableAcrossPlayheadFrames() {
+        anchor.frame.layers.clear()
+        anchor.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.RED,
+            rect = android.graphics.Rect(0, 0, 4, 4)
+        )
+        companion.timeIndex = 1
+        companion.frame.layers.clear()
+        companion.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.BLUE,
+            rect = android.graphics.Rect(0, 0, 4, 4)
+        )
+
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+        viewModel.selectFrame(clipBlock.timeIndex)
+        val previewKeyAtStart = viewModel.getBlockPreviewCacheKey(clipBlock.id, TimelineDetailMode.DETAILED, previewLongEdgePx = 4)
+
+        viewModel.selectFrame(clipBlock.timeIndex + 1)
+        val previewKeyAtNext = viewModel.getBlockPreviewCacheKey(clipBlock.id, TimelineDetailMode.DETAILED, previewLongEdgePx = 4)
+
+        assertEquals(previewKeyAtStart, previewKeyAtNext)
+    }
+
+    @Test
+    fun clipResize_allowsExternalStretchAndPushesFollowingBlocksForward() {
+        val scene = requireNotNull(viewModel.getCurrentScene())
+        anchor.laneIndex = 0
+        anchor.zOrder = 0
+        companion.timeIndex = 1
+        companion.laneIndex = 0
+        companion.zOrder = 0
+        tail.timeIndex = 2
+        tail.laneIndex = 0
+        tail.zOrder = 0
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        assertEquals(2, viewModel.getBlockDurationUnits(clipBlock.id))
+
+        assertTrue(
+            viewModel.beginBlockResize(
+                blockId = clipBlock.id,
+                startTimeIndex = clipBlock.timeIndex,
+                initialDurationUnits = viewModel.getBlockDurationUnits(clipBlock.id),
+                anchorLeftContentX = 0f,
+                initialPointerContentX = 144f,
+                laneIndex = clipBlock.laneIndex
+            )
+        )
+
+        viewModel.updateBlockResize(contentX = 288f, slotWidthPx = 72f)
+        viewModel.endBlockResize()
+
+        val resizedClip = requireNotNull(viewModel.getBlocks().firstOrNull { it.id == clipBlock.id })
+        val pushedTail = requireNotNull(viewModel.getBlocks().firstOrNull { it.id == tail.id })
+        assertEquals(4, viewModel.getBlockDurationUnits(resizedClip.id))
+        assertEquals(4, resizedClip.clipDurationUnitsOverride)
+        assertEquals(4, pushedTail.timeIndex)
+        assertEquals(2, resizedClip.clipInternalDurationUnits())
+    }
+
+    @Test
+    fun clipResize_canRepeatWithoutPlayback() {
+        companion.timeIndex = 1
+        companion.laneIndex = 0
+        tail.timeIndex = 5
+        tail.laneIndex = 0
+
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+
+        assertTrue(
+            viewModel.beginBlockResize(
+                blockId = clipBlock.id,
+                startTimeIndex = clipBlock.timeIndex,
+                initialDurationUnits = viewModel.getBlockDurationUnits(clipBlock.id),
+                anchorLeftContentX = 0f,
+                initialPointerContentX = 144f,
+                laneIndex = clipBlock.laneIndex
+            )
+        )
+        viewModel.updateBlockResize(contentX = 216f, slotWidthPx = 72f)
+        viewModel.endBlockResize()
+        assertEquals(3, viewModel.getBlockDurationUnits(clipBlock.id))
+
+        assertTrue(
+            viewModel.beginBlockResize(
+                blockId = clipBlock.id,
+                startTimeIndex = clipBlock.timeIndex,
+                initialDurationUnits = viewModel.getBlockDurationUnits(clipBlock.id),
+                anchorLeftContentX = 0f,
+                initialPointerContentX = 216f,
+                laneIndex = clipBlock.laneIndex
+            )
+        )
+        viewModel.updateBlockResize(contentX = 288f, slotWidthPx = 72f)
+        viewModel.endBlockResize()
+
+        val resizedClip = requireNotNull(viewModel.getBlocks().firstOrNull { it.id == clipBlock.id })
+        assertEquals(4, viewModel.getBlockDurationUnits(resizedClip.id))
+        assertEquals(clipBlock.id, viewModel.getTimelineFocusedBlockId())
+    }
+
+    @Test
+    fun clipResize_afterPlayback_remainsResponsive() {
+        companion.timeIndex = 1
+        companion.laneIndex = 0
+        tail.timeIndex = 4
+        tail.laneIndex = 0
+
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+
+        viewModel.togglePlayback()
+        assertTrue(viewModel.isPlaying)
+        viewModel.stopPlayback()
+
+        assertTrue(
+            viewModel.beginBlockResize(
+                blockId = clipBlock.id,
+                startTimeIndex = clipBlock.timeIndex,
+                initialDurationUnits = viewModel.getBlockDurationUnits(clipBlock.id),
+                anchorLeftContentX = 0f,
+                initialPointerContentX = 144f,
+                laneIndex = clipBlock.laneIndex
+            )
+        )
+        viewModel.updateBlockResize(contentX = 216f, slotWidthPx = 72f)
+        viewModel.endBlockResize()
+
+        assertEquals(3, viewModel.getBlockDurationUnits(clipBlock.id))
+        assertEquals(clipBlock.id, viewModel.getTimelineFocusedBlockId())
+    }
+
+    @Test
+    fun clipDrag_afterResize_remainsResponsive() {
+        companion.timeIndex = 1
+        companion.laneIndex = 0
+        tail.timeIndex = 6
+        tail.laneIndex = 0
+
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        assertTrue(
+            viewModel.beginBlockResize(
+                blockId = clipBlock.id,
+                startTimeIndex = clipBlock.timeIndex,
+                initialDurationUnits = viewModel.getBlockDurationUnits(clipBlock.id),
+                anchorLeftContentX = 0f,
+                initialPointerContentX = 144f,
+                laneIndex = clipBlock.laneIndex
+            )
+        )
+        viewModel.updateBlockResize(contentX = 216f, slotWidthPx = 72f)
+        viewModel.endBlockResize()
+
+        assertTrue(viewModel.beginBlockDrag(clipBlock.id, Offset.Zero))
+        viewModel.updateBlockDrag(pointerTimeSlot = 2f, pointerLane = clipBlock.laneIndex.toFloat())
+        viewModel.endBlockDrag()
+
+        val movedClip = requireNotNull(viewModel.getBlocks().firstOrNull { it.id == clipBlock.id })
+        assertEquals(2, movedClip.timeIndex)
+        assertEquals(clipBlock.id, viewModel.getTimelineFocusedBlockId())
+    }
+
+    @Test
+    fun editingFocus_survivesPlaybackAndTimelineMutations() {
+        companion.timeIndex = 1
+        companion.laneIndex = 0
+        tail.timeIndex = 5
+        tail.laneIndex = 0
+
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+        viewModel.selectFrame(tail.timeIndex)
+
+        assertEquals(clipBlock.id, viewModel.editingFocusedBlockId)
+        assertEquals(tail.id, viewModel.getTimelineFocusedBlockId())
+        assertEquals(tail.id, requireNotNull(viewModel.getCurrentBlock()).id)
+
+        viewModel.togglePlayback()
+        assertTrue(viewModel.isPlaying)
+        viewModel.stopPlayback()
+
+        assertEquals(clipBlock.id, viewModel.editingFocusedBlockId)
+        assertEquals(viewModel.currentBlockId, viewModel.getTimelineFocusedBlockId())
+        assertEquals(viewModel.currentBlockId, requireNotNull(viewModel.getCurrentBlock()).id)
+    }
+
+    @Test
+    fun playheadNavigation_autoselectsVisibleBlockWhileClipFocusRemainsPinned() {
+        companion.timeIndex = 1
+        companion.laneIndex = 0
+        tail.timeIndex = 5
+        tail.laneIndex = 0
+
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+
+        viewModel.selectFrame(tail.timeIndex)
+
+        assertEquals(clipBlock.id, viewModel.editingFocusedBlockId)
+        assertEquals(tail.id, viewModel.currentBlockId)
+        assertEquals(tail.id, viewModel.getTimelineFocusedBlockId())
+        assertEquals(tail.id, requireNotNull(viewModel.getCurrentBlock()).id)
+    }
+
+    @Test
+    fun staleNavigationLock_doesNotBlockClipDragAndResize() {
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+
+        assertTrue(viewModel.beginTimelineNavigation())
+        assertTrue(viewModel.beginBlockDrag(clipBlock.id, Offset.Zero))
+        viewModel.cancelBlockDrag()
+
+        assertTrue(
+            viewModel.beginBlockResize(
+                blockId = clipBlock.id,
+                startTimeIndex = clipBlock.timeIndex,
+                initialDurationUnits = viewModel.getBlockDurationUnits(clipBlock.id),
+                anchorLeftContentX = 0f,
+                initialPointerContentX = 0f,
+                laneIndex = clipBlock.laneIndex
+            )
+        )
+        viewModel.endBlockResize()
+    }
+
+    @Test
+    fun beginBlockResize_exitsRangeModeAndStartsResize() {
+        viewModel.enterTimelineSelectionMode()
+        viewModel.enterTimelineRangeMode()
+
+        assertTrue(
+            viewModel.beginBlockResize(
+                blockId = anchor.id,
+                startTimeIndex = anchor.timeIndex,
+                initialDurationUnits = viewModel.getBlockDurationUnits(anchor.id),
+                anchorLeftContentX = 0f,
+                initialPointerContentX = 0f,
+                laneIndex = anchor.laneIndex
+            )
+        )
+        viewModel.endBlockResize()
+        assertFalse(viewModel.isTimelineRangeMode)
+    }
+
+    @Test
+    fun duplicateSelectedClip_pushesFollowingFramesInsteadOfOverlapping() {
+        val scene = requireNotNull(viewModel.getCurrentScene())
+        anchor.laneIndex = 0
+        anchor.zOrder = 0
+        companion.timeIndex = 1
+        companion.laneIndex = 0
+        companion.zOrder = 0
+        tail.timeIndex = 3
+        tail.laneIndex = 0
+        tail.zOrder = 0
+
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+        viewModel.enterTimelineSelectionMode()
+        viewModel.duplicateSelectedBlocks()
+
+        val clips = viewModel.getBlocks().filter { it.isClipBlock() }.sortedBy { it.timeIndex }
+        val pushedTail = requireNotNull(viewModel.getBlocks().firstOrNull { it.id == tail.id })
+        assertEquals(2, clips.size)
+        assertEquals(0, clips[0].timeIndex)
+        assertEquals(2, clips[1].timeIndex)
+        assertEquals(4, pushedTail.timeIndex)
+        assertTrue(pushedTail.timeIndex >= clips[1].timeIndex + clips[1].durationUnits())
+    }
+
+    @Test
+    fun addingFramesInsideClip_pushesRootFollowersWhenHostUsesAutoDuration() {
+        anchor.laneIndex = 0
+        anchor.zOrder = 0
+        companion.timeIndex = 1
+        companion.laneIndex = 0
+        companion.zOrder = 0
+        tail.timeIndex = 2
+        tail.laneIndex = 0
+        tail.zOrder = 0
+
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        assertNull(clipBlock.clipDurationUnitsOverride)
+
+        viewModel.selectBlock(clipBlock.id)
+        viewModel.enterClip()
+        viewModel.addFrame()
+        viewModel.exitClip()
+
+        val updatedClip = requireNotNull(viewModel.getBlocks().firstOrNull { it.id == clipBlock.id })
+        val pushedTail = requireNotNull(viewModel.getBlocks().firstOrNull { it.id == tail.id })
+        assertEquals(3, updatedClip.durationUnits())
+        assertEquals(3, pushedTail.timeIndex)
+    }
+
+    @Test
+    fun clipLongerThanInternalAnimation_loopsInRootComposite() {
+        anchor.frame.layers.clear()
+        anchor.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.RED
+        )
+        companion.timeIndex = 1
+        companion.laneIndex = 0
+        companion.zOrder = 0
+        companion.frame.layers.clear()
+        companion.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.BLUE
+        )
+        tail.timeIndex = 5
+        tail.laneIndex = 2
+        tail.zOrder = 2
+        tail.frame.layers.clear()
+        tail.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.TRANSPARENT
+        )
+
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.setBlockDurationUnits(clipBlock.id, 4)
+        val frame0 = requireNotNull(viewModel.renderFrameComposite(0))
+        val frame1 = requireNotNull(viewModel.renderFrameComposite(1))
+        val frame2 = requireNotNull(viewModel.renderFrameComposite(2))
+        val frame3 = requireNotNull(viewModel.renderFrameComposite(3))
+        try {
+            val p0 = firstVisiblePixel(frame0)
+            val p1 = firstVisiblePixel(frame1)
+            val p2 = firstVisiblePixel(frame2)
+            val p3 = firstVisiblePixel(frame3)
+            assertEquals("p0=$p0 p2=$p2", p0, p2)
+            assertEquals("p1=$p1 p3=$p3", p1, p3)
+            assertFalse("p0=$p0 p1=$p1", p0 == p1)
+        } finally {
+            frame0.recycle()
+            frame1.recycle()
+            frame2.recycle()
+            frame3.recycle()
+        }
+    }
+
+    @Test
+    fun renderFrameComposite_insideClipUsesClipContextInsteadOfRootOnionSource() {
+        val scene = requireNotNull(viewModel.getCurrentScene())
+        anchor.frame.layers.clear()
+        anchor.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.RED
+        )
+        companion.timeIndex = 1
+        companion.laneIndex = 0
+        companion.zOrder = 0
+        companion.frame.layers.clear()
+        companion.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.BLUE
+        )
+        val rootOverlay = TimelineBlock(
+            name = "Root Overlay",
+            timeIndex = 0,
+            laneIndex = 1,
+            zOrder = 1,
+            frame = Frame(
+                durationMultiplier = 1f,
+                layers = mutableListOf(TestProjectFactory.solidStageLayer(viewModel.project, Color.GREEN))
+            )
+        )
+        scene.blocks += rootOverlay
+
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val rootSignature = viewModel.getSceneFrameVisualSignature(0).cacheToken
+        val rootComposite = requireNotNull(viewModel.renderFrameComposite(0))
+        try {
+            assertTrue(rootComposite.width > 0)
+        } finally {
+            rootComposite.recycle()
+        }
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+        viewModel.enterClip()
+
+        val clipSignature = viewModel.getSceneFrameVisualSignature(0).cacheToken
+        val clipComposite = requireNotNull(viewModel.renderFrameComposite(0))
+        try {
+            val clipPixel = firstVisiblePixel(clipComposite)
+            assertFalse(rootSignature == clipSignature)
+            assertTrue(
+                "clipPixel=$clipPixel",
+                Color.red(clipPixel) > Color.green(clipPixel)
+            )
+        } finally {
+            clipComposite.recycle()
+        }
     }
 
     @Test
@@ -228,6 +1140,7 @@ class AnimationViewModelTimelineFlowTest {
         companion.laneIndex = 0
         companion.timeIndex = 9
         companion.zOrder = 0
+        viewModel.selectBlock(companion.id)
 
         assertTrue(viewModel.beginBlockDrag(anchor.id, Offset.Zero))
         viewModel.updateBlockDrag(
@@ -246,6 +1159,9 @@ class AnimationViewModelTimelineFlowTest {
         assertEquals(0, unchangedCompanion.laneIndex)
         assertEquals(5, unchangedTail.timeIndex)
         assertEquals(0, unchangedTail.laneIndex)
+        assertEquals(anchor.id, viewModel.currentBlockId)
+        assertEquals(anchor.id, viewModel.getTimelineFocusedBlockId())
+        assertEquals(anchor.timeIndex, viewModel.currentFrameIndex)
     }
 
     @Test
@@ -483,7 +1399,7 @@ class AnimationViewModelTimelineFlowTest {
     }
 
     @Test
-    fun addFrame_insertsIntoFirstFreeGapWithoutMovingExistingBlocks() {
+    fun addFrame_insertsDirectlyAfterSelectedFrame_andPushesFollowingBlocksInSameLane() {
         val scene = requireNotNull(viewModel.getCurrentScene())
         val laneNeighbor = TimelineBlock(name = "Neighbor", timeIndex = 1, laneIndex = 0, zOrder = 0, frame = Frame(durationMultiplier = 1f))
         scene.blocks += laneNeighbor
@@ -495,13 +1411,13 @@ class AnimationViewModelTimelineFlowTest {
         val movedNeighbor = viewModel.getBlocks().first { it.id == laneNeighbor.id }
         val untouchedCompanion = viewModel.getBlocks().first { it.id == companion.id }
 
-        assertEquals(2, insertedBlock.timeIndex)
+        assertEquals(1, insertedBlock.timeIndex)
         assertEquals(0, insertedBlock.laneIndex)
         assertEquals(0, movedAnchor.timeIndex)
-        assertEquals(1, movedNeighbor.timeIndex)
+        assertEquals(2, movedNeighbor.timeIndex)
         assertEquals(2, untouchedCompanion.timeIndex)
         assertEquals(insertedBlock.id, viewModel.getCurrentBlock()?.id)
-        assertEquals(2, viewModel.currentFrameIndex)
+        assertEquals(1, viewModel.currentFrameIndex)
     }
 
     @Test
@@ -521,6 +1437,19 @@ class AnimationViewModelTimelineFlowTest {
         assertEquals(5, untouchedTail.timeIndex)
         assertEquals(insertedBlock.id, viewModel.currentBlockId)
         assertEquals(4, viewModel.currentFrameIndex)
+    }
+
+    @Test
+    fun selectFrameAtEmptySlot_clearsTimelineFocusedBlockWithoutDroppingEditingAnchor() {
+        viewModel.selectBlock(companion.id)
+
+        viewModel.selectFrameAtSlot(4f)
+
+        assertEquals(4, viewModel.currentFrameIndex)
+        assertNull(viewModel.currentBlockId)
+        assertEquals(companion.id, viewModel.editingFocusedBlockId)
+        assertNull(viewModel.getTimelineFocusedBlockId())
+        assertNull(viewModel.getCurrentBlock())
     }
 
     @Test
@@ -569,6 +1498,54 @@ class AnimationViewModelTimelineFlowTest {
         assertFalse(insertedLayer.id == referenceLayer.id)
         assertNull(insertedLayer.bitmap)
         assertFalse(insertedLayer.raster === referenceLayer.raster)
+    }
+
+    @Test
+    fun onionSkinFrameReferences_skipCurrentFrameAndPreserveRealNeighborIndices() {
+        viewModel.setOnionSkinEnabled(true)
+        viewModel.setOnionSkinPreviousFrames(3)
+        viewModel.setOnionSkinNextFrames(4)
+        viewModel.selectBlock(companion.id)
+
+        val previousReferences = viewModel.getOnionSkinPreviousFrameReferences()
+        val nextReferences = viewModel.getOnionSkinNextFrameReferences()
+
+        assertEquals(listOf(0), previousReferences.map { it.frameIndex })
+        assertEquals(listOf(5), nextReferences.map { it.frameIndex })
+        assertFalse(previousReferences.any { it.frameIndex == viewModel.currentFrameIndex })
+        assertFalse(nextReferences.any { it.frameIndex == viewModel.currentFrameIndex })
+    }
+
+    @Test
+    fun onionSkinFrameReferences_respectConfiguredFrameDistanceAcrossGaps() {
+        viewModel.setOnionSkinEnabled(true)
+        viewModel.setOnionSkinPreviousFrames(1)
+        viewModel.setOnionSkinNextFrames(2)
+        viewModel.selectBlock(companion.id)
+
+        val previousReferences = viewModel.getOnionSkinPreviousFrameReferences()
+        val nextReferences = viewModel.getOnionSkinNextFrameReferences()
+
+        assertTrue(previousReferences.isEmpty())
+        assertTrue(nextReferences.isEmpty())
+    }
+
+    @Test
+    fun onionSkinFrameReferences_skipCurrentElongatedBlockWithoutPullingFartherBlocksIntoRange() {
+        viewModel.setBlockDurationUnits(anchor.id, 3)
+        viewModel.moveBlock(companion.id, toTimeIndex = 4, toLaneIndex = companion.laneIndex)
+        viewModel.moveBlock(tail.id, toTimeIndex = 6, toLaneIndex = tail.laneIndex)
+        viewModel.setOnionSkinEnabled(true)
+        viewModel.setOnionSkinPreviousFrames(2)
+        viewModel.setOnionSkinNextFrames(2)
+        viewModel.selectFrame(1)
+
+        val previousReferences = viewModel.getOnionSkinPreviousFrameReferences()
+        val nextReferences = viewModel.getOnionSkinNextFrameReferences()
+
+        assertTrue(previousReferences.isEmpty())
+        assertTrue(nextReferences.isEmpty())
+        assertFalse(nextReferences.any { it.frame === anchor.frame })
     }
 
     @Test

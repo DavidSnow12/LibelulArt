@@ -24,6 +24,8 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.animation.libelulart.data.brush.brushSizeFromSlider
+import com.animation.libelulart.data.brush.brushSizeToSlider
 import com.animation.libelulart.ui.theme.AccentPink
 import com.animation.libelulart.ui.theme.DarkSurface
 import com.animation.libelulart.ui.theme.DarkSurfaceVariant
@@ -63,8 +65,8 @@ fun BrushSliders(
 
         // Size slider
         VerticalSliderControl(
-            value = viewModel.brushSize / 50f, // Normalize 0-50 to 0-1
-            onValueChange = { viewModel.updateBrushSize(it * 50f) },
+            value = brushSizeToSlider(viewModel.brushSize),
+            onValueChange = { viewModel.updateBrushSize(brushSizeFromSlider(it)) },
             label = "Sz",
             modifier = Modifier.weight(1f)
         )

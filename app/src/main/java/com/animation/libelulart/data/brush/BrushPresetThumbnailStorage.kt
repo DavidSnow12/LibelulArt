@@ -43,6 +43,14 @@ class BrushPresetThumbnailStorage(context: Context) {
         }?.forEach { stale -> stale.delete() }
     }
 
+    fun clearAll() {
+        thumbnailDirectory().listFiles()?.forEach { file ->
+            if (file.isFile) {
+                file.delete()
+            }
+        }
+    }
+
     fun thumbnailDirectory(): File = File(appContext.filesDir, THUMBNAIL_DIRECTORY_NAME)
 
     private fun renderThumbnail(preset: BrushPreset, outputFile: File) {

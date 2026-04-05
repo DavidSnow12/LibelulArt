@@ -3,6 +3,7 @@ package com.animation.libelulart.export
 import android.graphics.Bitmap
 import com.animation.libelulart.model.AnimationProject
 import com.animation.libelulart.model.Scene
+import com.animation.libelulart.model.durationUnits
 
 object FrameRenderUtils {
 
@@ -99,7 +100,7 @@ object FrameRenderUtils {
         val blocks = scene.blocks
         if (blocks.isEmpty()) return 0
         return blocks.maxOfOrNull { block ->
-            block.timeIndex + block.frame.durationMultiplier.toInt().coerceAtLeast(1)
+            block.timeIndex + block.durationUnits()
         } ?: 0
     }
 }

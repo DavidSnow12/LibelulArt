@@ -3,6 +3,7 @@ import org.gradle.internal.os.OperatingSystem
 import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 import org.gradle.testing.jacoco.tasks.JacocoCoverageVerification
 import org.gradle.testing.jacoco.tasks.JacocoReport
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -92,6 +93,19 @@ fun filteredClassTree(path: String) = fileTree(path) {
         "android/**/*.*",
         "**/*ComposableSingletons*.*"
     )
+}
+
+fun resolveAndroidSdkDir(): File {
+    val localProperties = Properties()
+    val localPropertiesFile = rootProject.file("local.properties")
+    if (localPropertiesFile.exists()) {
+        localPropertiesFile.inputStream().use(localProperties::load)
+    }
+    val sdkDir = localProperties.getProperty("sdk.dir")
+        ?: System.getenv("ANDROID_SDK_ROOT")
+        ?: System.getenv("ANDROID_HOME")
+        ?: error("Android SDK path not found in local.properties, ANDROID_SDK_ROOT, or ANDROID_HOME.")
+    return file(sdkDir)
 }
 
 tasks.withType<Test>().configureEach {
@@ -212,10 +226,51 @@ tasks.register<JacocoCoverageVerification>("jacocoCriticalCoverageVerification")
     }
 }
 
-tasks.register("qaSmoke") {
+tasks.register<Exec>("qaSmoke") {
     group = "verification"
     description = "Runs the fast JVM regression suite."
-    dependsOn("compileDebugKotlin", "testDebugUnitTest")
+    workingDir = rootDir
+    if (OperatingSystem.current().isWindows) {
+        commandLine(
+            "cmd",
+            "/c",
+            "gradlew.bat",
+            ":app:testDebugUnitTest",
+            "--tests",
+            "com.animation.libelulart.data.project.ProjectFileRepositoryMetadataTest",
+            "--tests",
+            "com.animation.libelulart.data.project.ProjectFileRepositoryRoundTripTest",
+            "--tests",
+            "com.animation.libelulart.data.project.ProjectFileRepositorySafetyTest",
+            "--tests",
+            "com.animation.libelulart.viewmodel.AnimationViewModelPlaybackTest",
+            "--tests",
+            "com.animation.libelulart.ui.canvas.DrawingViewStateTest",
+            "--tests",
+            "com.animation.libelulart.export.ExportRequestValidatorTest",
+            "--tests",
+            "com.animation.libelulart.export.AlphaVideoExporterTest"
+        )
+    } else {
+        commandLine(
+            "./gradlew",
+            ":app:testDebugUnitTest",
+            "--tests",
+            "com.animation.libelulart.data.project.ProjectFileRepositoryMetadataTest",
+            "--tests",
+            "com.animation.libelulart.data.project.ProjectFileRepositoryRoundTripTest",
+            "--tests",
+            "com.animation.libelulart.data.project.ProjectFileRepositorySafetyTest",
+            "--tests",
+            "com.animation.libelulart.viewmodel.AnimationViewModelPlaybackTest",
+            "--tests",
+            "com.animation.libelulart.ui.canvas.DrawingViewStateTest",
+            "--tests",
+            "com.animation.libelulart.export.ExportRequestValidatorTest",
+            "--tests",
+            "com.animation.libelulart.export.AlphaVideoExporterTest"
+        )
+    }
 }
 
 tasks.register("qaDeep") {
@@ -272,4 +327,75 @@ tasks.register<Exec>("qaUiStress") {
             "-Pandroid.testInstrumentationRunnerArguments.libelulart.runStressUi=true"
         )
     }
+}
+
+tasks.register<Exec>("qaUiStressClips") {
+    group = "verification"
+    description = "Runs the focused Android instrumented clip/timeline stress suite."
+    workingDir = rootDir
+    if (OperatingSystem.current().isWindows) {
+        commandLine(
+            "cmd",
+            "/c",
+            "gradlew.bat",
+            ":app:connectedDebugAndroidTest",
+            "-Pandroid.testInstrumentationRunnerArguments.class=com.animation.libelulart.ui.EditorTimelineCanvasFlowsTest#clipGroupingStressSession_keepsTimelineAndClipEditingResponsive",
+            "-Pandroid.testInstrumentationRunnerArguments.libelulart.runStressUi=true"
+        )
+    } else {
+        commandLine(
+            "./gradlew",
+            ":app:connectedDebugAndroidTest",
+            "-Pandroid.testInstrumentationRunnerArguments.class=com.animation.libelulart.ui.EditorTimelineCanvasFlowsTest#clipGroupingStressSession_keepsTimelineAndClipEditingResponsive",
+            "-Pandroid.testInstrumentationRunnerArguments.libelulart.runStressUi=true"
+        )
+    }
+}
+
+fun configureStressDirectCommand(task: Exec) {
+    task.workingDir = rootDir
+    task.doFirst {
+        if (OperatingSystem.current().isWindows) {
+            task.commandLine(
+                "powershell",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                rootDir.resolve("scripts/run-android-stress-direct.ps1").absolutePath
+            )
+        } else {
+            val adbExecutable = resolveAndroidSdkDir().resolve("platform-tools/adb")
+            check(adbExecutable.exists()) {
+                "adb was not found at ${adbExecutable.absolutePath}"
+            }
+            task.commandLine(
+                adbExecutable.absolutePath,
+                "shell",
+                "am",
+                "instrument",
+                "-w",
+                "-r",
+                "-e",
+                "class",
+                "com.animation.libelulart.ui.EditorTimelineCanvasFlowsTest#highStressEditorSession_keepsCanvasFramesTimelineAndToolsStable",
+                "-e",
+                "libelulart.runStressUi",
+                "true",
+                "com.animation.libelulart.test/androidx.test.runner.AndroidJUnitRunner"
+            )
+        }
+    }
+}
+
+tasks.register<Exec>("qaUiStressDirect") {
+    group = "verification"
+    description = "Runs the UI stress suite directly through adb am instrument without reinstalling APKs."
+    configureStressDirectCommand(this)
+}
+
+tasks.register<Exec>("qaUiStressDirectFresh") {
+    group = "verification"
+    description = "Installs the app APKs and runs the UI stress suite directly through adb am instrument."
+    dependsOn("installDebug", "installDebugAndroidTest")
+    configureStressDirectCommand(this)
 }

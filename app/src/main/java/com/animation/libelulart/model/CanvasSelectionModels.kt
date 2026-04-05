@@ -14,6 +14,7 @@ enum class CanvasSelectionHandleLayout {
 
 enum class CanvasSelectionAction {
     FREE_DEFORM,
+    COMMIT,
     ROTATE_CCW_90,
     ROTATE_CW_90,
     FLIP_HORIZONTAL,

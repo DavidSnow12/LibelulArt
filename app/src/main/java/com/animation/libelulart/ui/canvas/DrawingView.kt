@@ -3,6 +3,7 @@ package com.animation.libelulart.ui.canvas
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -20,12 +21,55 @@ import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import com.animation.libelulart.data.brush.BrushInputToolType
+import com.animation.libelulart.data.brush.BrushRenderProfile
+import com.animation.libelulart.data.brush.BrushStrokeConfig
+import com.animation.libelulart.data.brush.BrushStylusSample
+import com.animation.libelulart.data.brush.brushEdgeSoftness
+import com.animation.libelulart.data.brush.continuousTexturedSupportAlphaFactor
+import com.animation.libelulart.data.brush.continuousTexturedStepDistance
+import com.animation.libelulart.data.brush.createDynamicStrokeState
+import com.animation.libelulart.data.brush.effectiveBrushSpacing as resolvedEffectiveBrushSpacing
+import com.animation.libelulart.data.brush.effectiveStampFootprint as resolvedEffectiveStampFootprint
+import com.animation.libelulart.data.brush.graphiteShadeProgress
+import com.animation.libelulart.data.brush.interpolatePressure as resolvedInterpolatePressure
+import com.animation.libelulart.data.brush.resolvedGapRatio
+import com.animation.libelulart.data.brush.resolvedStrokeIntervalDistance
+import com.animation.libelulart.data.brush.resolvedTextureDensity
+import com.animation.libelulart.data.brush.resolvedTextureToneAlpha
+import com.animation.libelulart.data.brush.resolvedTipAngleRadians
+import com.animation.libelulart.data.brush.resolvedTipDensity
+import com.animation.libelulart.data.brush.resolveBrushRenderProfile
+import com.animation.libelulart.data.brush.sketchBodyAlphaFactor
+import com.animation.libelulart.data.brush.sketchContinuityAlphaFactor
+import com.animation.libelulart.data.brush.sketchCoreAlphaFactor
+import com.animation.libelulart.data.brush.sketchCoreHeightScale
+import com.animation.libelulart.data.brush.sketchCoreWidthScale
+import com.animation.libelulart.data.brush.sketchEdgeAlphaFactor
+import com.animation.libelulart.data.brush.spacingDistance as resolvedSpacingDistance
+import com.animation.libelulart.data.brush.strokeCapForShape
+import com.animation.libelulart.data.brush.strokeJoinForShape
+import com.animation.libelulart.data.brush.textureInkAlphaFactor
+import com.animation.libelulart.data.brush.textureRotationOffset
+import com.animation.libelulart.data.brush.textureStampOffset
+import com.animation.libelulart.data.brush.textureStampScaleMultiplier
+import com.animation.libelulart.data.brush.texturedContinuityStepFactor as resolvedTexturedContinuityStepFactor
+import com.animation.libelulart.data.brush.texturedBaseFillAlphaFactor
+import com.animation.libelulart.model.BrushEngineProfile
 import com.animation.libelulart.model.BrushShape
+import com.animation.libelulart.model.BrushStrokeIntervalMode
+import com.animation.libelulart.model.BrushTipAngleMode
+import com.animation.libelulart.model.BrushTipRepeatMethod
+import com.animation.libelulart.model.BrushTextureApplicationMode
+import com.animation.libelulart.model.BrushTextureBlendMode
+import com.animation.libelulart.model.BrushTiltResponseProfile
 import com.animation.libelulart.model.CanvasSelectionClipboard
 import com.animation.libelulart.model.CanvasSelectionHandleLayout
 import com.animation.libelulart.model.CanvasSelectionTransformMode
 import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.TiledLayerRaster
+import com.animation.libelulart.model.isSketchProfile
+import com.animation.libelulart.model.legacyBrushEngineProfile
 import java.util.concurrent.Executors
 import kotlin.math.atan2
 import kotlin.math.abs
@@ -35,7 +79,6 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -54,15 +97,25 @@ private const val LASSO_SCALE_VISUAL_TOUCH_PADDING_PX = 4f
 private const val MIN_LASSO_SCALE_FACTOR = 0.05f
 private const val MIN_FREE_DEFORM_AREA = 4f
 private const val MIN_FREE_DEFORM_EDGE = 2f
+private const val ACTIVE_STROKE_INVALIDATE_PADDING_PX = 3f
 
-private enum class BrushRenderProfile {
-    SKETCH_PENCIL,
-    CLEAN_INKER,
-    TECHNICAL_PEN,
-    BRUSH_PEN,
-    MARKER_FILL,
-    CALLIGRAPHY_NIB,
-    AIRBRUSH_SOFT
+internal fun adaptiveStrokeFilterAmount(
+    baseAmount: Float,
+    speedPx: Float,
+    referenceSize: Float,
+    maxCompression: Float
+): Float {
+    if (baseAmount <= 0f) return 0f
+    val normalizedSpeed = (speedPx / referenceSize.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val easedSpeed = normalizedSpeed * normalizedSpeed
+    val compression = 1f - easedSpeed * maxCompression.coerceIn(0f, 0.92f)
+    return (baseAmount * compression).coerceIn(0f, 1f)
+}
+
+internal fun strokeDirtyMargin(strokeWidth: Float, textured: Boolean): Float {
+    val width = strokeWidth.coerceAtLeast(1f)
+    val multiplier = if (textured) 2.9f else 2.25f
+    return width * multiplier + 4f
 }
 
 /**
@@ -88,6 +141,7 @@ class DrawingView @JvmOverloads constructor(
     private var visibleLayersAboveCurrent: List<Pair<TiledLayerRaster, Float>> = emptyList()
     private var showCurrentLayerBitmap: Boolean = true
     private var currentLayerOpacity: Float = 1f
+    private var playbackCompositeBitmap: Bitmap? = null
     private var currentPath = Path()
     private var currentPaint = Paint()
     private var projectCanvasWidth: Int = 0
@@ -102,15 +156,37 @@ class DrawingView @JvmOverloads constructor(
     private var brushColor: Int = android.graphics.Color.BLACK
     private var brushSize: Float = 8f
     private var brushOpacity: Float = 1f
+    private var brushFlow: Float = 1f
+    private var brushHardness: Float = 1f
+    private var brushTextureStrength: Float = 1f
     private var pressureSizeEnabled: Boolean = true
     private var pressureOpacityEnabled: Boolean = true
     private var stabilizationAmount: Float = 0f
     private var smoothingAmount: Float = 0f
     private var brushShape: BrushShape = BrushShape.ROUND
+    private var brushEngineProfile: BrushEngineProfile = BrushEngineProfile.CLEAN_LINER
     private var brushSpacing: Float = 0f
     private var brushTextureBitmap: Bitmap? = null
     private var brushTextureShader: BitmapShader? = null
+    private var brushPaperTextureBitmap: Bitmap? = null
+    private var brushTextureApplicationMode: BrushTextureApplicationMode = BrushTextureApplicationMode.PER_STROKE
+    private var brushTextureBlendMode: BrushTextureBlendMode = BrushTextureBlendMode.NORMAL
+    private var brushTipDensity: Float = 1f
+    private var brushTiltResponseProfile: BrushTiltResponseProfile = BrushTiltResponseProfile.NONE
+    private var brushAdjustDensityByGap: Boolean = false
+    private var brushTextureDensity: Float = 1f
+    private var brushTextureEmphasizeDensity: Boolean = false
+    private var brushTextureBrightness: Float = 0f
+    private var brushTextureContrast: Float = 0f
+    private var brushTextureScaleRatio: Float = 1f
+    private var brushTextureRotationAngle: Float = 0f
+    private var brushStrokeIntervalMode: BrushStrokeIntervalMode = BrushStrokeIntervalMode.NORMAL
+    private var brushFixedStrokeInterval: Float = 0.08f
+    private var brushContinuousSpraying: Boolean = false
+    private var brushTipAngleMode: BrushTipAngleMode = BrushTipAngleMode.STROKE_DIRECTION
+    private var brushTipRepeatMethod: BrushTipRepeatMethod = BrushTipRepeatMethod.REPEAT
     private val brushTextureMatrix = Matrix()
+    private val brushPaperTextureMatrix = Matrix()
     private var currentTool: DrawingTool = DrawingTool.PEN
 
     // === Viewport Matrix (the single source of truth for zoom/pan) ===
@@ -152,9 +228,15 @@ class DrawingView @JvmOverloads constructor(
     private var lastDrawY = 0f
     private var lastRawDrawX = 0f
     private var lastRawDrawY = 0f
+    private var lastStrokeAnchorX = 0f
+    private var lastStrokeAnchorY = 0f
     private var lastDrawPressure = 1f
     private var lastStampRemainder = 0f
     private var strokeHasInitialStamp = false
+    private var activeStylusSample = BrushStylusSample.Neutral
+    private var lastStylusEventTime = 0L
+    private val activeStrokeOps = mutableListOf<LiveStrokeDrawOp>()
+    private var activeStrokeBounds: RectF? = null
     private val fillExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var fillRequestVersion = 0
@@ -180,6 +262,7 @@ class DrawingView @JvmOverloads constructor(
         isFilterBitmap = true
         colorFilter = PorterDuffColorFilter(onionSkinNextColor, PorterDuff.Mode.SRC_IN)
     }
+    private val compositeLayerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     // Paint objects
     private val canvasBgPaint = Paint().apply {
@@ -218,6 +301,9 @@ class DrawingView @JvmOverloads constructor(
     var onStrokeStarting: (() -> Unit)? = null
     var onSelectionStateChanged: ((Boolean) -> Unit)? = null
     var onSelectionBoundsChanged: ((RectF?) -> Unit)? = null
+    var onExternalSelectionCommitted: ((FloatArray) -> Unit)? = null
+    /** Called when LASSO taps outside any selection (workspace coords). */
+    var onCanvasTapOutsideSelection: ((Float, Float) -> Unit)? = null
 
     // Multi-finger tap detection for undo/redo
     private var multiTouchStartX = FloatArray(5)
@@ -232,10 +318,12 @@ class DrawingView @JvmOverloads constructor(
     private var isDrawingLasso = false
 
     // Selection state (after lasso path is closed)
-    private var selectionBitmap: Bitmap? = null    // captured region
+    private var selectionBitmap: Bitmap? = null    // owned transient selection region
     private var selectionMatrix = Matrix()         // current transform
     private var selectionBounds = RectF()          // original bounds in bitmap space
     private var hasSelection = false
+    private var selectionCommitMode = SelectionCommitMode.RASTER
+    private var externalSelectionInitialCorners: FloatArray? = null
     private var selectionTransformMode = CanvasSelectionTransformMode.NORMAL
     private var transformHandleLayout = CanvasSelectionHandleLayout.FOUR
     private var selectionCornerStartPoints = FloatArray(8)
@@ -302,6 +390,11 @@ class DrawingView @JvmOverloads constructor(
     }
 
     private data class FillResult(val rect: Rect, val bitmap: Bitmap)
+
+    private enum class SelectionCommitMode {
+        RASTER,
+        EXTERNAL_INSTANCE
+    }
 
     // ===== Public API =====
 
@@ -430,8 +523,7 @@ class DrawingView @JvmOverloads constructor(
         }
         if (targetRaster !== currentLayerRaster) return false
         val pastedBitmap = clipboard.bitmap.copy(Bitmap.Config.ARGB_8888, false)
-        selectionBitmap?.takeIf { !it.isRecycled }?.recycle()
-        selectionBitmap = pastedBitmap
+        replaceSelectionBitmap(pastedBitmap)
         selectionBounds = RectF(0f, 0f, pastedBitmap.width.toFloat(), pastedBitmap.height.toFloat())
         selectionMatrix = Matrix().apply {
             setTranslate(
@@ -441,12 +533,59 @@ class DrawingView @JvmOverloads constructor(
         }
         resetRotationPivotToSelectionCenter()
         hasSelection = true
+        selectionCommitMode = SelectionCommitMode.RASTER
         selectionTransformMode = CanvasSelectionTransformMode.NORMAL
         activeHandle = LassoHandle.NONE
         notifySelectionStateChanged()
         notifySelectionBoundsChanged()
         invalidate()
         return true
+    }
+
+    fun loadExternalSelectionSnapshot(
+        clipboard: CanvasSelectionClipboard,
+        initialCorners: FloatArray? = null
+    ): Boolean {
+        if (clipboard.bitmap.isRecycled) return false
+        if (hasSelection) {
+            clearSelection()
+        }
+        val externalBitmap = clipboard.bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        replaceSelectionBitmap(externalBitmap)
+        selectionBounds = RectF(0f, 0f, externalBitmap.width.toFloat(), externalBitmap.height.toFloat())
+        selectionMatrix = Matrix()
+        val destinationCorners = initialCorners
+            ?.takeIf { it.size >= 8 }
+            ?.copyOf()
+        if (destinationCorners != null) {
+            selectionMatrix.setPolyToPoly(selectionSourceCorners(), 0, destinationCorners, 0, 4)
+        } else {
+            selectionMatrix.setTranslate(clipboard.originLeft, clipboard.originTop)
+        }
+        resetRotationPivotToSelectionCenter()
+        hasSelection = true
+        selectionCommitMode = SelectionCommitMode.EXTERNAL_INSTANCE
+        externalSelectionInitialCorners = buildSelectionCornerPointsInBitmapSpace().copyOf()
+        selectionTransformMode = CanvasSelectionTransformMode.NORMAL
+        activeHandle = LassoHandle.NONE
+        notifySelectionStateChanged()
+        notifySelectionBoundsChanged()
+        invalidate()
+        return true
+    }
+
+    private fun areSelectionCornersEquivalent(a: FloatArray?, b: FloatArray?, epsilon: Float = 0.75f): Boolean {
+        if (a == null || b == null || a.size < 8 || b.size < 8) return false
+        for (index in 0 until 8) {
+            if (kotlin.math.abs(a[index] - b[index]) > epsilon) {
+                return false
+            }
+        }
+        return true
+    }
+
+    fun hasExternalSelection(): Boolean {
+        return hasSelection && selectionCommitMode == SelectionCommitMode.EXTERNAL_INSTANCE
     }
 
     private fun legacySetFrameBitmapForMigration(bitmap: Bitmap?) {
@@ -503,28 +642,70 @@ class DrawingView @JvmOverloads constructor(
         color: Int,
         size: Float,
         opacity: Float,
+        flow: Float = 1f,
+        hardness: Float = 1f,
+        textureStrength: Float = 1f,
         pressureSizeEnabled: Boolean,
         pressureOpacityEnabled: Boolean,
         stabilization: Float,
         smoothing: Float,
         brushShape: BrushShape,
         spacing: Float,
-        textureBitmap: Bitmap? = null
+        engineProfile: BrushEngineProfile = legacyBrushEngineProfile(tool, brushShape),
+        textureBitmap: Bitmap? = null,
+        paperTextureBitmap: Bitmap? = null,
+        textureApplicationMode: BrushTextureApplicationMode = BrushTextureApplicationMode.PER_STROKE,
+        textureBlendMode: BrushTextureBlendMode = BrushTextureBlendMode.NORMAL,
+        tipDensity: Float = 1f,
+        tiltResponseProfile: BrushTiltResponseProfile = BrushTiltResponseProfile.NONE,
+        adjustDensityByGap: Boolean = false,
+        textureDensity: Float = 1f,
+        textureEmphasizeDensity: Boolean = false,
+        textureBrightness: Float = 0f,
+        textureContrast: Float = 0f,
+        textureScaleRatio: Float = 1f,
+        textureRotationAngle: Float = 0f,
+        strokeIntervalMode: BrushStrokeIntervalMode = BrushStrokeIntervalMode.NORMAL,
+        fixedStrokeInterval: Float = 0.08f,
+        continuousSpraying: Boolean = false,
+        tipAngleMode: BrushTipAngleMode = BrushTipAngleMode.STROKE_DIRECTION,
+        tipRepeatMethod: BrushTipRepeatMethod = BrushTipRepeatMethod.REPEAT
     ) {
         currentTool = tool
         brushColor = color
         brushSize = size
         brushOpacity = opacity
+        brushFlow = flow.coerceIn(0f, 1f)
+        brushHardness = hardness.coerceIn(0f, 1f)
+        brushTextureStrength = textureStrength.coerceIn(0f, 1f)
         this.pressureSizeEnabled = pressureSizeEnabled
         this.pressureOpacityEnabled = pressureOpacityEnabled
         stabilizationAmount = stabilization
         smoothingAmount = smoothing
         this.brushShape = brushShape
+        brushEngineProfile = engineProfile
         brushSpacing = spacing.coerceIn(0f, 1f)
         brushTextureBitmap = textureBitmap?.takeUnless { it.isRecycled }
         brushTextureShader = brushTextureBitmap?.let {
             BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         }
+        brushPaperTextureBitmap = paperTextureBitmap?.takeUnless { it.isRecycled }
+        brushTextureApplicationMode = textureApplicationMode
+        brushTextureBlendMode = textureBlendMode
+        brushTipDensity = tipDensity.coerceIn(0.08f, 1f)
+        brushTiltResponseProfile = tiltResponseProfile
+        brushAdjustDensityByGap = adjustDensityByGap
+        brushTextureDensity = textureDensity.coerceIn(0.1f, 1f)
+        brushTextureEmphasizeDensity = textureEmphasizeDensity
+        brushTextureBrightness = textureBrightness.coerceIn(-1f, 1f)
+        brushTextureContrast = textureContrast.coerceIn(-1f, 1f)
+        brushTextureScaleRatio = textureScaleRatio.coerceIn(0.25f, 3f)
+        brushTextureRotationAngle = textureRotationAngle.coerceIn(-180f, 180f)
+        brushStrokeIntervalMode = strokeIntervalMode
+        brushFixedStrokeInterval = fixedStrokeInterval.coerceIn(0.01f, 0.42f)
+        brushContinuousSpraying = continuousSpraying
+        brushTipAngleMode = tipAngleMode
+        brushTipRepeatMethod = tipRepeatMethod
         updatePaint()
     }
 
@@ -567,6 +748,12 @@ class DrawingView @JvmOverloads constructor(
 
     fun setCurrentLayerOpacity(opacity: Float) {
         currentLayerOpacity = opacity.coerceIn(0f, 1f)
+        invalidate()
+    }
+
+    fun setPlaybackCompositeBitmap(bitmap: Bitmap?) {
+        if (playbackCompositeBitmap === bitmap) return
+        playbackCompositeBitmap = bitmap
         invalidate()
     }
 
@@ -1308,6 +1495,12 @@ class DrawingView @JvmOverloads constructor(
         val y: Float
     )
 
+    private data class LiveStrokeDrawOp(
+        val path: Path,
+        val paint: Paint,
+        val mode: PorterDuff.Mode
+    )
+
     private fun updateInverse() {
         viewportMatrix.invert(inverseMatrix)
     }
@@ -1323,23 +1516,10 @@ class DrawingView @JvmOverloads constructor(
         currentPaint = Paint().apply {
             isAntiAlias = true
             style = Paint.Style.STROKE
-            strokeCap = when (brushShape) {
-                BrushShape.ROUND -> Paint.Cap.ROUND
-                BrushShape.SQUARE -> Paint.Cap.SQUARE
-                BrushShape.CALLIGRAPHY -> Paint.Cap.SQUARE
-                BrushShape.MARKER -> Paint.Cap.ROUND
-                BrushShape.PENCIL -> Paint.Cap.ROUND
-                BrushShape.AIRBRUSH -> Paint.Cap.ROUND
-            }
-            strokeJoin = when (brushShape) {
-                BrushShape.ROUND -> Paint.Join.ROUND
-                BrushShape.SQUARE -> Paint.Join.BEVEL
-                BrushShape.CALLIGRAPHY -> Paint.Join.ROUND
-                BrushShape.MARKER -> Paint.Join.ROUND
-                BrushShape.PENCIL -> Paint.Join.ROUND
-                BrushShape.AIRBRUSH -> Paint.Join.ROUND
-            }
+            strokeCap = strokeCapForShape(brushShape)
+            strokeJoin = strokeJoinForShape(brushShape)
             strokeWidth = brushSize
+            maskFilter = null
 
             when (currentTool) {
                 DrawingTool.PEN -> {
@@ -1372,7 +1552,48 @@ class DrawingView @JvmOverloads constructor(
                     alpha = (brushOpacity * 255).toInt()
                 }
             }
+            val softnessRadius = brushEdgeSoftness(
+                currentBrushStrokeConfig(hasTexture = false),
+                strokeWidth,
+                BrushStylusSample.Neutral
+            )
+            if (softnessRadius > 0.01f) {
+                maskFilter = BlurMaskFilter(softnessRadius, BlurMaskFilter.Blur.NORMAL)
+            }
         }
+    }
+
+    private fun currentBrushStrokeConfig(hasTexture: Boolean = hasCustomTexture()): BrushStrokeConfig {
+        return BrushStrokeConfig(
+            tool = currentTool,
+            shape = brushShape,
+            size = brushSize,
+            opacity = brushOpacity,
+            flow = brushFlow,
+            hardness = brushHardness,
+            textureStrength = brushTextureStrength,
+            spacing = brushSpacing,
+            pressureSizeEnabled = pressureSizeEnabled,
+            pressureOpacityEnabled = pressureOpacityEnabled,
+            hasTexture = hasTexture,
+            textureApplicationMode = brushTextureApplicationMode,
+            textureBlendMode = brushTextureBlendMode,
+            tipDensity = brushTipDensity,
+            tiltResponseProfile = brushTiltResponseProfile,
+            adjustDensityByGap = brushAdjustDensityByGap,
+            textureDensity = brushTextureDensity,
+            textureEmphasizeDensity = brushTextureEmphasizeDensity,
+            textureBrightness = brushTextureBrightness,
+            textureContrast = brushTextureContrast,
+            textureScaleRatio = brushTextureScaleRatio,
+            textureRotationAngle = brushTextureRotationAngle,
+            strokeIntervalMode = brushStrokeIntervalMode,
+            fixedStrokeInterval = brushFixedStrokeInterval,
+            continuousSpraying = brushContinuousSpraying,
+            tipAngleMode = brushTipAngleMode,
+            tipRepeatMethod = brushTipRepeatMethod,
+            engineProfile = brushEngineProfile
+        )
     }
 
     private fun isStylusEvent(event: MotionEvent): Boolean {
@@ -1380,9 +1601,40 @@ class DrawingView @JvmOverloads constructor(
             event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER
     }
 
+    private fun resolveInputToolType(event: MotionEvent): BrushInputToolType {
+        return when (event.getToolType(0)) {
+            MotionEvent.TOOL_TYPE_STYLUS -> BrushInputToolType.STYLUS
+            MotionEvent.TOOL_TYPE_ERASER -> BrushInputToolType.ERASER
+            else -> BrushInputToolType.FINGER
+        }
+    }
+
     private fun resolvePressure(event: MotionEvent): Float {
         if (!isStylusEvent(event)) return 1f
         return event.pressure.coerceIn(0.05f, 1f)
+    }
+
+    private fun resolveStylusSample(
+        event: MotionEvent,
+        rawX: Float,
+        rawY: Float
+    ): BrushStylusSample {
+        val toolType = resolveInputToolType(event)
+        val isStylus = toolType != BrushInputToolType.FINGER
+        val pressure = if (isStylus) resolvePressure(event) else 1f
+        val speed = if (isStylus && lastStylusEventTime > 0L) {
+            val deltaMs = (event.eventTime - lastStylusEventTime).coerceAtLeast(1L).toFloat()
+            hypot(rawX - lastRawDrawX, rawY - lastRawDrawY) / deltaMs * 16f
+        } else {
+            0f
+        }
+        return BrushStylusSample(
+            pressure = pressure,
+            speed = speed,
+            orientationRadians = if (isStylus) event.getAxisValue(MotionEvent.AXIS_ORIENTATION) else 0f,
+            tiltRadians = if (isStylus) abs(event.getAxisValue(MotionEvent.AXIS_TILT)).coerceIn(0f, 1.18f) else 0f,
+            toolType = toolType
+        )
     }
 
     private fun smoothCoordinate(previous: Float, current: Float, amount: Float): Float {
@@ -1392,32 +1644,37 @@ class DrawingView @JvmOverloads constructor(
     }
 
     private fun activeBrushProfile(): BrushRenderProfile {
-        return when (brushShape) {
-            BrushShape.PENCIL -> BrushRenderProfile.SKETCH_PENCIL
-            BrushShape.MARKER -> BrushRenderProfile.MARKER_FILL
-            BrushShape.CALLIGRAPHY -> BrushRenderProfile.CALLIGRAPHY_NIB
-            BrushShape.AIRBRUSH -> BrushRenderProfile.AIRBRUSH_SOFT
-            BrushShape.SQUARE -> BrushRenderProfile.TECHNICAL_PEN
-            BrushShape.ROUND -> {
-                if (currentTool == DrawingTool.BRUSH) BrushRenderProfile.BRUSH_PEN
-                else BrushRenderProfile.CLEAN_INKER
-            }
-        }
-    }
-
-    private fun pressureResponse(
-        pressure: Float,
-        floor: Float,
-        exponent: Float
-    ): Float {
-        return floor + pressure.pow(exponent) * (1f - floor)
+        return resolveBrushRenderProfile(currentBrushStrokeConfig())
     }
 
     private fun filteredStrokePoint(rawX: Float, rawY: Float, finishing: Boolean = false): PointF {
-        val stabilizedX = smoothCoordinate(lastRawDrawX, rawX, stabilizationAmount)
-        val stabilizedY = smoothCoordinate(lastRawDrawY, rawY, stabilizationAmount)
-        val smoothedX = smoothCoordinate(lastDrawX, stabilizedX, smoothingAmount)
-        val smoothedY = smoothCoordinate(lastDrawY, stabilizedY, smoothingAmount)
+        val movementSpeed = hypot(rawX - lastRawDrawX, rawY - lastRawDrawY)
+        val speedReference = brushSize.coerceAtLeast(6f) * 2.35f
+        val liveStabilization = if (finishing) {
+            stabilizationAmount
+        } else {
+            adaptiveStrokeFilterAmount(
+                baseAmount = stabilizationAmount,
+                speedPx = movementSpeed,
+                referenceSize = speedReference,
+                maxCompression = 0.36f
+            )
+        }
+        val liveSmoothing = if (finishing) {
+            smoothingAmount
+        } else {
+            adaptiveStrokeFilterAmount(
+                baseAmount = smoothingAmount,
+                speedPx = movementSpeed,
+                referenceSize = speedReference,
+                maxCompression = 0.18f
+            )
+        }
+
+        val stabilizedX = smoothCoordinate(lastRawDrawX, rawX, liveStabilization)
+        val stabilizedY = smoothCoordinate(lastRawDrawY, rawY, liveStabilization)
+        val smoothedX = smoothCoordinate(lastDrawX, stabilizedX, liveSmoothing)
+        val smoothedY = smoothCoordinate(lastDrawY, stabilizedY, liveSmoothing)
         if (!finishing) {
             return PointF(smoothedX, smoothedY)
         }
@@ -1434,99 +1691,319 @@ class DrawingView @JvmOverloads constructor(
     }
 
     private fun createDynamicPaint(pressure: Float): Paint {
-        val normalizedPressure = pressure.coerceIn(0.05f, 1f)
-        val profile = activeBrushProfile()
+        val config = currentBrushStrokeConfig()
+        val sample = activeStylusSample.copy(pressure = pressure.coerceIn(0.05f, 1f))
+        val state = createDynamicStrokeState(config, sample)
         return Paint(currentPaint).apply {
-            val sizePressureFactor = if (pressureSizeEnabled && currentTool != DrawingTool.ERASER) {
-                when (profile) {
-                    BrushRenderProfile.SKETCH_PENCIL -> pressureResponse(normalizedPressure, floor = 0.22f, exponent = 1.18f)
-                    BrushRenderProfile.CLEAN_INKER -> pressureResponse(normalizedPressure, floor = 0.18f, exponent = 0.82f)
-                    BrushRenderProfile.TECHNICAL_PEN -> pressureResponse(normalizedPressure, floor = 0.72f, exponent = 0.95f)
-                    BrushRenderProfile.BRUSH_PEN -> pressureResponse(normalizedPressure, floor = 0.16f, exponent = 0.72f)
-                    BrushRenderProfile.MARKER_FILL -> pressureResponse(normalizedPressure, floor = 0.58f, exponent = 0.68f)
-                    BrushRenderProfile.CALLIGRAPHY_NIB -> pressureResponse(normalizedPressure, floor = 0.32f, exponent = 0.78f)
-                    BrushRenderProfile.AIRBRUSH_SOFT -> pressureResponse(normalizedPressure, floor = 0.74f, exponent = 1.32f)
-                }
+            strokeWidth = state.strokeWidth
+            alpha = state.alpha
+            val softnessRadius = brushEdgeSoftness(config, strokeWidth, sample)
+            maskFilter = if (softnessRadius > 0.01f) {
+                BlurMaskFilter(softnessRadius, BlurMaskFilter.Blur.NORMAL)
             } else {
-                1f
+                null
             }
-            if (currentTool == DrawingTool.ERASER) {
-                strokeWidth = brushSize * 2f
-            } else {
-                val baseWidthMultiplier = when (profile) {
-                    BrushRenderProfile.SKETCH_PENCIL -> 0.84f
-                    BrushRenderProfile.CLEAN_INKER -> 0.98f
-                    BrushRenderProfile.TECHNICAL_PEN -> 0.9f
-                    BrushRenderProfile.BRUSH_PEN -> 1.24f
-                    BrushRenderProfile.MARKER_FILL -> 1.18f
-                    BrushRenderProfile.CALLIGRAPHY_NIB -> 1.08f
-                    BrushRenderProfile.AIRBRUSH_SOFT -> 1.62f
-                }
-                strokeWidth = (brushSize * sizePressureFactor * baseWidthMultiplier).coerceAtLeast(1f)
-            }
-
-            val opacityPressureFactor = when {
-                currentTool == DrawingTool.ERASER -> 1f
-                !pressureOpacityEnabled -> 1f
-                else -> when (profile) {
-                    BrushRenderProfile.SKETCH_PENCIL -> pressureResponse(normalizedPressure, floor = 0.18f, exponent = 1.35f)
-                    BrushRenderProfile.CLEAN_INKER -> pressureResponse(normalizedPressure, floor = 0.76f, exponent = 0.9f)
-                    BrushRenderProfile.TECHNICAL_PEN -> pressureResponse(normalizedPressure, floor = 0.92f, exponent = 1f)
-                    BrushRenderProfile.BRUSH_PEN -> pressureResponse(normalizedPressure, floor = 0.38f, exponent = 0.78f)
-                    BrushRenderProfile.MARKER_FILL -> pressureResponse(normalizedPressure, floor = 0.54f, exponent = 0.62f)
-                    BrushRenderProfile.CALLIGRAPHY_NIB -> pressureResponse(normalizedPressure, floor = 0.58f, exponent = 0.82f)
-                    BrushRenderProfile.AIRBRUSH_SOFT -> pressureResponse(normalizedPressure, floor = 0.12f, exponent = 1.58f)
-                }
-            }
-            val alphaBase = when (currentTool) {
-                DrawingTool.BRUSH -> brushOpacity * 228f
-                DrawingTool.ERASER -> 255f
-                else -> brushOpacity * 255f
-            }
-            val alphaProfileScale = when (profile) {
-                BrushRenderProfile.SKETCH_PENCIL -> 0.82f
-                BrushRenderProfile.CLEAN_INKER -> 1f
-                BrushRenderProfile.TECHNICAL_PEN -> 0.96f
-                BrushRenderProfile.BRUSH_PEN -> 0.94f
-                BrushRenderProfile.MARKER_FILL -> 0.88f
-                BrushRenderProfile.CALLIGRAPHY_NIB -> 0.92f
-                BrushRenderProfile.AIRBRUSH_SOFT -> 0.48f
-            }
-            alpha = (alphaBase * opacityPressureFactor * alphaProfileScale)
-                .toInt()
-                .coerceIn(1, 255)
         }
     }
 
     private fun spacingDistance(paint: Paint): Float {
-        val spacing = effectiveBrushSpacing()
-        if (spacing <= 0f) return 0f
+        return resolvedSpacingDistance(currentBrushStrokeConfig(), paint.strokeWidth)
+    }
 
-        val profile = activeBrushProfile()
-        val footprint = effectiveStampFootprint(paint)
-        val curve = spacing.pow(0.9f)
-        val baseFactor = when (profile) {
-            BrushRenderProfile.SKETCH_PENCIL -> if (hasCustomTexture()) 0.08f else 0.06f
-            BrushRenderProfile.CLEAN_INKER -> if (hasCustomTexture()) 0.06f else 0.05f
-            BrushRenderProfile.TECHNICAL_PEN -> if (hasCustomTexture()) 0.07f else 0.06f
-            BrushRenderProfile.BRUSH_PEN -> if (hasCustomTexture()) 0.08f else 0.07f
-            BrushRenderProfile.MARKER_FILL -> if (hasCustomTexture()) 0.1f else 0.09f
-            BrushRenderProfile.CALLIGRAPHY_NIB -> if (hasCustomTexture()) 0.09f else 0.08f
-            BrushRenderProfile.AIRBRUSH_SOFT -> if (hasCustomTexture()) 0.14f else 0.12f
+    private fun isStrictContinuousTexturedMode(config: BrushStrokeConfig = currentBrushStrokeConfig()): Boolean {
+        return config.hasTexture && effectiveBrushSpacing() <= 0f
+    }
+
+    private fun shouldUseActiveStrokePreview(
+        config: BrushStrokeConfig = currentBrushStrokeConfig()
+    ): Boolean {
+        if (effectiveBrushSpacing() > 0f) return false
+        if (currentTool == DrawingTool.ERASER) return false
+        if (brushShape == BrushShape.CALLIGRAPHY) return false
+        return config.hasTexture || config.opacity < 0.999f || config.pressureOpacityEnabled
+    }
+
+    private fun buildSegmentBounds(
+        fromX: Float,
+        fromY: Float,
+        toX: Float,
+        toY: Float,
+        fromPressure: Float,
+        toPressure: Float,
+        textured: Boolean
+    ): RectF {
+        val maxPressure = max(fromPressure, toPressure).coerceIn(0.05f, 1f)
+        val paint = createDynamicPaint(maxPressure)
+        val margin = strokeDirtyMargin(paint.strokeWidth, textured)
+        return RectF(
+            minOf(fromX, toX) - margin,
+            minOf(fromY, toY) - margin,
+            maxOf(fromX, toX) + margin,
+            maxOf(fromY, toY) + margin
+        )
+    }
+
+    private fun buildCurvedSegmentBounds(
+        startX: Float,
+        startY: Float,
+        controlX: Float,
+        controlY: Float,
+        endX: Float,
+        endY: Float,
+        fromPressure: Float,
+        toPressure: Float,
+        textured: Boolean
+    ): RectF {
+        val maxPressure = max(fromPressure, toPressure).coerceIn(0.05f, 1f)
+        val paint = createDynamicPaint(maxPressure)
+        val margin = strokeDirtyMargin(paint.strokeWidth, textured)
+        return RectF(
+            minOf(startX, controlX, endX) - margin,
+            minOf(startY, controlY, endY) - margin,
+            maxOf(startX, controlX, endX) + margin,
+            maxOf(startY, controlY, endY) + margin
+        )
+    }
+
+    private fun requestStrokeInvalidate(bounds: RectF?) {
+        val dirtyBounds = bounds ?: return
+        val screenRect = RectF(dirtyBounds)
+        viewportMatrix.mapRect(screenRect)
+        val left = floor(screenRect.left - ACTIVE_STROKE_INVALIDATE_PADDING_PX).toInt()
+        val top = floor(screenRect.top - ACTIVE_STROKE_INVALIDATE_PADDING_PX).toInt()
+        val right = ceil(screenRect.right + ACTIVE_STROKE_INVALIDATE_PADDING_PX).toInt()
+        val bottom = ceil(screenRect.bottom + ACTIVE_STROKE_INVALIDATE_PADDING_PX).toInt()
+        postInvalidateOnAnimation(left, top, right, bottom)
+    }
+
+    private fun clearActiveStrokePreview() {
+        activeStrokeOps.clear()
+        activeStrokeBounds = null
+    }
+
+    private fun appendActiveStrokeOp(
+        path: Path,
+        paint: Paint,
+        bounds: RectF,
+        mode: PorterDuff.Mode = PorterDuff.Mode.SRC
+    ): RectF {
+        activeStrokeOps.add(LiveStrokeDrawOp(Path(path), Paint(paint), mode))
+        activeStrokeBounds = activeStrokeBounds?.apply {
+            union(bounds)
+        } ?: RectF(bounds)
+        return RectF(activeStrokeBounds)
+    }
+
+    private fun compositeStrokeOps(canvas: Canvas, ops: List<LiveStrokeDrawOp>, bounds: RectF) {
+        val checkpoint = canvas.saveLayer(bounds, null)
+        ops.forEach { op ->
+            val compositePaint = Paint(op.paint).apply {
+                xfermode = PorterDuffXfermode(op.mode)
+            }
+            canvas.drawPath(op.path, compositePaint)
         }
-        val maxFactor = when (profile) {
-            BrushRenderProfile.SKETCH_PENCIL -> if (hasCustomTexture()) 1.18f else 0.56f
-            BrushRenderProfile.CLEAN_INKER -> if (hasCustomTexture()) 1.28f else 0.5f
-            BrushRenderProfile.TECHNICAL_PEN -> if (hasCustomTexture()) 1.14f else 0.48f
-            BrushRenderProfile.BRUSH_PEN -> if (hasCustomTexture()) 1.52f else 0.58f
-            BrushRenderProfile.MARKER_FILL -> if (hasCustomTexture()) 1.35f else 0.68f
-            BrushRenderProfile.CALLIGRAPHY_NIB -> if (hasCustomTexture()) 1.18f else 0.62f
-            BrushRenderProfile.AIRBRUSH_SOFT -> if (hasCustomTexture()) 1.3f else 0.84f
+        canvas.restoreToCount(checkpoint)
+    }
+
+    private fun drawActiveStrokePreview(canvas: Canvas) {
+        val bounds = activeStrokeBounds ?: return
+        if (activeStrokeOps.isEmpty()) return
+        compositeStrokeOps(canvas, activeStrokeOps, bounds)
+    }
+
+    private fun commitActiveStrokePreview(raster: TiledLayerRaster): RectF? {
+        val bounds = activeStrokeBounds ?: return null
+        if (activeStrokeOps.isEmpty()) return null
+        val commitBounds = RectF(bounds)
+        raster.drawOperation(commitBounds) { tileCanvas ->
+            compositeStrokeOps(tileCanvas, activeStrokeOps, commitBounds)
         }
-        val spacingFactor = baseFactor + (maxFactor - baseFactor) * curve
-        return (footprint * spacingFactor)
-            .coerceAtLeast(footprint * baseFactor)
-            .coerceAtMost(footprint * maxFactor)
+        clearActiveStrokePreview()
+        return commitBounds
+    }
+
+    private fun createContinuousTextureStrokePaint(
+        source: Paint,
+        config: BrushStrokeConfig
+    ): Paint? {
+        if (usesSketchBrushStamp(config)) {
+            return null
+        }
+        val texture = brushTextureBitmap ?: return null
+        val shader = BitmapShader(texture, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        val strokeWidth = source.strokeWidth.coerceAtLeast(1f)
+        val scale = (strokeWidth / max(texture.width, texture.height).toFloat().coerceAtLeast(1f))
+            .coerceAtLeast(0.01f)
+        val matrix = Matrix().apply {
+            setScale(scale, scale)
+        }
+        shader.setLocalMatrix(matrix)
+        return Paint(source).apply {
+            style = Paint.Style.STROKE
+            strokeCap = strokeCapForShape(brushShape)
+            strokeJoin = strokeJoinForShape(brushShape)
+            this.shader = shader
+            colorFilter = PorterDuffColorFilter(brushColor, PorterDuff.Mode.SRC_IN)
+            isFilterBitmap = true
+            isDither = true
+            alpha = (source.alpha * textureInkAlphaFactor(config)).roundToInt().coerceIn(1, 255)
+        }
+    }
+
+    private fun usesSketchBrushStamp(config: BrushStrokeConfig = currentBrushStrokeConfig()): Boolean {
+        val profile = resolveBrushRenderProfile(config)
+        return config.hasTexture &&
+            config.textureApplicationMode == BrushTextureApplicationMode.PER_STAMP &&
+            (profile.isSketchProfile() || profile == BrushRenderProfile.CHARCOAL) &&
+            currentTool != DrawingTool.ERASER &&
+            currentTool != DrawingTool.FILL &&
+            currentTool != DrawingTool.LASSO &&
+            currentTool != DrawingTool.TRANSFORM
+    }
+
+    private fun createContinuousProceduralPaint(source: Paint): Paint {
+        return Paint(source).apply {
+            style = Paint.Style.STROKE
+            strokeCap = strokeCapForShape(brushShape)
+            strokeJoin = strokeJoinForShape(brushShape)
+        }
+    }
+
+    private fun drawContinuousTexturedPath(
+        raster: TiledLayerRaster,
+        path: Path,
+        bounds: RectF,
+        pressure: Float
+    ): RectF {
+        val config = currentBrushStrokeConfig(hasTexture = true)
+        val sourcePaint = createDynamicPaint(pressure)
+        val supportPaint = Paint(sourcePaint).apply {
+            style = Paint.Style.STROKE
+            strokeCap = strokeCapForShape(brushShape)
+            strokeJoin = strokeJoinForShape(brushShape)
+            shader = null
+            colorFilter = null
+            alpha = (sourcePaint.alpha * continuousTexturedSupportAlphaFactor(config)).roundToInt().coerceIn(1, 255)
+        }
+        val texturePaint = createContinuousTextureStrokePaint(sourcePaint, config)
+
+        raster.drawOperation(bounds) { tileCanvas ->
+            tileCanvas.drawPath(path, supportPaint)
+            if (texturePaint != null) {
+                tileCanvas.drawPath(path, texturePaint)
+            }
+        }
+        strokeHasInitialStamp = false
+        lastStampRemainder = 0f
+        return bounds
+    }
+
+    private fun drawCurvedSegment(
+        startX: Float,
+        startY: Float,
+        controlX: Float,
+        controlY: Float,
+        endX: Float,
+        endY: Float,
+        fromPressure: Float,
+        toPressure: Float
+    ): RectF {
+        val raster = currentLayerRaster ?: return RectF()
+        val config = currentBrushStrokeConfig()
+        val textured = config.hasTexture
+        val path = Path().apply {
+            moveTo(startX, startY)
+            quadTo(controlX, controlY, endX, endY)
+        }
+        val averagePressure = ((fromPressure + toPressure) * 0.5f).coerceIn(0.05f, 1f)
+        if (shouldUseActiveStrokePreview(config)) {
+            val bounds = buildCurvedSegmentBounds(
+                startX = startX,
+                startY = startY,
+                controlX = controlX,
+                controlY = controlY,
+                endX = endX,
+                endY = endY,
+                fromPressure = fromPressure,
+                toPressure = toPressure,
+                textured = textured
+            )
+            if (isStrictContinuousTexturedMode(config)) {
+                val sourcePaint = createDynamicPaint(averagePressure)
+                val supportPaint = Paint(sourcePaint).apply {
+                    style = Paint.Style.STROKE
+                    strokeCap = strokeCapForShape(brushShape)
+                    strokeJoin = strokeJoinForShape(brushShape)
+                    shader = null
+                    colorFilter = null
+                    alpha = (sourcePaint.alpha * continuousTexturedSupportAlphaFactor(config)).roundToInt().coerceIn(1, 255)
+                }
+                appendActiveStrokeOp(path, supportPaint, bounds)
+                createContinuousTextureStrokePaint(sourcePaint, config)?.let { texturePaint ->
+                    appendActiveStrokeOp(path, texturePaint, bounds, mode = PorterDuff.Mode.SRC_OVER)
+                }
+                strokeHasInitialStamp = false
+                lastStampRemainder = 0f
+                return RectF(activeStrokeBounds ?: bounds)
+            }
+            val paint = createContinuousProceduralPaint(createDynamicPaint(averagePressure))
+            return appendActiveStrokeOp(path, paint, bounds)
+        }
+        if (isStrictContinuousTexturedMode(config)) {
+            val bounds = buildCurvedSegmentBounds(
+                startX = startX,
+                startY = startY,
+                controlX = controlX,
+                controlY = controlY,
+                endX = endX,
+                endY = endY,
+                fromPressure = fromPressure,
+                toPressure = toPressure,
+                textured = true
+            )
+            return drawContinuousTexturedPath(
+                raster = raster,
+                path = path,
+                bounds = bounds,
+                pressure = averagePressure
+            )
+        }
+        if (textured || effectiveBrushSpacing() > 0f) {
+            return drawSegment(
+                fromX = startX,
+                fromY = startY,
+                toX = endX,
+                toY = endY,
+                fromPressure = fromPressure,
+                toPressure = toPressure
+            )
+        }
+
+        val paint = createContinuousProceduralPaint(
+            createDynamicPaint(((fromPressure + toPressure) * 0.5f).coerceIn(0.05f, 1f))
+        )
+        val bounds = buildCurvedSegmentBounds(
+            startX = startX,
+            startY = startY,
+            controlX = controlX,
+            controlY = controlY,
+            endX = endX,
+            endY = endY,
+            fromPressure = fromPressure,
+            toPressure = toPressure,
+            textured = false
+        )
+        raster.drawOperation(bounds) { tileCanvas ->
+            when (brushShape) {
+                BrushShape.ROUND, BrushShape.SQUARE, BrushShape.MARKER, BrushShape.PENCIL, BrushShape.AIRBRUSH -> {
+                    tileCanvas.drawPath(path, paint)
+                }
+                BrushShape.CALLIGRAPHY -> {
+                    drawCalligraphySegment(tileCanvas, startX, startY, endX, endY, paint)
+                }
+            }
+        }
+        return bounds
     }
 
     private fun drawSegment(
@@ -1536,25 +2013,66 @@ class DrawingView @JvmOverloads constructor(
         toY: Float,
         fromPressure: Float,
         toPressure: Float
-    ) {
-        val raster = currentLayerRaster ?: return
-        if (hasCustomTexture()) {
+    ): RectF {
+        val raster = currentLayerRaster ?: return RectF()
+        val config = currentBrushStrokeConfig()
+        val textured = config.hasTexture
+        val segmentBounds = buildSegmentBounds(
+            fromX = fromX,
+            fromY = fromY,
+            toX = toX,
+            toY = toY,
+            fromPressure = fromPressure,
+            toPressure = toPressure,
+            textured = textured
+        )
+        val segmentPath = Path().apply {
+            moveTo(fromX, fromY)
+            lineTo(toX, toY)
+        }
+        val averagePressure = ((fromPressure + toPressure) * 0.5f).coerceIn(0.05f, 1f)
+        if (shouldUseActiveStrokePreview(config)) {
+            if (isStrictContinuousTexturedMode(config)) {
+                val sourcePaint = createDynamicPaint(averagePressure)
+                val supportPaint = Paint(sourcePaint).apply {
+                    style = Paint.Style.STROKE
+                    strokeCap = strokeCapForShape(brushShape)
+                    strokeJoin = strokeJoinForShape(brushShape)
+                    shader = null
+                    colorFilter = null
+                    alpha = (sourcePaint.alpha * continuousTexturedSupportAlphaFactor(config)).roundToInt().coerceIn(1, 255)
+                }
+                appendActiveStrokeOp(segmentPath, supportPaint, segmentBounds)
+                createContinuousTextureStrokePaint(sourcePaint, config)?.let { texturePaint ->
+                    appendActiveStrokeOp(segmentPath, texturePaint, segmentBounds, mode = PorterDuff.Mode.SRC_OVER)
+                }
+                strokeHasInitialStamp = false
+                lastStampRemainder = 0f
+                return RectF(activeStrokeBounds ?: segmentBounds)
+            }
+            val paint = createContinuousProceduralPaint(createDynamicPaint(averagePressure))
+            return appendActiveStrokeOp(segmentPath, paint, segmentBounds)
+        }
+        if (isStrictContinuousTexturedMode(config)) {
+            return drawContinuousTexturedPath(
+                raster = raster,
+                path = segmentPath,
+                bounds = segmentBounds,
+                pressure = averagePressure
+            )
+        }
+        if (textured) {
             drawTexturedSegment(raster, fromX, fromY, toX, toY, fromPressure, toPressure)
-            return
+            return segmentBounds
         }
 
-        val paint = createDynamicPaint(((fromPressure + toPressure) * 0.5f).coerceIn(0.05f, 1f))
-        val margin = paint.strokeWidth * 2f
-        val bounds = RectF(
-            minOf(fromX, toX) - margin,
-            minOf(fromY, toY) - margin,
-            maxOf(fromX, toX) + margin,
-            maxOf(fromY, toY) + margin
+        val paint = createContinuousProceduralPaint(
+            createDynamicPaint(((fromPressure + toPressure) * 0.5f).coerceIn(0.05f, 1f))
         )
 
         val spacing = effectiveBrushSpacing()
         if (spacing <= 0.0f) {
-            raster.drawOperation(bounds) { tileCanvas ->
+            raster.drawOperation(segmentBounds) { tileCanvas ->
                 when (brushShape) {
                     BrushShape.ROUND, BrushShape.SQUARE, BrushShape.MARKER, BrushShape.PENCIL, BrushShape.AIRBRUSH -> {
                         tileCanvas.drawLine(fromX, fromY, toX, toY, paint)
@@ -1564,7 +2082,7 @@ class DrawingView @JvmOverloads constructor(
                     }
                 }
             }
-            return
+            return segmentBounds
         }
 
         val dx = toX - fromX
@@ -1592,7 +2110,7 @@ class DrawingView @JvmOverloads constructor(
                 lastStampRemainder = 0f
             } else {
                 lastStampRemainder += dist
-                return
+                return segmentBounds
             }
         }
 
@@ -1604,6 +2122,7 @@ class DrawingView @JvmOverloads constructor(
             remaining -= step
         }
         lastStampRemainder = remaining
+        return segmentBounds
     }
 
     private fun drawTexturedSegment(
@@ -1621,11 +2140,37 @@ class DrawingView @JvmOverloads constructor(
         val angle = if (distance > 0.001f) atan2(dy, dx) else 0f
         val maxPressure = max(fromPressure, toPressure).coerceIn(0.05f, 1f)
         val maxPaint = createDynamicPaint(maxPressure)
-        val step = if (effectiveBrushSpacing() > 0f) {
+        val config = currentBrushStrokeConfig()
+        val sketchStampMode = usesSketchBrushStamp(config)
+        val step = if (sketchStampMode) {
+            resolvedStrokeIntervalDistance(config, maxPaint.strokeWidth)
+        } else if (effectiveBrushSpacing() > 0f) {
             spacingDistance(maxPaint)
         } else {
-            (effectiveStampFootprint(maxPaint) * texturedContinuityStepFactor()).coerceAtLeast(1f)
-        }.coerceAtLeast(effectiveStampFootprint(maxPaint) * 0.08f)
+            continuousTexturedStepDistance(config, maxPaint.strokeWidth)
+        }.coerceAtLeast(1f)
+
+        if (effectiveBrushSpacing() <= 0f && !sketchStampMode) {
+            drawContinuousTexturedBase(
+                raster = raster,
+                fromX = fromX,
+                fromY = fromY,
+                toX = toX,
+                toY = toY,
+                pressure = maxPressure
+            )
+        }
+        if (sketchStampMode && distance > 0.001f) {
+            drawSketchContinuityBridge(
+                raster = raster,
+                fromX = fromX,
+                fromY = fromY,
+                toX = toX,
+                toY = toY,
+                pressure = ((fromPressure + toPressure) * 0.5f).coerceIn(0.05f, 1f),
+                config = config
+            )
+        }
 
         if (distance <= 0.001f) {
             drawStamp(raster, fromX, fromY, createDynamicPaint(toPressure), angle)
@@ -1679,37 +2224,66 @@ class DrawingView @JvmOverloads constructor(
         lastStampRemainder = remaining
     }
 
+    private fun drawSketchContinuityBridge(
+        raster: TiledLayerRaster,
+        fromX: Float,
+        fromY: Float,
+        toX: Float,
+        toY: Float,
+        pressure: Float,
+        config: BrushStrokeConfig
+    ) {
+        val sourcePaint = createDynamicPaint(pressure)
+        val gapRatio = resolvedGapRatio(config, sourcePaint.strokeWidth)
+        val bridgeAlphaFactor = sketchContinuityAlphaFactor(config, gapRatio)
+        if (bridgeAlphaFactor <= 0f) return
+        val bridgeWidthFactor = (
+            0.22f +
+                (1f - gapRatio.coerceIn(0.08f, 1.2f)) * 0.18f +
+                (1f - config.hardness.coerceIn(0f, 1f)) * 0.08f
+            ).coerceIn(0.2f, 0.48f)
+        val bridgePaint = Paint(sourcePaint).apply {
+            alpha = (sourcePaint.alpha * bridgeAlphaFactor).roundToInt().coerceIn(1, 255)
+            shader = null
+            colorFilter = null
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = (sourcePaint.strokeWidth * bridgeWidthFactor).coerceAtLeast(0.8f)
+            val softness = (strokeWidth * (0.12f + (1f - config.hardness.coerceIn(0f, 1f)) * 0.08f))
+                .coerceAtMost(sourcePaint.strokeWidth * 0.18f)
+            maskFilter = if (softness > 0.01f) {
+                BlurMaskFilter(softness, BlurMaskFilter.Blur.NORMAL)
+            } else {
+                null
+            }
+        }
+        val margin = sourcePaint.strokeWidth * 1.5f
+        val bounds = RectF(
+            minOf(fromX, toX) - margin,
+            minOf(fromY, toY) - margin,
+            maxOf(fromX, toX) + margin,
+            maxOf(fromY, toY) + margin
+        )
+        raster.drawOperation(bounds) { tileCanvas ->
+            tileCanvas.drawLine(fromX, fromY, toX, toY, bridgePaint)
+        }
+    }
+
     private fun interpolatePressure(start: Float, end: Float, fraction: Float): Float {
-        return (start + (end - start) * fraction).coerceIn(0.05f, 1f)
+        return resolvedInterpolatePressure(start, end, fraction)
     }
 
     private fun effectiveBrushSpacing(): Float {
-        return if (brushSpacing <= 0.02f) 0f else brushSpacing
+        return resolvedEffectiveBrushSpacing(currentBrushStrokeConfig())
     }
 
     private fun effectiveStampFootprint(paint: Paint): Float {
-        val base = paint.strokeWidth.coerceAtLeast(1f)
-        return when (activeBrushProfile()) {
-            BrushRenderProfile.SKETCH_PENCIL -> base * 0.72f
-            BrushRenderProfile.CLEAN_INKER -> base * 0.84f
-            BrushRenderProfile.TECHNICAL_PEN -> base * 0.78f
-            BrushRenderProfile.BRUSH_PEN -> base * 0.9f
-            BrushRenderProfile.MARKER_FILL -> base * 1.02f
-            BrushRenderProfile.CALLIGRAPHY_NIB -> base * 0.84f
-            BrushRenderProfile.AIRBRUSH_SOFT -> base * 1.08f
-        }.coerceAtLeast(1f)
+        return resolvedEffectiveStampFootprint(currentBrushStrokeConfig(), paint.strokeWidth)
     }
 
     private fun texturedContinuityStepFactor(): Float {
-        return when (activeBrushProfile()) {
-            BrushRenderProfile.SKETCH_PENCIL -> 0.12f
-            BrushRenderProfile.CLEAN_INKER -> 0.1f
-            BrushRenderProfile.TECHNICAL_PEN -> 0.1f
-            BrushRenderProfile.BRUSH_PEN -> 0.11f
-            BrushRenderProfile.MARKER_FILL -> 0.14f
-            BrushRenderProfile.CALLIGRAPHY_NIB -> 0.12f
-            BrushRenderProfile.AIRBRUSH_SOFT -> 0.18f
-        }
+        return resolvedTexturedContinuityStepFactor(currentBrushStrokeConfig())
     }
 
     private fun drawStamp(raster: TiledLayerRaster, x: Float, y: Float, paint: Paint, angle: Float) {
@@ -1751,27 +2325,277 @@ class DrawingView @JvmOverloads constructor(
     private fun drawTextureStamp(canvas: Canvas, x: Float, y: Float, paint: Paint, angle: Float) {
         val texture = brushTextureBitmap ?: return
         val shader = brushTextureShader ?: return
-        val stampSize = paint.strokeWidth.coerceAtLeast(1f)
+        val textureConfig = currentBrushStrokeConfig()
+        if (usesSketchBrushStamp(textureConfig)) {
+            drawSketchTextureStamp(
+                canvas = canvas,
+                tipTexture = texture,
+                config = textureConfig,
+                x = x,
+                y = y,
+                paint = paint,
+                angle = angle
+            )
+            return
+        }
+        val stampSize = paint.strokeWidth.coerceAtLeast(1f) *
+            textureStampScaleMultiplier(textureConfig, activeStylusSample)
+        val (offsetX, offsetY) = textureStampOffset(
+            config = textureConfig,
+            sample = activeStylusSample,
+            stampSize = stampSize,
+            x = x,
+            y = y
+        )
+        val stampCenterX = x + offsetX
+        val stampCenterY = y + offsetY
         val half = stampSize * 0.5f
         val scale = stampSize / max(texture.width, texture.height).toFloat().coerceAtLeast(1f)
         val scaledWidth = texture.width * scale
         val scaledHeight = texture.height * scale
+        val rotation = angle + textureRotationOffset(textureConfig, activeStylusSample, x, y)
 
         brushTextureMatrix.reset()
         brushTextureMatrix.setScale(scale, scale)
-        brushTextureMatrix.postTranslate(x - scaledWidth * 0.5f, y - scaledHeight * 0.5f)
-        if (angle != 0f) {
-            brushTextureMatrix.postRotate(Math.toDegrees(angle.toDouble()).toFloat(), x, y)
+        brushTextureMatrix.postTranslate(
+            stampCenterX - scaledWidth * 0.5f,
+            stampCenterY - scaledHeight * 0.5f
+        )
+        if (rotation != 0f) {
+            brushTextureMatrix.postRotate(
+                Math.toDegrees(rotation.toDouble()).toFloat(),
+                stampCenterX,
+                stampCenterY
+            )
         }
         shader.setLocalMatrix(brushTextureMatrix)
 
+        val textureAlpha = (paint.alpha * textureInkAlphaFactor(textureConfig)).roundToInt().coerceIn(1, 255)
         val stampPaint = Paint(paint).apply {
             style = Paint.Style.FILL
             strokeWidth = 0f
             this.shader = shader
             colorFilter = PorterDuffColorFilter(brushColor, PorterDuff.Mode.SRC_IN)
+            isFilterBitmap = true
+            isDither = true
+            alpha = textureAlpha
         }
-        canvas.drawOval(x - half, y - half, x + half, y + half, stampPaint)
+        canvas.drawOval(
+            stampCenterX - half,
+            stampCenterY - half,
+            stampCenterX + half,
+            stampCenterY + half,
+            stampPaint
+        )
+    }
+
+    private fun drawSketchTextureStamp(
+        canvas: Canvas,
+        tipTexture: Bitmap,
+        config: BrushStrokeConfig,
+        x: Float,
+        y: Float,
+        paint: Paint,
+        angle: Float
+    ) {
+        val gapRatio = resolvedGapRatio(config, paint.strokeWidth)
+        val density = resolvedTipDensity(config, activeStylusSample, gapRatio)
+        val textureDensity = resolvedTextureDensity(config, activeStylusSample)
+        val graphiteShade = graphiteShadeProgress(config, activeStylusSample)
+        val stampSize = paint.strokeWidth.coerceAtLeast(1f) *
+            textureStampScaleMultiplier(config, activeStylusSample)
+        val widthScale = 1f + graphiteShade * 0.38f
+        val heightScale = (1f - graphiteShade * 0.1f).coerceAtLeast(0.78f)
+        val (offsetX, offsetY) = textureStampOffset(
+            config = config,
+            sample = activeStylusSample,
+            stampSize = stampSize,
+            x = x,
+            y = y
+        )
+        val stampCenterX = x + offsetX
+        val stampCenterY = y + offsetY
+        val baseScale = stampSize / max(tipTexture.width, tipTexture.height).toFloat().coerceAtLeast(1f)
+        val scaledWidth = tipTexture.width * baseScale * widthScale
+        val scaledHeight = tipTexture.height * baseScale * heightScale
+        val halfWidth = scaledWidth * 0.5f
+        val halfHeight = scaledHeight * 0.5f
+        val rotation = resolvedTipAngleRadians(config, activeStylusSample, angle, x, y)
+        val stampBounds = RectF(
+            stampCenterX - halfWidth,
+            stampCenterY - halfHeight,
+            stampCenterX + halfWidth,
+            stampCenterY + halfHeight
+        )
+        val bodyAlpha = (paint.alpha * density * sketchBodyAlphaFactor(config)).roundToInt().coerceIn(1, 255)
+        val edgeAlpha = (bodyAlpha * sketchEdgeAlphaFactor(config))
+            .roundToInt()
+            .coerceIn(1, 255)
+        brushTextureMatrix.reset()
+        brushTextureMatrix.postTranslate(-tipTexture.width / 2f, -tipTexture.height / 2f)
+        brushTextureMatrix.postScale(baseScale * widthScale, baseScale * heightScale)
+        if (rotation != 0f) {
+            brushTextureMatrix.postRotate(
+                Math.toDegrees(rotation.toDouble()).toFloat(),
+                0f,
+                0f
+            )
+        }
+        brushTextureMatrix.postTranslate(stampCenterX, stampCenterY)
+
+        val graphiteLayer = canvas.saveLayer(stampBounds, null)
+        canvas.drawRect(
+            stampBounds,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = brushColor
+                alpha = bodyAlpha
+                style = Paint.Style.FILL
+                isDither = true
+            }
+        )
+        canvas.drawBitmap(
+            tipTexture,
+            brushTextureMatrix,
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                isDither = true
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+            }
+        )
+        canvas.restoreToCount(graphiteLayer)
+
+        val coreAlpha = (bodyAlpha * sketchCoreAlphaFactor(config)).roundToInt().coerceIn(0, 255)
+        if (coreAlpha > 0) {
+            canvas.drawBitmap(
+                tipTexture,
+                Matrix().apply {
+                    postTranslate(-tipTexture.width / 2f, -tipTexture.height / 2f)
+                    postScale(
+                        baseScale * widthScale * sketchCoreWidthScale(config),
+                        baseScale * heightScale * sketchCoreHeightScale(config)
+                    )
+                    if (rotation != 0f) {
+                        postRotate(Math.toDegrees(rotation.toDouble()).toFloat(), 0f, 0f)
+                    }
+                    postTranslate(stampCenterX, stampCenterY)
+                },
+                Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                    colorFilter = PorterDuffColorFilter(brushColor, PorterDuff.Mode.SRC_IN)
+                    alpha = coreAlpha
+                    isDither = true
+                }
+            )
+        }
+
+        canvas.drawBitmap(
+            tipTexture,
+            brushTextureMatrix,
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                colorFilter = PorterDuffColorFilter(brushColor, PorterDuff.Mode.SRC_IN)
+                alpha = edgeAlpha
+                isDither = true
+            }
+        )
+
+        val paperAlpha = (paint.alpha * textureDensity * resolvedTextureToneAlpha(config)).roundToInt().coerceIn(0, 255)
+        if (paperAlpha <= 0 || config.textureApplicationMode != BrushTextureApplicationMode.PER_STAMP) {
+            return
+        }
+
+        val layerCheckpoint = canvas.saveLayer(stampBounds, null)
+        val fillPaint = createSketchStampFillPaint(
+            config = config,
+            stampBounds = stampBounds,
+            alpha = paperAlpha,
+            rotation = textureRotationOffset(config, activeStylusSample, x, y)
+        )
+        canvas.drawRect(stampBounds, fillPaint)
+        canvas.drawBitmap(
+            tipTexture,
+            brushTextureMatrix,
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                isDither = true
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+            }
+        )
+        canvas.restoreToCount(layerCheckpoint)
+    }
+
+    private fun createSketchStampFillPaint(
+        config: BrushStrokeConfig,
+        stampBounds: RectF,
+        alpha: Int,
+        rotation: Float
+    ): Paint {
+        val paperTexture = brushPaperTextureBitmap
+        if (paperTexture == null || config.textureApplicationMode != BrushTextureApplicationMode.PER_STAMP) {
+            return Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = brushColor
+                this.alpha = alpha
+                style = Paint.Style.FILL
+            }
+        }
+        val shader = BitmapShader(paperTexture, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        val maxDimension = max(paperTexture.width, paperTexture.height).toFloat().coerceAtLeast(1f)
+        val paperScale = (
+            stampBounds.width().coerceAtLeast(stampBounds.height()) /
+                maxDimension *
+                config.textureScaleRatio.coerceIn(0.25f, 3f)
+            ).coerceIn(0.14f, 2.2f)
+        brushPaperTextureMatrix.reset()
+        brushPaperTextureMatrix.setScale(paperScale, paperScale)
+        if (rotation != 0f) {
+            brushPaperTextureMatrix.postRotate(
+                Math.toDegrees(rotation.toDouble()).toFloat(),
+                0f,
+                0f
+            )
+        }
+        brushPaperTextureMatrix.postTranslate(
+            stampBounds.left * 0.37f,
+            stampBounds.top * 0.37f
+        )
+        shader.setLocalMatrix(brushPaperTextureMatrix)
+        return Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            this.shader = shader
+            colorFilter = PorterDuffColorFilter(brushColor, PorterDuff.Mode.SRC_IN)
+            this.alpha = alpha
+            isDither = true
+            style = Paint.Style.FILL
+        }
+    }
+
+    private fun drawContinuousTexturedBase(
+        raster: TiledLayerRaster,
+        fromX: Float,
+        fromY: Float,
+        toX: Float,
+        toY: Float,
+        pressure: Float
+    ) {
+        val config = currentBrushStrokeConfig(hasTexture = true)
+        val baseAlphaFactor = continuousTexturedSupportAlphaFactor(config)
+        if (baseAlphaFactor <= 0f) return
+        val paint = createDynamicPaint(pressure).let { source ->
+            Paint(source).apply {
+                alpha = (source.alpha * baseAlphaFactor).roundToInt().coerceIn(1, 255)
+                shader = null
+                colorFilter = null
+                style = Paint.Style.STROKE
+            }
+        }
+        val margin = paint.strokeWidth * 2.2f
+        val bounds = RectF(
+            minOf(fromX, toX) - margin,
+            minOf(fromY, toY) - margin,
+            maxOf(fromX, toX) + margin,
+            maxOf(fromY, toY) + margin
+        )
+        raster.drawOperation(bounds) { tileCanvas ->
+            when (brushShape) {
+                BrushShape.CALLIGRAPHY -> drawCalligraphySegment(tileCanvas, fromX, fromY, toX, toY, paint)
+                else -> tileCanvas.drawLine(fromX, fromY, toX, toY, paint)
+            }
+        }
     }
 
     private fun drawCalligraphyStamp(canvas: Canvas, x: Float, y: Float, paint: Paint, angle: Float) {
@@ -1843,6 +2667,7 @@ class DrawingView @JvmOverloads constructor(
         fillInProgress = false
         onionSkinPrevious = emptyList()
         onionSkinNext = emptyList()
+        clearTransientBitmapStateForDetach()
         super.onDetachedFromWindow()
     }
 
@@ -1893,23 +2718,40 @@ class DrawingView @JvmOverloads constructor(
             onionSkinNextPaint.alpha = 255
         }
 
-        visibleLayersBelowCurrent.forEach { (raster, opacity) ->
-            val paint = Paint().apply { alpha = (opacity.coerceIn(0f, 1f) * 255).toInt() }
-            raster.renderOnto(canvas, paint = paint)
-        }
+        val cachedPlaybackComposite = playbackCompositeBitmap
+        if (cachedPlaybackComposite != null && !cachedPlaybackComposite.isRecycled) {
+            compositeLayerPaint.alpha = 255
+            canvas.drawBitmap(
+                cachedPlaybackComposite,
+                stageLeft.toFloat(),
+                stageTop.toFloat(),
+                compositeLayerPaint
+            )
+        } else {
+            visibleLayersBelowCurrent.forEach { (raster, opacity) ->
+                compositeLayerPaint.alpha = (opacity.coerceIn(0f, 1f) * 255).toInt()
+                raster.renderOnto(canvas, paint = compositeLayerPaint)
+            }
 
-        if (showCurrentLayerBitmap) {
-            val paint = Paint().apply { alpha = (currentLayerOpacity.coerceIn(0f, 1f) * 255).toInt() }
-            currentLayerRaster?.renderOnto(canvas, paint = paint)
-        }
+            if (showCurrentLayerBitmap) {
+                compositeLayerPaint.alpha = (currentLayerOpacity.coerceIn(0f, 1f) * 255).toInt()
+                currentLayerRaster?.renderOnto(canvas, paint = compositeLayerPaint)
+            }
 
-        visibleLayersAboveCurrent.forEach { (raster, opacity) ->
-            val paint = Paint().apply { alpha = (opacity.coerceIn(0f, 1f) * 255).toInt() }
-            raster.renderOnto(canvas, paint = paint)
+            visibleLayersAboveCurrent.forEach { (raster, opacity) ->
+                compositeLayerPaint.alpha = (opacity.coerceIn(0f, 1f) * 255).toInt()
+                raster.renderOnto(canvas, paint = compositeLayerPaint)
+            }
+        }
+        compositeLayerPaint.alpha = 255
+
+        if (isDrawing && activeStrokeOps.isNotEmpty()) {
+            drawActiveStrokePreview(canvas)
         }
 
         // Lasso overlay (in viewport/bitmap space, drawn inside viewportMatrix)
-        if (isSelectionToolActive() || hasSelection) {
+        // Hide selection during playback/scrub to avoid "clone" artifact
+        if ((isSelectionToolActive() || hasSelection) && playbackCompositeBitmap == null) {
             if (isDrawingLasso) {
                 canvas.drawPath(lassoPath, lassoFillPaint)
                 canvas.drawPath(lassoPath, lassoPaint)
@@ -2087,6 +2929,9 @@ class DrawingView @JvmOverloads constructor(
                 strokeUndoSaved = false
                 lastStampRemainder = 0f
                 strokeHasInitialStamp = false
+                activeStylusSample = BrushStylusSample.Neutral
+                lastStylusEventTime = 0L
+                clearActiveStrokePreview()
                 multiTouchStartX[0] = event.x
                 multiTouchStartY[0] = event.y
 
@@ -2169,7 +3014,7 @@ class DrawingView @JvmOverloads constructor(
 
                 // PEN / BRUSH / ERASER: start stroke
                 val bp = screenToBitmap(event.x, event.y)
-                val pressure = resolvePressure(event)
+                val sample = resolveStylusSample(event, bp.x, bp.y)
                 isDrawing = true
                 currentPath = Path()
                 currentPath.moveTo(bp.x, bp.y)
@@ -2177,7 +3022,11 @@ class DrawingView @JvmOverloads constructor(
                 lastDrawY = bp.y
                 lastRawDrawX = bp.x
                 lastRawDrawY = bp.y
-                lastDrawPressure = pressure
+                lastStrokeAnchorX = bp.x
+                lastStrokeAnchorY = bp.y
+                activeStylusSample = sample
+                lastDrawPressure = sample.pressure
+                lastStylusEventTime = event.eventTime
                 return true
             }
 
@@ -2191,7 +3040,7 @@ class DrawingView @JvmOverloads constructor(
                     multiTouchStartY[pIdx] = event.getY(pIdx)
                 }
                 // Cancel any in-progress single-finger action
-                if (isDrawing) { isDrawing = false; currentPath.reset() }
+                if (isDrawing) { isDrawing = false; currentPath.reset(); clearActiveStrokePreview(); invalidate() }
                 if (isDrawingLasso) { isDrawingLasso = false; lassoPath = Path(); lassoPoints.clear() }
                 if (pendingOutsideSelectionTouch) {
                     pendingOutsideSelectionTouch = false
@@ -2200,6 +3049,8 @@ class DrawingView @JvmOverloads constructor(
                 }
                 strokeHasInitialStamp = false
                 lastStampRemainder = 0f
+                activeStylusSample = BrushStylusSample.Neutral
+                lastStylusEventTime = 0L
                 if (currentTool == DrawingTool.LASSO && hasSelection && beginSelectionMultiTransform(event)) {
                     multiTouchMoved = true
                     isPanZooming = false
@@ -2270,18 +3121,34 @@ class DrawingView @JvmOverloads constructor(
                         strokeUndoSaved = true
                     }
                     val rawPoint = screenToBitmap(event.x, event.y)
+                    val sample = resolveStylusSample(event, rawPoint.x, rawPoint.y)
+                    activeStylusSample = sample
                     val filteredPoint = filteredStrokePoint(rawPoint.x, rawPoint.y)
-                    val pressure = ((lastDrawPressure + resolvePressure(event)) / 2f).coerceIn(0.05f, 1f)
+                    val pressure = ((lastDrawPressure + sample.pressure) / 2f).coerceIn(0.05f, 1f)
+                    val midX = (lastDrawX + filteredPoint.x) * 0.5f
+                    val midY = (lastDrawY + filteredPoint.y) * 0.5f
 
-                    drawSegment(lastDrawX, lastDrawY, filteredPoint.x, filteredPoint.y, lastDrawPressure, pressure)
+                    val dirtyBounds = drawCurvedSegment(
+                        startX = lastStrokeAnchorX,
+                        startY = lastStrokeAnchorY,
+                        controlX = lastDrawX,
+                        controlY = lastDrawY,
+                        endX = midX,
+                        endY = midY,
+                        fromPressure = lastDrawPressure,
+                        toPressure = pressure
+                    )
 
                     currentPath = Path().apply { moveTo(filteredPoint.x, filteredPoint.y) }
                     lastRawDrawX = rawPoint.x
                     lastRawDrawY = rawPoint.y
+                    lastStrokeAnchorX = midX
+                    lastStrokeAnchorY = midY
                     lastDrawX = filteredPoint.x
                     lastDrawY = filteredPoint.y
                     lastDrawPressure = pressure
-                    invalidate(); return true
+                    lastStylusEventTime = event.eventTime
+                    requestStrokeInvalidate(dirtyBounds); return true
                 }
 
                 // Lasso draw
@@ -2323,6 +3190,11 @@ class DrawingView @JvmOverloads constructor(
                     if (hasSelection) {
                         stampSelection()
                     }
+                    // Notify tap outside selection for clip hit-testing
+                    if (!pendingOutsideSelectionMoved) {
+                        val bp = screenToBitmap(event.x, event.y)
+                        onCanvasTapOutsideSelection?.invoke(bp.x, bp.y)
+                    }
                     pendingOutsideSelectionTouch = false
                     pendingOutsideSelectionMoved = false
                     activePointerCount = 0; isPanZooming = false
@@ -2331,9 +3203,19 @@ class DrawingView @JvmOverloads constructor(
                 }
                 // Lasso close
                 if (isDrawingLasso) {
-                    lassoPath.close(); isDrawingLasso = false
-                    onStrokeStarting?.invoke()
-                    captureSelection(); invalidate()
+                    isDrawingLasso = false
+                    if (lassoPoints.size <= 1) {
+                        // Single-point tap — try hit-testing clips instead of creating empty selection
+                        val bp = screenToBitmap(event.x, event.y)
+                        onCanvasTapOutsideSelection?.invoke(bp.x, bp.y)
+                        lassoPath.reset()
+                        lassoPoints.clear()
+                    } else {
+                        lassoPath.close()
+                        onStrokeStarting?.invoke()
+                        captureSelection()
+                    }
+                    invalidate()
                     activePointerCount = 0; isPanZooming = false
                     multiTouchMaxFingers = 0; multiTouchMoved = false
                     return true
@@ -2368,25 +3250,37 @@ class DrawingView @JvmOverloads constructor(
                     }
                     val bp = screenToBitmap(event.x, event.y)
                     val filteredEndPoint = filteredStrokePoint(bp.x, bp.y, finishing = true)
-                    val endPressure = ((lastDrawPressure + resolvePressure(event)) / 2f).coerceIn(0.05f, 1f)
-                    drawSegment(
-                        lastDrawX,
-                        lastDrawY,
-                        filteredEndPoint.x,
-                        filteredEndPoint.y,
-                        lastDrawPressure,
-                        endPressure
+                    val sample = resolveStylusSample(event, bp.x, bp.y)
+                    activeStylusSample = sample
+                    val endPressure = ((lastDrawPressure + sample.pressure) / 2f).coerceIn(0.05f, 1f)
+                    drawCurvedSegment(
+                        startX = lastStrokeAnchorX,
+                        startY = lastStrokeAnchorY,
+                        controlX = lastDrawX,
+                        controlY = lastDrawY,
+                        endX = filteredEndPoint.x,
+                        endY = filteredEndPoint.y,
+                        fromPressure = lastDrawPressure,
+                        toPressure = endPressure
                     )
-                    if (hasCustomTexture() || effectiveBrushSpacing() > 0f) {
+                    currentLayerRaster?.let { raster ->
+                        commitActiveStrokePreview(raster)
+                    }
+                    if (!isStrictContinuousTexturedMode() && (hasCustomTexture() || effectiveBrushSpacing() > 0f)) {
                         val paint = createDynamicPaint(endPressure)
                         val stampAngle = atan2(bp.y - filteredEndPoint.y, bp.x - filteredEndPoint.x)
                         currentLayerRaster?.let { raster ->
                             drawStamp(raster, bp.x, bp.y, paint, stampAngle)
                         }
                     }
-                    isDrawing = false; invalidate(); notifyDrawingFinished()
+                    isDrawing = false
+                    currentPath.reset()
+                    postInvalidateOnAnimation()
+                    notifyDrawingFinished()
                     lastStampRemainder = 0f
                     strokeHasInitialStamp = false
+                    lastStylusEventTime = 0L
+                    activeStylusSample = BrushStylusSample.Neutral
                 } else if (!multiTouchMoved && multiTouchMaxFingers >= 2) {
                     if (multiTouchMaxFingers == 2) onUndoRequested?.invoke()
                     else if (multiTouchMaxFingers >= 3) onRedoRequested?.invoke()
@@ -2403,8 +3297,11 @@ class DrawingView @JvmOverloads constructor(
                 endSelectionMultiTransform()
                 pendingOutsideSelectionTouch = false
                 pendingOutsideSelectionMoved = false
+                clearActiveStrokePreview()
                 lastStampRemainder = 0f
                 strokeHasInitialStamp = false
+                lastStylusEventTime = 0L
+                activeStylusSample = BrushStylusSample.Neutral
                 multiTouchMaxFingers = 0
                 multiTouchMoved = false
                 return true
@@ -2480,7 +3377,7 @@ class DrawingView @JvmOverloads constructor(
             selBitmap.recycle()
         }
 
-        selectionBitmap = maskedBitmap
+        replaceSelectionBitmap(maskedBitmap)
         // Store bounds in LOCAL coordinates (0..w, 0..h).
         // selectionMatrix holds the translate to bitmap space.
         // This prevents double-offset when computing handle positions via selectionMatrix.mapPoints().
@@ -2550,8 +3447,7 @@ class DrawingView @JvmOverloads constructor(
 
     private fun normalizeSelectionFromCurrentTransform() {
         val rendered = renderSelectionSnapshot() ?: return
-        selectionBitmap?.takeIf { it !== rendered.bitmap && !it.isRecycled }?.recycle()
-        selectionBitmap = rendered.bitmap
+        replaceSelectionBitmap(rendered.bitmap)
         selectionBounds = RectF(0f, 0f, rendered.bitmap.width.toFloat(), rendered.bitmap.height.toFloat())
         selectionMatrix = Matrix().apply { setTranslate(rendered.originLeft, rendered.originTop) }
         resetRotationPivotToSelectionCenter()
@@ -2563,6 +3459,15 @@ class DrawingView @JvmOverloads constructor(
     fun stampSelection() {
         val sel = selectionBitmap ?: return
         if (sel.isRecycled) return
+        if (selectionCommitMode == SelectionCommitMode.EXTERNAL_INSTANCE) {
+            val corners = buildSelectionCornerPointsInBitmapSpace()
+            if (!areSelectionCornersEquivalent(externalSelectionInitialCorners, corners)) {
+                onExternalSelectionCommitted?.invoke(corners.copyOf())
+            }
+            clearSelection()
+            invalidate()
+            return
+        }
         if (selectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT) {
             currentLayerRaster?.drawBitmapMeshTransformed(
                 bitmap = sel,
@@ -2580,9 +3485,10 @@ class DrawingView @JvmOverloads constructor(
 
     /** Discards the current selection without stamping. */
     fun clearSelection() {
-        selectionBitmap?.recycle()
-        selectionBitmap = null
+        replaceSelectionBitmap(null)
         hasSelection = false
+        selectionCommitMode = SelectionCommitMode.RASTER
+        externalSelectionInitialCorners = null
         activeHandle = LassoHandle.NONE
         pendingOutsideSelectionTouch = false
         pendingOutsideSelectionMoved = false
@@ -2619,7 +3525,7 @@ class DrawingView @JvmOverloads constructor(
             }.getOrNull()
             mainHandler.post {
                 if (fillRequestVersion != requestVersion || currentLayerRaster !== raster) {
-                    result?.bitmap?.takeIf { !it.isRecycled }?.recycle()
+                    recycleTransientBitmap(result?.bitmap)
                     fillInProgress = false
                     return@post
                 }
@@ -2627,14 +3533,38 @@ class DrawingView @JvmOverloads constructor(
                 if (result != null) {
                     onStrokeStarting?.invoke()
                     raster.replaceRect(result.rect, result.bitmap)
-                    if (!result.bitmap.isRecycled) {
-                        result.bitmap.recycle()
-                    }
+                    recycleTransientBitmap(result.bitmap)
                     invalidate()
                     notifyDrawingFinished()
                 }
                 fillInProgress = false
             }
+        }
+    }
+
+    internal fun clearTransientBitmapStateForDetach() {
+        replaceSelectionBitmap(null)
+        hasSelection = false
+        selectionCommitMode = SelectionCommitMode.RASTER
+        externalSelectionInitialCorners = null
+        activeHandle = LassoHandle.NONE
+        pendingOutsideSelectionTouch = false
+        pendingOutsideSelectionMoved = false
+        selectionTransformMode = CanvasSelectionTransformMode.NORMAL
+        selectionMatrix = Matrix()
+        selectionBounds = RectF()
+        rotationPivotLocal = PointF()
+    }
+
+    private fun replaceSelectionBitmap(nextBitmap: Bitmap?) {
+        if (selectionBitmap === nextBitmap) return
+        recycleTransientBitmap(selectionBitmap)
+        selectionBitmap = nextBitmap
+    }
+
+    private fun recycleTransientBitmap(bitmap: Bitmap?) {
+        if (bitmap != null && !bitmap.isRecycled) {
+            bitmap.recycle()
         }
     }
 

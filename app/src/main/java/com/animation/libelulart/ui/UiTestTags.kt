@@ -26,6 +26,10 @@ object UiTestTags {
     const val TOOLBAR_BRUSH_COLOR = "toolbar:brushColor"
     const val TOOLBAR_LASSO_TOOL = "toolbar:lasso"
     const val TOOLBAR_TRANSFORM_TOOL = "toolbar:transform"
+    const val BRUSH_LIBRARY_ROOT = "brushLibrary:root"
+    const val BRUSH_LIBRARY_RAIL = "brushLibrary:rail"
+    const val BRUSH_LIBRARY_LIST = "brushLibrary:list"
+    const val BRUSH_LIBRARY_TUNING = "brushLibrary:tuning"
 
     const val EXPORT_DIALOG_ROOT = "exportDialog:root"
     const val EXPORT_DIALOG_CONFIRM = "exportDialog:confirm"
@@ -65,8 +69,11 @@ object UiTestTags {
     const val TIMELINE_RIPPLE = "timeline:ripple"
     const val TIMELINE_CLEAR_RANGE = "timeline:clearRange"
     const val TIMELINE_DUPLICATE_SELECTION = "timeline:duplicateSelection"
+    const val TIMELINE_CONVERT_CLIP = "timeline:convertClip"
     const val TIMELINE_DELETE_SELECTION = "timeline:deleteSelection"
     const val TIMELINE_CANCEL_SELECTION = "timeline:cancelSelection"
+    const val TIMELINE_ENTER_CLIP = "timeline:enterClip"
+    const val TIMELINE_EXIT_CLIP = "timeline:exitClip"
     const val TIMELINE_ADD_FRAME = "timeline:addFrame"
     const val TIMELINE_DUPLICATE_FRAME = "timeline:duplicateFrame"
     const val TIMELINE_DELETE_FRAME = "timeline:deleteFrame"
@@ -114,6 +121,12 @@ object UiTestTags {
     fun exportDialogBackground(mode: String): String = "exportDialog:background:${mode.toTagSegment()}"
 
     fun exportDialogQuality(label: String): String = "exportDialog:quality:${label.toTagSegment()}"
+
+    fun brushLibraryCategory(category: String): String = "brushLibrary:category:${category.toTagSegment()}"
+
+    fun brushLibraryPresetCard(presetId: String): String = "brushLibrary:preset:$presetId"
+
+    fun brushLibraryTextureCard(textureId: String): String = "brushLibrary:texture:$textureId"
 
     private fun String.toTagSegment(): String {
         return lowercase()

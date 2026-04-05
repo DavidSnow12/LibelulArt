@@ -1,6 +1,7 @@
 package com.animation.libelulart.timeline
 
 import com.animation.libelulart.model.TimelineBlock
+import com.animation.libelulart.model.durationUnits
 import kotlin.math.max
 import kotlin.math.min
 
@@ -21,7 +22,7 @@ object TimelineBoxSelection {
         return blocks
             .filter { block ->
                 val blockLeft = block.timeIndex.toFloat().coerceAtLeast(0f)
-                val blockRight = blockLeft + block.frame.durationMultiplier.toInt().coerceAtLeast(1)
+                val blockRight = blockLeft + block.durationUnits()
                 val blockTop = block.laneIndex.toFloat().coerceAtLeast(0f)
                 val blockBottom = blockTop + 1f
 

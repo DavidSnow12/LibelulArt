@@ -105,4 +105,34 @@ class AnimationViewModelCanvasSelectionTest {
 
         assertEquals(CanvasSelectionHandleLayout.EIGHT, viewModel.canvasSelectionHandleLayout)
     }
+
+    @Test
+    fun togglePlayback_withActiveSelection_requestsCommitBeforePlaying() {
+        viewModel.addFrame()
+        viewModel.setCanvasSelectionActive(true)
+
+        viewModel.togglePlayback()
+
+        assertFalse(viewModel.isPlaying)
+        val pending = requireNotNull(viewModel.pendingCanvasSelectionAction)
+        assertEquals(CanvasSelectionAction.COMMIT, pending.action)
+
+        viewModel.setCanvasSelectionActive(false)
+        assertTrue(viewModel.isPlaying)
+        viewModel.stopPlayback()
+    }
+
+    @Test
+    fun beginBlockDrag_whilePlaying_stopsPlaybackAndStartsDragSession() {
+        viewModel.addFrame()
+        val blockId = requireNotNull(viewModel.currentBlockId)
+        viewModel.togglePlayback()
+        assertTrue(viewModel.isPlaying)
+
+        val started = viewModel.beginBlockDrag(blockId)
+
+        assertTrue(started)
+        assertFalse(viewModel.isPlaying)
+        viewModel.cancelBlockDrag()
+    }
 }

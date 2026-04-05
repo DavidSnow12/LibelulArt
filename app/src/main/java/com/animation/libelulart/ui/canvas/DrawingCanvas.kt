@@ -42,6 +42,8 @@ import com.animation.libelulart.model.CanvasSelectionHandleLayout
 import com.animation.libelulart.model.CanvasSelectionTransformMode
 import com.animation.libelulart.timeline.TimelineActiveInteraction
 import com.animation.libelulart.model.DrawingTool
+import com.animation.libelulart.model.effectiveBrushTipReference
+import com.animation.libelulart.model.effectivePaperTextureReference
 import com.animation.libelulart.ui.UiTestTags
 import com.animation.libelulart.ui.theme.CanvasBorder
 import com.animation.libelulart.ui.theme.DarkBackground
@@ -70,7 +72,9 @@ fun DrawingCanvas(
     val onionMaskLeaseHolder = remember { OnionSkinMaskLeaseHolder() }
     val brushTextureLoader = remember { BrushTextureReferenceLoader(context) }
     var brushTextureBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var brushPaperTextureBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var lastRasterContextKey by remember { mutableStateOf<String?>(null) }
+    var lastExternalClipSelectionLoadKey by remember { mutableStateOf<String?>(null) }
     val density = LocalDensity.current
     val isDebugBuild = (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
@@ -141,6 +145,69 @@ fun DrawingCanvas(
         }
     }
 
+    LaunchedEffect(
+        viewModel.getTimelineFocusedBlockId(),
+        viewModel.currentBlockId,
+        viewModel.getExternalClipSelectionRequestToken(),
+        viewModel.currentTool,
+        viewModel.isEditingClip,
+        viewModel.isPlaying,
+        viewModel.hasCanvasSelection,
+        viewModel.timelineScrubSession,
+        viewModel.currentFrameIndex
+    ) {
+        if (viewModel.isPlaying || viewModel.timelineScrubSession != null) {
+            return@LaunchedEffect
+        }
+        if (!viewModel.isCurrentBlockClipInstanceEditableOnCanvas()) {
+            lastExternalClipSelectionLoadKey = null
+            return@LaunchedEffect
+        }
+        val loadKey = buildString {
+            append(viewModel.getTimelineFocusedBlockId() ?: -1L)
+            append(':')
+            append(viewModel.currentTool.name)
+            append(':')
+            append(if (viewModel.isEditingClip) '1' else '0')
+            append(':')
+            append(viewModel.getExternalClipSelectionRequestToken())
+            append(':')
+            append(viewModel.currentFrameIndex)
+        }
+        if (drawingView.hasExternalSelection()) {
+            if (lastExternalClipSelectionLoadKey != null && lastExternalClipSelectionLoadKey != loadKey) {
+                val oldClipId = lastExternalClipSelectionLoadKey?.substringBefore(':')
+                val newClipId = loadKey.substringBefore(':')
+                if (oldClipId != newClipId) {
+                    // Different clip — commit old transform before loading the new one
+                    drawingView.stampSelection()
+                } else {
+                    // Same clip, different frame — just clear and reload (no transform change)
+                    drawingView.clearSelection()
+                }
+            } else {
+                lastExternalClipSelectionLoadKey = loadKey
+                return@LaunchedEffect
+            }
+        }
+        if (lastExternalClipSelectionLoadKey == loadKey) {
+            return@LaunchedEffect
+        }
+        val clipboard = viewModel.buildCurrentClipInstanceClipboard() ?: run {
+            lastExternalClipSelectionLoadKey = loadKey
+            return@LaunchedEffect
+        }
+        try {
+            drawingView.loadExternalSelectionSnapshot(
+                clipboard = clipboard,
+                initialCorners = viewModel.getCurrentClipInstanceInitialCorners()
+            )
+            lastExternalClipSelectionLoadKey = loadKey
+        } finally {
+            clipboard.bitmap.takeIf { !it.isRecycled }?.recycle()
+        }
+    }
+
     // Sync visible layers + current frame when timeline/layer visibility changes.
     LaunchedEffect(viewModel.currentFrameIndex, viewModel.currentBlockId) {
         viewModel.onCanvasFrameContextChanged()
@@ -149,9 +216,13 @@ fun DrawingCanvas(
     LaunchedEffect(
         viewModel.currentFrameIndex,
         viewModel.currentBlockId,
+        viewModel.getTimelineFocusedBlockId(),
         viewModel.currentLayerIndex,
         viewModel.frameVersion,
-        viewModel.contentVersion
+        viewModel.contentVersion,
+        viewModel.hasCanvasSelection,
+        viewModel.isPlaying,
+        viewModel.timelineScrubSession
     ) {
         drawingView.setWorkspaceConfig(
             stageWidth = viewModel.canvasWidth,
@@ -161,6 +232,22 @@ fun DrawingCanvas(
             stageLeft = viewModel.project.stageLeft,
             stageTop = viewModel.project.stageTop
         )
+        val isScrubbing = viewModel.timelineScrubSession != null
+        val usePlaybackComposite = viewModel.isPlaying || isScrubbing
+        if (usePlaybackComposite) {
+            drawingView.setPlaybackCompositeBitmap(viewModel.getPlaybackCompositeBitmapForCurrentFrame())
+            drawingView.setVisibleLayerRasters(
+                layersBelowCurrent = emptyList(),
+                layersAboveCurrent = emptyList(),
+                showCurrentLayer = false
+            )
+            drawingView.setCurrentLayerRaster(null, commitPendingSelection = false)
+            drawingView.setCurrentLayerOpacity(1f)
+            drawingView.setLayerLocked(true)
+            return@LaunchedEffect
+        }
+
+        drawingView.setPlaybackCompositeBitmap(null)
         viewModel.ensureVisibleFrameLayersRasters(viewModel.currentFrameIndex)
         viewModel.ensureCurrentFrameBitmap()
 
@@ -218,19 +305,18 @@ fun DrawingCanvas(
         }
 
         val projectCacheKey = viewModel.currentProjectId.ifBlank { viewModel.project.id.toString() }
-        val currentFrameIndex = viewModel.currentFrameIndex
-        val previousRequests = viewModel.getOnionSkinPreviousFrames().mapIndexed { index, _ ->
-            val frameIndex = currentFrameIndex - index - 1
+        val previousReferences = viewModel.getOnionSkinPreviousFrameReferences()
+        val nextReferences = viewModel.getOnionSkinNextFrameReferences()
+        val previousRequests = previousReferences.map { reference ->
             OnionSkinMaskRequest(
-                frameIndex = frameIndex,
-                frameSignature = viewModel.getSceneFrameVisualSignature(frameIndex)
+                frameIndex = reference.frameIndex,
+                frameSignature = viewModel.getSceneFrameVisualSignature(reference.frameIndex)
             )
         }
-        val nextRequests = viewModel.getOnionSkinNextFrames().mapIndexed { index, _ ->
-            val frameIndex = currentFrameIndex + index + 1
+        val nextRequests = nextReferences.map { reference ->
             OnionSkinMaskRequest(
-                frameIndex = frameIndex,
-                frameSignature = viewModel.getSceneFrameVisualSignature(frameIndex)
+                frameIndex = reference.frameIndex,
+                frameSignature = viewModel.getSceneFrameVisualSignature(reference.frameIndex)
             )
         }
         val requestSignature = OnionSkinMaskBundleSignature(
@@ -312,13 +398,7 @@ fun DrawingCanvas(
             projectCacheKey = projectCacheKey,
             width = viewModel.canvasWidth,
             height = viewModel.canvasHeight,
-            frameRequests = buildOnionSkinPrefetchRequests(
-                viewModel = viewModel,
-                currentFrameIndex = currentFrameIndex,
-                frameCount = viewModel.getFrameCount(),
-                previousFrames = viewModel.onionSkinSettings.previousFrames,
-                nextFrames = viewModel.onionSkinSettings.nextFrames
-            )
+            frameRequests = buildOnionSkinPrefetchRequests(previousRequests, nextRequests)
         )
     }
 
@@ -339,30 +419,46 @@ fun DrawingCanvas(
         viewModel.currentFrameIndex,
         viewModel.onionSkinSettings
     ) {
+        val previousReferences = viewModel.getOnionSkinPreviousFrameReferences()
+        val nextReferences = viewModel.getOnionSkinNextFrameReferences()
         drawingView.setOnionSkinStyle(
             enabled = viewModel.onionSkinSettings.enabled,
-            previousOpacities = viewModel.getOnionSkinPreviousFrames().map { (_, opacity) -> opacity },
-            nextOpacities = viewModel.getOnionSkinNextFrames().map { (_, opacity) -> opacity },
+            previousOpacities = previousReferences.map { it.opacity },
+            nextOpacities = nextReferences.map { it.opacity },
             previousColor = viewModel.onionSkinSettings.previousColor,
             nextColor = viewModel.onionSkinSettings.nextColor
         )
     }
 
-    LaunchedEffect(viewModel.brushSettings.customTexturePath) {
-        val texturePath = viewModel.brushSettings.customTexturePath
-        if (texturePath.isNullOrBlank()) {
+    LaunchedEffect(
+        viewModel.brushSettings.effectiveBrushTipReference(),
+        viewModel.brushSettings.effectivePaperTextureReference()
+    ) {
+        val tipReference = viewModel.brushSettings.effectiveBrushTipReference()
+        val paperReference = viewModel.brushSettings.effectivePaperTextureReference()
+
+        if (tipReference.isNullOrBlank()) {
             brushTextureBitmap = null
-            return@LaunchedEffect
+        } else {
+            val bitmap = withContext(Dispatchers.IO) {
+                brushTextureLoader.load(tipReference)
+            }
+            if (bitmap != null) {
+                brushTextureBitmap = bitmap
+            } else {
+                brushTextureBitmap = null
+                if (tipReference == viewModel.brushSettings.customTexturePath) {
+                    viewModel.onBrushTextureLoadFailed(tipReference)
+                }
+            }
         }
 
-        val bitmap = withContext(Dispatchers.IO) {
-            brushTextureLoader.load(texturePath)
-        }
-        if (bitmap != null) {
-            brushTextureBitmap = bitmap
+        if (paperReference.isNullOrBlank()) {
+            brushPaperTextureBitmap = null
         } else {
-            brushTextureBitmap = null
-            viewModel.onBrushTextureLoadFailed(texturePath)
+            brushPaperTextureBitmap = withContext(Dispatchers.IO) {
+                brushTextureLoader.load(paperReference)
+            }
         }
     }
 
@@ -379,13 +475,34 @@ fun DrawingCanvas(
             color = viewModel.brushSettings.color,
             size = viewModel.brushSize,
             opacity = viewModel.brushOpacity,
+            flow = viewModel.brushSettings.flow,
+            hardness = viewModel.brushSettings.hardness,
+            textureStrength = viewModel.brushSettings.textureStrength,
             pressureSizeEnabled = viewModel.brushSettings.pressureSizeEnabled,
             pressureOpacityEnabled = viewModel.brushSettings.pressureOpacityEnabled,
             stabilization = viewModel.brushSettings.stabilization,
             smoothing = viewModel.brushSettings.smoothing,
             brushShape = viewModel.brushSettings.shape,
             spacing = viewModel.brushSettings.spacing,
-            textureBitmap = brushTextureBitmap
+            engineProfile = viewModel.brushSettings.engineProfile,
+            textureBitmap = brushTextureBitmap,
+            paperTextureBitmap = brushPaperTextureBitmap,
+            textureApplicationMode = viewModel.brushSettings.textureApplicationMode,
+            textureBlendMode = viewModel.brushSettings.textureBlendMode,
+            tipDensity = viewModel.brushSettings.tipDensity,
+            tiltResponseProfile = viewModel.brushSettings.tiltResponseProfile,
+            adjustDensityByGap = viewModel.brushSettings.adjustDensityByGap,
+            textureDensity = viewModel.brushSettings.textureDensity,
+            textureEmphasizeDensity = viewModel.brushSettings.textureEmphasizeDensity,
+            textureBrightness = viewModel.brushSettings.textureBrightness,
+            textureContrast = viewModel.brushSettings.textureContrast,
+            textureScaleRatio = viewModel.brushSettings.textureScaleRatio,
+            textureRotationAngle = viewModel.brushSettings.textureRotationAngle,
+            strokeIntervalMode = viewModel.brushSettings.strokeIntervalMode,
+            fixedStrokeInterval = viewModel.brushSettings.fixedStrokeInterval,
+            continuousSpraying = viewModel.brushSettings.continuousSpraying,
+            tipAngleMode = viewModel.brushSettings.tipAngleMode,
+            tipRepeatMethod = viewModel.brushSettings.tipRepeatMethod
         )
     }
 
@@ -393,7 +510,8 @@ fun DrawingCanvas(
         val targetMode = if (
             viewModel.currentTool == DrawingTool.TRANSFORM &&
             viewModel.canvasSelectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT &&
-            viewModel.hasCanvasSelection
+            viewModel.hasCanvasSelection &&
+            !viewModel.isCurrentBlockClipInstanceEditableOnCanvas()
         ) {
             CanvasSelectionTransformMode.FREE_DEFORM_4_POINT
         } else {
@@ -410,9 +528,16 @@ fun DrawingCanvas(
         val request = viewModel.pendingCanvasSelectionAction ?: return@LaunchedEffect
         when (request.action) {
             CanvasSelectionAction.FREE_DEFORM -> {
-                if (viewModel.currentTool == DrawingTool.TRANSFORM && viewModel.hasCanvasSelection) {
+                if (
+                    viewModel.currentTool == DrawingTool.TRANSFORM &&
+                    viewModel.hasCanvasSelection &&
+                    !viewModel.isCurrentBlockClipInstanceEditableOnCanvas()
+                ) {
                     drawingView.setSelectionTransformMode(CanvasSelectionTransformMode.FREE_DEFORM_4_POINT)
                 }
+            }
+            CanvasSelectionAction.COMMIT -> {
+                drawingView.stampSelection()
             }
             CanvasSelectionAction.ROTATE_CCW_90 -> {
                 drawingView.rotateSelectionBy(-90f)
@@ -472,7 +597,16 @@ fun DrawingCanvas(
             }
         }
         drawingView.onSelectionStateChanged = { active ->
+            if (!active) {
+                lastExternalClipSelectionLoadKey = null
+            }
             viewModel.setCanvasSelectionActive(active)
+        }
+        drawingView.onExternalSelectionCommitted = { corners ->
+            viewModel.commitCurrentClipInstanceTransform(corners)
+        }
+        drawingView.onCanvasTapOutsideSelection = { workspaceX, workspaceY ->
+            viewModel.selectClipBlockByCanvasTap(workspaceX, workspaceY)
         }
         onDispose {
             strokeLayerId = null
@@ -481,6 +615,8 @@ fun DrawingCanvas(
             drawingView.onUndoRequested = null
             drawingView.onRedoRequested = null
             drawingView.onSelectionStateChanged = null
+            drawingView.onExternalSelectionCommitted = null
+            drawingView.onCanvasTapOutsideSelection = null
         }
     }
 
@@ -499,7 +635,11 @@ fun DrawingCanvas(
                 .border(1.dp, CanvasBorder, RoundedCornerShape(8.dp))
         )
 
-        if (viewModel.currentTool == DrawingTool.TRANSFORM && viewModel.isCanvasSelectionPanelVisible) {
+        if (
+            viewModel.currentTool == DrawingTool.TRANSFORM &&
+            viewModel.isCanvasSelectionPanelVisible &&
+            !viewModel.isCurrentBlockClipInstanceEditableOnCanvas()
+        ) {
             TransformHud(
                 hasSelection = viewModel.hasCanvasSelection,
                 isPasteEnabled = viewModel.canPasteCanvasSelection,
@@ -848,22 +988,11 @@ private suspend fun warmOnionSkinMaskCache(
 }
 
 private fun buildOnionSkinPrefetchRequests(
-    viewModel: AnimationViewModel,
-    currentFrameIndex: Int,
-    frameCount: Int,
-    previousFrames: Int,
-    nextFrames: Int
-): List<OnionSkinMaskRequest> {
-    if (frameCount <= 0) return emptyList()
-    val start = (currentFrameIndex - previousFrames - 1).coerceAtLeast(0)
-    val end = (currentFrameIndex + nextFrames + 1).coerceAtMost(frameCount - 1)
-    return (start..end).map { frameIndex ->
-        OnionSkinMaskRequest(
-            frameIndex = frameIndex,
-            frameSignature = viewModel.getSceneFrameVisualSignature(frameIndex)
-        )
-    }
-}
+    previousRequests: List<OnionSkinMaskRequest>,
+    nextRequests: List<OnionSkinMaskRequest>
+): List<OnionSkinMaskRequest> =
+    (previousRequests + nextRequests)
+        .distinctBy { it.frameSignature.cacheToken }
 
 private fun obtainOnionSkinMaskLease(
     viewModel: AnimationViewModel,

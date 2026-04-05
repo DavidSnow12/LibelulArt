@@ -3,28 +3,52 @@ package com.animation.libelulart.data.brush
 import android.content.Context
 import com.animation.libelulart.model.BrushTextureEntry
 import com.animation.libelulart.model.BrushTextureSource
+import com.animation.libelulart.model.BrushToolGroup
 import java.io.File
+import org.json.JSONArray
+import org.json.JSONObject
 
 class BrushTextureCatalog(context: Context) {
 
     private val appContext = context.applicationContext
     private val brushTextureStorage = BrushTextureStorage(appContext)
 
-    fun loadEntries(): List<BrushTextureEntry> {
+    fun loadEntries(favoriteReferences: Set<String> = emptySet()): List<BrushTextureEntry> {
         val entries = mutableListOf<BrushTextureEntry>()
         entries += BrushTextureEntry(
             id = PROCEDURAL_ENTRY_ID,
             name = "Procedural",
             subtitle = "Sin textura",
             reference = null,
-            source = BrushTextureSource.PROCEDURAL
+            source = BrushTextureSource.PROCEDURAL,
+            isFavorite = false
         )
-        entries += loadFactoryAssetEntries()
-        entries += loadImportedEntries()
+        entries += loadFactoryAssetEntries(favoriteReferences)
+        entries += loadImportedEntries(favoriteReferences)
         return entries
     }
 
-    private fun loadFactoryAssetEntries(): List<BrushTextureEntry> {
+    private fun loadFactoryAssetEntries(favoriteReferences: Set<String>): List<BrushTextureEntry> {
+        val manifestEntries = loadManifestEntries()
+        if (manifestEntries.isNotEmpty()) {
+            return manifestEntries.map { manifest ->
+                BrushTextureEntry(
+                    id = manifest.id,
+                    name = manifest.displayName,
+                    subtitle = manifest.subtitle,
+                    reference = manifest.reference,
+                    source = BrushTextureSource.FACTORY_ASSET,
+                    toolGroup = manifest.group,
+                    mood = manifest.mood,
+                    license = manifest.license,
+                    sourceUrl = manifest.sourceUrl,
+                    attribution = manifest.attribution,
+                    defaultForFactoryKeys = manifest.defaultForFactoryKeys,
+                    isFavorite = manifest.reference in favoriteReferences
+                )
+            }
+        }
+
         val discoveredAssets = runCatching {
             appContext.assets.list(ASSET_DIRECTORY)
                 ?.filter { fileName -> fileName.endsWith(".png", ignoreCase = true) || fileName.endsWith(".webp", ignoreCase = true) }
@@ -38,26 +62,79 @@ class BrushTextureCatalog(context: Context) {
 
         return ordered.map { assetFileName ->
             val metadata = textureMetadataFor(assetFileName.substringBeforeLast('.'))
+            val reference = "${BrushTextureReferenceLoader.ASSET_PREFIX}$ASSET_DIRECTORY/$assetFileName"
             BrushTextureEntry(
                 id = "factory:$assetFileName",
                 name = metadata.first,
                 subtitle = metadata.second,
-                reference = "${BrushTextureReferenceLoader.ASSET_PREFIX}$ASSET_DIRECTORY/$assetFileName",
-                source = BrushTextureSource.FACTORY_ASSET
+                reference = reference,
+                source = BrushTextureSource.FACTORY_ASSET,
+                toolGroup = BrushToolGroup.TEXTURAS,
+                mood = metadata.second,
+                license = "CC0/Internal",
+                sourceUrl = null,
+                attribution = null,
+                defaultForFactoryKeys = emptyList(),
+                isFavorite = reference in favoriteReferences
             )
         }
     }
 
-    private fun loadImportedEntries(): List<BrushTextureEntry> {
+    private fun loadImportedEntries(favoriteReferences: Set<String>): List<BrushTextureEntry> {
         return brushTextureStorage.listImportedTextures().map { file ->
             BrushTextureEntry(
                 id = "imported:${file.name}",
                 name = cleanTextureName(file.nameWithoutExtension),
                 subtitle = "Importada",
                 reference = file.absolutePath,
-                source = BrushTextureSource.IMPORTED
+                source = BrushTextureSource.IMPORTED,
+                toolGroup = BrushToolGroup.IMPORTADAS,
+                mood = "Importada",
+                license = "Usuario",
+                sourceUrl = null,
+                attribution = null,
+                defaultForFactoryKeys = emptyList(),
+                isFavorite = file.absolutePath in favoriteReferences
             )
         }
+    }
+
+    private fun loadManifestEntries(): List<FactoryTextureManifestEntry> {
+        return runCatching {
+            appContext.assets.open(FACTORY_CATALOG_FILE).bufferedReader().use { reader ->
+                val root = JSONObject(reader.readText())
+                val array = root.optJSONArray("textures") ?: JSONArray()
+                buildList {
+                    for (index in 0 until array.length()) {
+                        val item = array.optJSONObject(index) ?: continue
+                        val assetFileName = item.optString("assetFileName").takeIf { it.isNotBlank() } ?: continue
+                        val reference = "${BrushTextureReferenceLoader.ASSET_PREFIX}$ASSET_DIRECTORY/$assetFileName"
+                        add(
+                            FactoryTextureManifestEntry(
+                                id = item.optString("id").ifBlank { "factory:$assetFileName" },
+                                displayName = item.optString("displayName").ifBlank { cleanTextureName(assetFileName.substringBeforeLast('.')) },
+                                subtitle = item.optString("subtitle").ifBlank { "Factory tip" },
+                                reference = reference,
+                                group = item.optString("group").takeIf { it.isNotBlank() }?.let {
+                                    runCatching { BrushToolGroup.valueOf(it) }.getOrDefault(BrushToolGroup.TEXTURAS)
+                                } ?: BrushToolGroup.TEXTURAS,
+                                mood = item.optString("mood"),
+                                license = item.optString("license"),
+                                sourceUrl = item.optString("sourceUrl").takeIf { it.isNotBlank() && it != "null" },
+                                attribution = item.optString("attribution").takeIf { it.isNotBlank() && it != "null" },
+                                defaultForFactoryKeys = item.optJSONArray("defaultForFactoryKeys")?.let { keys ->
+                                    buildList {
+                                        for (keyIndex in 0 until keys.length()) {
+                                            keys.optString(keyIndex).takeIf { it.isNotBlank() }?.let(::add)
+                                        }
+                                    }
+                                }.orEmpty()
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     private fun textureMetadataFor(baseName: String): Pair<String, String> {
@@ -93,6 +170,7 @@ class BrushTextureCatalog(context: Context) {
 
     companion object {
         private const val ASSET_DIRECTORY = "brushes"
+        private const val FACTORY_CATALOG_FILE = "$ASSET_DIRECTORY/factory_catalog.json"
         private const val PROCEDURAL_ENTRY_ID = "procedural"
         private val FACTORY_ASSET_ORDER = listOf(
             "pencil_tip.png",
@@ -107,4 +185,17 @@ class BrushTextureCatalog(context: Context) {
             "polyhaven_concrete_tip.png"
         )
     }
+
+    private data class FactoryTextureManifestEntry(
+        val id: String,
+        val displayName: String,
+        val subtitle: String,
+        val reference: String,
+        val group: BrushToolGroup,
+        val mood: String,
+        val license: String,
+        val sourceUrl: String?,
+        val attribution: String?,
+        val defaultForFactoryKeys: List<String>
+    )
 }

@@ -1,9 +1,18 @@
-package com.animation.libelulart.data.brush
+﻿package com.animation.libelulart.data.brush
 
 import android.content.Context
+import com.animation.libelulart.model.BrushEngineProfile
 import com.animation.libelulart.model.BrushPreset
 import com.animation.libelulart.model.BrushShape
+import com.animation.libelulart.model.BrushStrokeIntervalMode
+import com.animation.libelulart.model.BrushTipAngleMode
+import com.animation.libelulart.model.BrushTipRepeatMethod
+import com.animation.libelulart.model.BrushTextureApplicationMode
+import com.animation.libelulart.model.BrushTextureBlendMode
+import com.animation.libelulart.model.BrushTiltResponseProfile
+import com.animation.libelulart.model.BrushToolGroup
 import com.animation.libelulart.model.DrawingTool
+import com.animation.libelulart.model.resolveBrushEngineProfile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -17,34 +26,24 @@ class BrushPresetRepository(context: Context) {
 
     fun initializeFactoryPresets(): List<BrushPreset> = synchronized(ioLock) {
         val existing = loadPresets()
-        val existingFactoryKeys = existing.mapNotNull { it.factoryKey }.toSet()
-        val missingPresets = factoryPresetDefinitions()
-            .filterNot { it.factoryKey in existingFactoryKeys }
-            .mapIndexed { index, definition ->
-                BrushPreset(
-                    id = "factory-${definition.factoryKey}",
-                    name = definition.name,
-                    color = definition.color,
-                    tool = definition.tool,
-                    size = definition.size,
-                    opacity = definition.opacity,
-                    pressureSizeEnabled = definition.pressureSizeEnabled,
-                    pressureOpacityEnabled = definition.pressureOpacityEnabled,
-                    stabilization = definition.stabilization,
-                    smoothing = definition.smoothing,
-                    shape = definition.shape,
-                    spacing = definition.spacing,
-                    customTexturePath = definition.textureReference,
-                    factoryKey = definition.factoryKey,
-                    createdAt = FACTORY_CREATED_AT_BASE + index
-                )
-            }
+        val existingFactoryByKey = existing
+            .mapNotNull { preset -> preset.factoryKey?.let { it to preset } }
+            .toMap()
 
-        if (missingPresets.isEmpty()) {
+        val refreshedFactoryPresets = factoryPresetDefinitions().mapIndexed { index, definition ->
+            val previous = existingFactoryByKey[definition.factoryKey]
+            definition.toPreset(
+                createdAt = previous?.createdAt ?: FACTORY_CREATED_AT_BASE + index,
+                isFavorite = previous?.isFavorite ?: false
+            ).mergeEditableState(previous)
+        }
+        val updated = refreshedFactoryPresets
+            .sortedBy { it.createdAt }
+
+        if (updated == existing) {
             return existing.sortedBy { it.createdAt }
         }
 
-        val updated = existing.plus(missingPresets).sortedBy { it.createdAt }
         writePresets(updated)
         return updated
     }
@@ -96,11 +95,71 @@ class BrushPresetRepository(context: Context) {
         return updated
     }
 
+    fun updateFavorite(id: String, isFavorite: Boolean): List<BrushPreset> = synchronized(ioLock) {
+        val presets = loadPresets()
+        if (presets.none { it.id == id }) return presets
+        val updated = presets
+            .map { preset ->
+                if (preset.id == id) preset.copy(isFavorite = isFavorite) else preset
+            }
+            .sortedBy { it.createdAt }
+        writePresets(updated)
+        return updated
+    }
+
     fun deletePreset(presetId: String): List<BrushPreset> = synchronized(ioLock) {
         val presets = loadPresets()
         val target = presets.firstOrNull { it.id == presetId } ?: return presets
         require(!target.isFactoryPreset) { "Los presets de fabrica no se pueden borrar" }
         val updated = presets.filterNot { it.id == presetId }
+        writePresets(updated)
+        return updated
+    }
+
+    fun updateFactorySlot(preset: BrushPreset): List<BrushPreset> = synchronized(ioLock) {
+        require(preset.factoryKey in FACTORY_PRESET_KEYS) { "El slot de fabrica no es valido" }
+        val presets = loadPresets()
+        val existingByKey = presets
+            .mapNotNull { candidate -> candidate.factoryKey?.let { it to candidate } }
+            .toMap()
+        val current = existingByKey[preset.factoryKey]
+        val updatedFactoryPresets = factoryPresetDefinitions().mapIndexed { index, candidate ->
+            when (candidate.factoryKey) {
+                preset.factoryKey -> candidate.toPreset(
+                    createdAt = current?.createdAt ?: FACTORY_CREATED_AT_BASE + index,
+                    isFavorite = preset.isFavorite
+                ).mergeEditableState(preset)
+
+                else -> candidate.toPreset(
+                    createdAt = existingByKey[candidate.factoryKey]?.createdAt ?: FACTORY_CREATED_AT_BASE + index,
+                    isFavorite = existingByKey[candidate.factoryKey]?.isFavorite ?: false
+                ).mergeEditableState(existingByKey[candidate.factoryKey])
+            }
+        }.sortedBy { it.createdAt }
+        writePresets(updatedFactoryPresets)
+        return updatedFactoryPresets
+    }
+
+    fun resetFactoryPreset(factoryKey: String): List<BrushPreset> = synchronized(ioLock) {
+        require(factoryKey in FACTORY_PRESET_KEYS) { "El slot de fabrica no es valido" }
+        val presets = loadPresets()
+        val existingByKey = presets
+            .mapNotNull { candidate -> candidate.factoryKey?.let { it to candidate } }
+            .toMap()
+        val updated = factoryPresetDefinitions().mapIndexed { index, definition ->
+            val previous = existingByKey[definition.factoryKey]
+            if (definition.factoryKey == factoryKey) {
+                definition.toPreset(
+                    createdAt = previous?.createdAt ?: FACTORY_CREATED_AT_BASE + index,
+                    isFavorite = previous?.isFavorite ?: false
+                )
+            } else {
+                definition.toPreset(
+                    createdAt = previous?.createdAt ?: FACTORY_CREATED_AT_BASE + index,
+                    isFavorite = previous?.isFavorite ?: false
+                ).mergeEditableState(previous)
+            }
+        }.sortedBy { it.createdAt }
         writePresets(updated)
         return updated
     }
@@ -240,6 +299,9 @@ class BrushPresetRepository(context: Context) {
             put("tool", preset.tool.name)
             put("size", preset.size.toDouble())
             put("opacity", preset.opacity.toDouble())
+            put("flow", preset.flow.toDouble())
+            put("hardness", preset.hardness.toDouble())
+            put("textureStrength", preset.textureStrength.toDouble())
             put("pressureSizeEnabled", preset.pressureSizeEnabled)
             put("pressureOpacityEnabled", preset.pressureOpacityEnabled)
             put("stabilization", preset.stabilization.toDouble())
@@ -247,6 +309,27 @@ class BrushPresetRepository(context: Context) {
             put("shape", preset.shape.name)
             put("spacing", preset.spacing.toDouble())
             put("customTexturePath", preset.customTexturePath)
+            put("brushTipReference", preset.brushTipReference)
+            put("paperTextureReference", preset.paperTextureReference)
+            put("textureApplicationMode", preset.textureApplicationMode.name)
+            put("textureBlendMode", preset.textureBlendMode.name)
+            put("tipDensity", preset.tipDensity.toDouble())
+            put("tiltResponseProfile", preset.tiltResponseProfile.name)
+            put("adjustDensityByGap", preset.adjustDensityByGap)
+            put("textureDensity", preset.textureDensity.toDouble())
+            put("textureEmphasizeDensity", preset.textureEmphasizeDensity)
+            put("textureBrightness", preset.textureBrightness.toDouble())
+            put("textureContrast", preset.textureContrast.toDouble())
+            put("textureScaleRatio", preset.textureScaleRatio.toDouble())
+            put("textureRotationAngle", preset.textureRotationAngle.toDouble())
+            put("strokeIntervalMode", preset.strokeIntervalMode.name)
+            put("fixedStrokeInterval", preset.fixedStrokeInterval.toDouble())
+            put("continuousSpraying", preset.continuousSpraying)
+            put("tipAngleMode", preset.tipAngleMode.name)
+            put("tipRepeatMethod", preset.tipRepeatMethod.name)
+            put("engineProfile", preset.engineProfile.name)
+            put("toolGroup", preset.toolGroup)
+            put("isFavorite", preset.isFavorite)
             put("factoryKey", preset.factoryKey)
             put("createdAt", preset.createdAt)
         }
@@ -266,6 +349,33 @@ class BrushPresetRepository(context: Context) {
             rawName = obj.optString("name"),
             allowFallback = !strict
         ) ?: return null
+        val factoryKey = obj.optString("factoryKey").takeIf { it in KNOWN_FACTORY_PRESET_KEYS }
+        val textureApplicationMode = obj.optString("textureApplicationMode").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { BrushTextureApplicationMode.valueOf(raw) }.getOrNull()
+        } ?: BrushTextureApplicationMode.PER_STROKE
+        val textureBlendMode = obj.optString("textureBlendMode").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { BrushTextureBlendMode.valueOf(raw) }.getOrNull()
+        } ?: BrushTextureBlendMode.NORMAL
+        val tiltResponseProfile = obj.optString("tiltResponseProfile").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { BrushTiltResponseProfile.valueOf(raw) }.getOrNull()
+        } ?: BrushTiltResponseProfile.NONE
+        val strokeIntervalMode = obj.optString("strokeIntervalMode").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { BrushStrokeIntervalMode.valueOf(raw) }.getOrNull()
+        } ?: BrushStrokeIntervalMode.NORMAL
+        val tipAngleMode = obj.optString("tipAngleMode").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { BrushTipAngleMode.valueOf(raw) }.getOrNull()
+        } ?: BrushTipAngleMode.STROKE_DIRECTION
+        val tipRepeatMethod = obj.optString("tipRepeatMethod").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { BrushTipRepeatMethod.valueOf(raw) }.getOrNull()
+        } ?: BrushTipRepeatMethod.REPEAT
+        val engineProfile = resolveBrushEngineProfile(
+            engineProfile = obj.optString("engineProfile").takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { BrushEngineProfile.valueOf(raw) }.getOrNull()
+            },
+            factoryKey = factoryKey,
+            tool = tool,
+            shape = shape
+        )
 
         return BrushPreset(
             id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
@@ -274,6 +384,9 @@ class BrushPresetRepository(context: Context) {
             tool = tool,
             size = obj.optDouble("size", BrushPreset(name = "Preset").size.toDouble()).toFloat(),
             opacity = obj.optDouble("opacity", BrushPreset(name = "Preset").opacity.toDouble()).toFloat(),
+            flow = obj.optDouble("flow", BrushPreset(name = "Preset").flow.toDouble()).toFloat(),
+            hardness = obj.optDouble("hardness", BrushPreset(name = "Preset").hardness.toDouble()).toFloat(),
+            textureStrength = obj.optDouble("textureStrength", BrushPreset(name = "Preset").textureStrength.toDouble()).toFloat(),
             pressureSizeEnabled = obj.optBoolean("pressureSizeEnabled", true),
             pressureOpacityEnabled = obj.optBoolean("pressureOpacityEnabled", true),
             stabilization = obj.optDouble("stabilization", 0.0).toFloat(),
@@ -281,7 +394,31 @@ class BrushPresetRepository(context: Context) {
             shape = shape,
             spacing = obj.optDouble("spacing", 0.0).toFloat(),
             customTexturePath = obj.optString("customTexturePath").takeIf { it.isNotBlank() },
-            factoryKey = obj.optString("factoryKey").takeIf { it in FACTORY_PRESET_KEYS },
+            brushTipReference = obj.optString("brushTipReference").takeIf { it.isNotBlank() },
+            paperTextureReference = obj.optString("paperTextureReference").takeIf { it.isNotBlank() },
+            textureApplicationMode = textureApplicationMode,
+            textureBlendMode = textureBlendMode,
+            tipDensity = obj.optDouble("tipDensity", BrushPreset(name = "Preset").tipDensity.toDouble()).toFloat(),
+            tiltResponseProfile = tiltResponseProfile,
+            adjustDensityByGap = obj.optBoolean("adjustDensityByGap", BrushPreset(name = "Preset").adjustDensityByGap),
+            textureDensity = obj.optDouble("textureDensity", BrushPreset(name = "Preset").textureDensity.toDouble()).toFloat(),
+            textureEmphasizeDensity = obj.optBoolean(
+                "textureEmphasizeDensity",
+                BrushPreset(name = "Preset").textureEmphasizeDensity
+            ),
+            textureBrightness = obj.optDouble("textureBrightness", BrushPreset(name = "Preset").textureBrightness.toDouble()).toFloat(),
+            textureContrast = obj.optDouble("textureContrast", BrushPreset(name = "Preset").textureContrast.toDouble()).toFloat(),
+            textureScaleRatio = obj.optDouble("textureScaleRatio", BrushPreset(name = "Preset").textureScaleRatio.toDouble()).toFloat(),
+            textureRotationAngle = obj.optDouble("textureRotationAngle", BrushPreset(name = "Preset").textureRotationAngle.toDouble()).toFloat(),
+            strokeIntervalMode = strokeIntervalMode,
+            fixedStrokeInterval = obj.optDouble("fixedStrokeInterval", BrushPreset(name = "Preset").fixedStrokeInterval.toDouble()).toFloat(),
+            continuousSpraying = obj.optBoolean("continuousSpraying", BrushPreset(name = "Preset").continuousSpraying),
+            tipAngleMode = tipAngleMode,
+            tipRepeatMethod = tipRepeatMethod,
+            engineProfile = engineProfile,
+            toolGroup = obj.optString("toolGroup").takeIf { it.isNotBlank() },
+            isFavorite = obj.optBoolean("isFavorite", false),
+            factoryKey = factoryKey,
             createdAt = obj.optLong("createdAt", System.currentTimeMillis())
         )
     }
@@ -326,10 +463,11 @@ class BrushPresetRepository(context: Context) {
 
     companion object {
         internal const val BRUSH_PRESETS_JSON = "brush_presets.json"
-        private const val STORAGE_VERSION = 1
+        private const val STORAGE_VERSION = 2
         private const val JSON_INDENT_SPACES = 2
         private const val DEFAULT_PRESET_NAME = "Preset"
         private const val FACTORY_TEXTURE_PREFIX = "asset://brushes/"
+        private const val INTERNAL_TEXTURE_PREFIX = "asset://brushes/internal/"
         private const val FACTORY_CREATED_AT_BASE = 1L
         internal const val MAX_PRESET_NAME_LENGTH = 48
         private val LEGACY_FACTORY_PRESET_KEYS = setOf(
@@ -345,129 +483,170 @@ class BrushPresetRepository(context: Context) {
 
         private val FACTORY_PRESET_KEYS = listOf(
             "hb_sketch",
-            "draft_2b",
+            "real_pencil",
             "clean_liner",
-            "technical_pen",
+            "g_pen",
             "brush_pen",
-            "marker_fill",
-            "dry_pencil",
-            "charcoal_edge"
+            "marker_fill"
         )
-        private val RESERVED_FACTORY_PRESET_KEYS = FACTORY_PRESET_KEYS.toSet() + LEGACY_FACTORY_PRESET_KEYS
+        private val RETIRED_FACTORY_PRESET_KEYS = setOf(
+            "draft_2b",
+            "dry_pencil",
+            "charcoal_edge",
+            "turnip_pen",
+            "technical_pen",
+            "studio_brush",
+            "script_nib",
+            "dry_marker"
+        )
+        private val KNOWN_FACTORY_PRESET_KEYS = FACTORY_PRESET_KEYS.toSet() + RETIRED_FACTORY_PRESET_KEYS
+        private val RESERVED_FACTORY_PRESET_KEYS = KNOWN_FACTORY_PRESET_KEYS + LEGACY_FACTORY_PRESET_KEYS
 
         private fun factoryPresetDefinitions(): List<FactoryPresetDefinition> {
             return listOf(
                 FactoryPresetDefinition(
                     factoryKey = "hb_sketch",
                     name = "HB Sketch",
+                    engineProfile = BrushEngineProfile.HB_SKETCH,
                     tool = DrawingTool.PEN,
-                    textureReference = "${FACTORY_TEXTURE_PREFIX}pencil_tip.png",
-                    size = 4.5f,
-                    opacity = 0.56f,
+                    textureReference = null,
+                    brushTipReference = "${INTERNAL_TEXTURE_PREFIX}graphite_sharp_tip.png",
+                    paperTextureReference = "${INTERNAL_TEXTURE_PREFIX}paper_tooth_fine.png",
+                    size = 5.2f,
+                    opacity = 0.34f,
+                    flow = 0.48f,
+                    hardness = 0.68f,
+                    textureStrength = 0.58f,
                     pressureSizeEnabled = true,
                     pressureOpacityEnabled = true,
-                    stabilization = 0.1f,
-                    smoothing = 0.08f,
-                    shape = BrushShape.PENCIL,
-                    spacing = 0.04f
-                ),
-                FactoryPresetDefinition(
-                    factoryKey = "draft_2b",
-                    name = "2B Draft",
-                    tool = DrawingTool.PEN,
-                    textureReference = "${FACTORY_TEXTURE_PREFIX}pencil_tip.png",
-                    size = 7.5f,
-                    opacity = 0.74f,
-                    pressureSizeEnabled = true,
-                    pressureOpacityEnabled = true,
-                    stabilization = 0.06f,
+                    stabilization = 0.08f,
                     smoothing = 0.06f,
                     shape = BrushShape.PENCIL,
-                    spacing = 0.07f
+                    spacing = 0.04f,
+                    textureApplicationMode = BrushTextureApplicationMode.PER_STAMP,
+                    textureBlendMode = BrushTextureBlendMode.MULTIPLY,
+                    tipDensity = 0.42f,
+                    tiltResponseProfile = BrushTiltResponseProfile.GRAPHITE_SHADE,
+                    adjustDensityByGap = true,
+                    textureDensity = 0.56f,
+                    textureBrightness = -0.02f,
+                    textureContrast = 0.06f,
+                    textureScaleRatio = 0.88f,
+                    strokeIntervalMode = BrushStrokeIntervalMode.FIXED,
+                    fixedStrokeInterval = 0.038f,
+                    tipAngleMode = BrushTipAngleMode.STROKE_DIRECTION,
+                    tipRepeatMethod = BrushTipRepeatMethod.REPEAT,
+                    toolGroup = BrushToolGroup.BOCETO
+                ),
+                FactoryPresetDefinition(
+                    factoryKey = "real_pencil",
+                    name = "Real Pencil",
+                    engineProfile = BrushEngineProfile.REAL_PENCIL,
+                    tool = DrawingTool.PEN,
+                    textureReference = null,
+                    brushTipReference = "${INTERNAL_TEXTURE_PREFIX}graphite_hybrid_tip.png",
+                    paperTextureReference = "${INTERNAL_TEXTURE_PREFIX}paper_tooth_mid.png",
+                    size = 11.4f,
+                    opacity = 0.56f,
+                    flow = 0.78f,
+                    hardness = 0.74f,
+                    textureStrength = 0.62f,
+                    pressureSizeEnabled = true,
+                    pressureOpacityEnabled = true,
+                    stabilization = 0.05f,
+                    smoothing = 0.05f,
+                    shape = BrushShape.PENCIL,
+                    spacing = 0.025f,
+                    textureApplicationMode = BrushTextureApplicationMode.PER_STAMP,
+                    textureBlendMode = BrushTextureBlendMode.NORMAL,
+                    tipDensity = 0.72f,
+                    tiltResponseProfile = BrushTiltResponseProfile.GRAPHITE_SHADE,
+                    adjustDensityByGap = true,
+                    textureDensity = 0.64f,
+                    textureBrightness = 0f,
+                    textureContrast = 0.04f,
+                    textureScaleRatio = 0.96f,
+                    strokeIntervalMode = BrushStrokeIntervalMode.FIXED,
+                    fixedStrokeInterval = 0.04f,
+                    tipAngleMode = BrushTipAngleMode.STROKE_DIRECTION,
+                    tipRepeatMethod = BrushTipRepeatMethod.REPEAT,
+                    toolGroup = BrushToolGroup.BOCETO
                 ),
                 FactoryPresetDefinition(
                     factoryKey = "clean_liner",
-                    name = "Clean Liner",
+                    name = "Ink Default",
+                    engineProfile = BrushEngineProfile.CLEAN_LINER,
                     tool = DrawingTool.PEN,
                     textureReference = "${FACTORY_TEXTURE_PREFIX}ink_tip.png",
-                    size = 4.2f,
+                    size = 5.4f,
                     opacity = 1f,
+                    flow = 1f,
+                    hardness = 0.96f,
+                    textureStrength = 0.24f,
                     pressureSizeEnabled = true,
                     pressureOpacityEnabled = false,
                     stabilization = 0.48f,
                     smoothing = 0.16f,
                     shape = BrushShape.ROUND,
-                    spacing = 0.03f
+                    spacing = 0.03f,
+                    toolGroup = BrushToolGroup.INKING
                 ),
                 FactoryPresetDefinition(
-                    factoryKey = "technical_pen",
-                    name = "Technical Pen",
+                    factoryKey = "g_pen",
+                    name = "G Pen",
+                    engineProfile = BrushEngineProfile.G_PEN,
                     tool = DrawingTool.PEN,
                     textureReference = null,
-                    size = 3.2f,
+                    size = 6f,
                     opacity = 1f,
-                    pressureSizeEnabled = false,
+                    flow = 1f,
+                    hardness = 0.94f,
+                    textureStrength = 0f,
+                    pressureSizeEnabled = true,
                     pressureOpacityEnabled = false,
-                    stabilization = 0.3f,
+                    stabilization = 0.28f,
                     smoothing = 0.08f,
                     shape = BrushShape.ROUND,
-                    spacing = 0f
+                    spacing = 0.01f,
+                    toolGroup = BrushToolGroup.INKING
                 ),
                 FactoryPresetDefinition(
                     factoryKey = "brush_pen",
                     name = "Brush Pen",
+                    engineProfile = BrushEngineProfile.BRUSH_PEN,
                     tool = DrawingTool.BRUSH,
-                    textureReference = "${FACTORY_TEXTURE_PREFIX}ink_tip.png",
-                    size = 9.5f,
+                    textureReference = "${FACTORY_TEXTURE_PREFIX}polyhaven_leather_tip.png",
+                    size = 15.5f,
                     opacity = 0.9f,
+                    flow = 0.86f,
+                    hardness = 0.72f,
+                    textureStrength = 0.66f,
                     pressureSizeEnabled = true,
                     pressureOpacityEnabled = true,
-                    stabilization = 0.24f,
-                    smoothing = 0.12f,
+                    stabilization = 0.2f,
+                    smoothing = 0.1f,
                     shape = BrushShape.CALLIGRAPHY,
-                    spacing = 0.05f
+                    spacing = 0.04f,
+                    toolGroup = BrushToolGroup.INKING
                 ),
                 FactoryPresetDefinition(
                     factoryKey = "marker_fill",
                     name = "Marker Fill",
+                    engineProfile = BrushEngineProfile.MARKER_FILL,
                     tool = DrawingTool.BRUSH,
                     textureReference = null,
-                    size = 18f,
-                    opacity = 0.78f,
+                    size = 32f,
+                    opacity = 0.8f,
+                    flow = 0.94f,
+                    hardness = 0.72f,
+                    textureStrength = 0f,
                     pressureSizeEnabled = false,
                     pressureOpacityEnabled = false,
                     stabilization = 0.08f,
                     smoothing = 0.06f,
                     shape = BrushShape.MARKER,
-                    spacing = 0.1f
-                ),
-                FactoryPresetDefinition(
-                    factoryKey = "dry_pencil",
-                    name = "Dry Pencil",
-                    tool = DrawingTool.PEN,
-                    textureReference = "${FACTORY_TEXTURE_PREFIX}charcoal_tip.png",
-                    size = 6f,
-                    opacity = 0.46f,
-                    pressureSizeEnabled = true,
-                    pressureOpacityEnabled = true,
-                    stabilization = 0.04f,
-                    smoothing = 0.06f,
-                    shape = BrushShape.PENCIL,
-                    spacing = 0.12f
-                ),
-                FactoryPresetDefinition(
-                    factoryKey = "charcoal_edge",
-                    name = "Charcoal Edge",
-                    tool = DrawingTool.BRUSH,
-                    textureReference = "${FACTORY_TEXTURE_PREFIX}charcoal_tip.png",
-                    size = 16f,
-                    opacity = 0.64f,
-                    pressureSizeEnabled = true,
-                    pressureOpacityEnabled = true,
-                    stabilization = 0.05f,
-                    smoothing = 0.07f,
-                    shape = BrushShape.MARKER,
-                    spacing = 0.18f
+                    spacing = 0.1f,
+                    toolGroup = BrushToolGroup.MARKERS
                 )
             )
         }
@@ -477,15 +656,133 @@ class BrushPresetRepository(context: Context) {
         val factoryKey: String,
         val name: String,
         val color: Int = BrushPreset(name = "Preset").color,
+        val engineProfile: BrushEngineProfile,
         val tool: DrawingTool,
         val textureReference: String?,
+        val brushTipReference: String? = null,
+        val paperTextureReference: String? = null,
         val size: Float,
         val opacity: Float,
+        val flow: Float = BrushPreset(name = "Preset").flow,
+        val hardness: Float = BrushPreset(name = "Preset").hardness,
+        val textureStrength: Float = BrushPreset(name = "Preset").textureStrength,
         val pressureSizeEnabled: Boolean,
         val pressureOpacityEnabled: Boolean,
         val stabilization: Float,
         val smoothing: Float,
         val shape: BrushShape,
-        val spacing: Float
-    )
+        val spacing: Float,
+        val textureApplicationMode: BrushTextureApplicationMode = BrushTextureApplicationMode.PER_STROKE,
+        val textureBlendMode: BrushTextureBlendMode = BrushTextureBlendMode.NORMAL,
+        val tipDensity: Float = BrushPreset(name = "Preset").tipDensity,
+        val tiltResponseProfile: BrushTiltResponseProfile = BrushTiltResponseProfile.NONE,
+        val adjustDensityByGap: Boolean = BrushPreset(name = "Preset").adjustDensityByGap,
+        val textureDensity: Float = BrushPreset(name = "Preset").textureDensity,
+        val textureEmphasizeDensity: Boolean = BrushPreset(name = "Preset").textureEmphasizeDensity,
+        val textureBrightness: Float = BrushPreset(name = "Preset").textureBrightness,
+        val textureContrast: Float = BrushPreset(name = "Preset").textureContrast,
+        val textureScaleRatio: Float = BrushPreset(name = "Preset").textureScaleRatio,
+        val textureRotationAngle: Float = BrushPreset(name = "Preset").textureRotationAngle,
+        val strokeIntervalMode: BrushStrokeIntervalMode = BrushPreset(name = "Preset").strokeIntervalMode,
+        val fixedStrokeInterval: Float = BrushPreset(name = "Preset").fixedStrokeInterval,
+        val continuousSpraying: Boolean = BrushPreset(name = "Preset").continuousSpraying,
+        val tipAngleMode: BrushTipAngleMode = BrushPreset(name = "Preset").tipAngleMode,
+        val tipRepeatMethod: BrushTipRepeatMethod = BrushPreset(name = "Preset").tipRepeatMethod,
+        val toolGroup: BrushToolGroup
+    ) {
+        fun toPreset(
+            createdAt: Long,
+            isFavorite: Boolean
+        ): BrushPreset {
+            return BrushPreset(
+                id = "factory-$factoryKey",
+                name = name,
+                color = color,
+                tool = tool,
+                size = size,
+                opacity = opacity,
+                flow = flow,
+                hardness = hardness,
+                textureStrength = textureStrength,
+                pressureSizeEnabled = pressureSizeEnabled,
+                pressureOpacityEnabled = pressureOpacityEnabled,
+                stabilization = stabilization,
+                smoothing = smoothing,
+                shape = shape,
+                spacing = spacing,
+                customTexturePath = textureReference,
+                brushTipReference = brushTipReference,
+                paperTextureReference = paperTextureReference,
+                textureApplicationMode = textureApplicationMode,
+                textureBlendMode = textureBlendMode,
+                tipDensity = tipDensity,
+                tiltResponseProfile = tiltResponseProfile,
+                adjustDensityByGap = adjustDensityByGap,
+                textureDensity = textureDensity,
+                textureEmphasizeDensity = textureEmphasizeDensity,
+                textureBrightness = textureBrightness,
+                textureContrast = textureContrast,
+                textureScaleRatio = textureScaleRatio,
+                textureRotationAngle = textureRotationAngle,
+                strokeIntervalMode = strokeIntervalMode,
+                fixedStrokeInterval = fixedStrokeInterval,
+                continuousSpraying = continuousSpraying,
+                tipAngleMode = tipAngleMode,
+                tipRepeatMethod = tipRepeatMethod,
+                engineProfile = engineProfile,
+                toolGroup = toolGroup.name,
+                isFavorite = isFavorite,
+                factoryKey = factoryKey,
+                createdAt = createdAt
+            )
+        }
+    }
+
+    private fun BrushPreset.mergeEditableState(previous: BrushPreset?): BrushPreset {
+        if (previous == null) return this
+        return copy(
+            color = previous.color,
+            tool = previous.tool,
+            size = previous.size,
+            opacity = previous.opacity,
+            flow = previous.flow,
+            hardness = previous.hardness,
+            textureStrength = previous.textureStrength,
+            pressureSizeEnabled = previous.pressureSizeEnabled,
+            pressureOpacityEnabled = previous.pressureOpacityEnabled,
+            stabilization = previous.stabilization,
+            smoothing = previous.smoothing,
+            shape = previous.shape,
+            spacing = previous.spacing,
+            customTexturePath = previous.customTexturePath.takeIf(::isRetainedReference) ?: customTexturePath,
+            brushTipReference = previous.brushTipReference.takeIf(::isRetainedReference) ?: brushTipReference,
+            paperTextureReference = previous.paperTextureReference.takeIf(::isRetainedReference) ?: paperTextureReference,
+            textureApplicationMode = previous.textureApplicationMode,
+            textureBlendMode = previous.textureBlendMode,
+            tipDensity = previous.tipDensity,
+            tiltResponseProfile = previous.tiltResponseProfile,
+            adjustDensityByGap = previous.adjustDensityByGap,
+            textureDensity = previous.textureDensity,
+            textureEmphasizeDensity = previous.textureEmphasizeDensity,
+            textureBrightness = previous.textureBrightness,
+            textureContrast = previous.textureContrast,
+            textureScaleRatio = previous.textureScaleRatio,
+            textureRotationAngle = previous.textureRotationAngle,
+            strokeIntervalMode = previous.strokeIntervalMode,
+            fixedStrokeInterval = previous.fixedStrokeInterval,
+            continuousSpraying = previous.continuousSpraying,
+            tipAngleMode = previous.tipAngleMode,
+            tipRepeatMethod = previous.tipRepeatMethod,
+            engineProfile = previous.engineProfile,
+            toolGroup = previous.toolGroup,
+            isFavorite = previous.isFavorite,
+            createdAt = previous.createdAt
+        )
+    }
+
+    private fun isRetainedReference(reference: String?): Boolean {
+        val normalized = reference?.takeIf { it.isNotBlank() } ?: return false
+        return normalized.startsWith(BrushTextureReferenceLoader.ASSET_PREFIX) || File(normalized).exists()
+    }
 }
+

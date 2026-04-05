@@ -1,8 +1,8 @@
 # LibelulArt - Skills (Mapa de capacidades)
 
 > Objetivo: este documento describe que hace hoy la app, que partes estan confirmadas en codigo y que sigue pendiente.
-> Esta revision fue actualizada contra el estado real del proyecto el 2026-03-27.
-> La auditoria se hizo contrastando `main`, `viewmodel`, repositorios, export, UI Compose y la suite de tests presente en el repo, incluyendo los flujos nuevos de timeline y persistencia.
+> Esta revision fue actualizada contra el estado real del proyecto el 2026-04-01.
+> La auditoria se hizo contrastando `main`, `viewmodel`, repositorios, export, UI Compose y la suite de tests presente en el repo, incluyendo los flujos nuevos de timeline, persistencia y biblioteca de pinceles.
 
 ## 1) Resumen de la aplicacion
 
@@ -12,7 +12,7 @@ Estado confirmado en codigo:
 
 - Editor principal con toolbar, canvas fijo, timeline superpuesto, panel flotante de capas y navegacion rapida entre escenas.
 - Herramientas de dibujo `Pen`, `Brush`, `Eraser`, `Fill` y `Lasso`.
-- Ajustes de pincel con presion, estabilizacion, suavizado, spacing, 6 formas de punta, presets persistentes, presets de fabrica, import/export JSON y soporte de texturas personalizadas.
+- Ajustes de pincel con presion, estabilizacion, suavizado, spacing, flow, hardness, texture strength, rango pro de tamano, 6 formas de punta, presets persistentes, favoritos, presets de fabrica, import/export JSON y soporte de texturas personalizadas.
 - Timeline por bloques con duracion variable, scrubbing, drag, resize, zoom, paneo, seleccion multiple, rango temporal y box selection.
 - Escenas con seleccion, renombrado, creacion, duplicado y borrado seguro desde dialogo dedicado.
 - Capas por bloque con renombrado, visibilidad, bloqueo, opacidad, duplicado, merge y reordenamiento por drag.
@@ -27,8 +27,8 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 
 1. **Gestion de escenas mas madura**: hay dialogo visual para crear, duplicar, borrar, renombrar y seleccionar escenas activas.
 2. **Box selection real en timeline**: ya no esta pendiente; funciona en modo seleccion, con drag sobre la grilla y auto-scroll en bordes.
-3. **Biblioteca de presets mas avanzada**: ya no es solo guardar/aplicar/borrar; ahora incluye renombrado, confirmacion de borrado y feedback de importacion/exportacion.
-4. **Presets de fabrica reales**: la app siembra 4 presets protegidos (`hb_pencil`, `watercolor_pro`, `charcoal`, `real_inking`) y evita duplicarlos.
+3. **Biblioteca de presets mas avanzada**: ya no es solo guardar/aplicar/borrar; ahora incluye renombrado, favoritos persistentes, confirmacion de borrado y feedback de importacion/exportacion.
+4. **Presets de fabrica reales**: la app siembra 14 presets protegidos repartidos entre `Sketching`, `Inking`, `Calligraphy` y `Markers`, y evita duplicarlos.
 5. **Import/export JSON de presets**: existe flujo de biblioteca global con versionado, merge, regeneracion de ids y resolucion de conflictos de nombres.
 6. **Texturas de pincel funcionales**: se pueden importar imagenes, normalizarlas a mascara, almacenarlas en privado y reutilizarlas desde presets/proyecto.
 7. **Texturas de assets soportadas**: los presets de fabrica pueden apuntar a `asset://brushes/...` y el canvas las carga de verdad.
@@ -41,7 +41,13 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 14. **Persistencia reforzada al salir/reabrir**: autosave y guardado final ahora se serializan para evitar que un snapshot viejo reintroduzca fotogramas al volver a abrir la app.
 15. **Memoria por frame y por herramienta**: cada frame recuerda su capa activa, `Pen` / `Brush` / `Eraser` guardan settings propios y los proyectos antiguos migran con fallback seguro.
 16. **Capas realmente individuales por frame**: los frames nuevos ya no heredan toda la pila de capas; comienzan con una sola capa propia, limpia y desacoplada.
-17. **Biblioteca de pinceles mas rica visualmente**: se reforzo el navegador vertical de brushes/texturas, el preview en vivo, el icono activo del toolbar y la infraestructura de thumbnails persistentes.
+17. **Biblioteca de pinceles mas rica visualmente**: se reforzo el navegador vertical de brushes/texturas, la categoria `Favoritos`, el preview en vivo, el panel de tuning desacoplado, el icono activo del toolbar y la infraestructura de thumbnails persistentes.
+18. **Lasso refinado para flujo profesional**: el lasso normal ahora usa handle de rotacion en esquina superior derecha, handle de escala dedicado, pivote central movible y prioridad de `MOVE` dentro de la seleccion para no bloquear el gesto.
+19. **Modo avanzado de transform intacto**: `FREE_DEFORM_4_POINT` mantiene sus handles 4/8 y ya no queda afectado por el hit-testing especial del lasso normal.
+20. **Brush library responsive**: el navegador ya resuelve layouts `PHONE`, `TABLET_COMPACT` y `WIDE`, con rail vertical, lista densa en tablet y panel de tuning dedicado.
+21. **Motor de pincel mas profesional**: cada familia usa `engineProfile` explicito y la dinamica ya responde a velocidad, inclinacion y orientacion del stylus para ancho, suavidad y textura.
+22. **Rango pro de tamano confirmado**: el slider ya no se limita al maximo legacy; mapea en curva fina de `1f` a `200f` con comportamiento reforzado para pinceles grandes.
+23. **Importacion de texturas mas robusta**: las texturas grandes se reducen al presupuesto real de `512px`, se normalizan a mascara y quedan listas para reutilizarse.
 
 ## 3) Mapa de modulos
 
@@ -51,8 +57,8 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 |---|---|---|---:|---|
 | **UI principal** | Editor, toolbar, feedback de export, escenas, ajustes de proyecto y panel flotante de capas | casi listo | **95%** | `AnimationScreen.kt`, `TopToolbar.kt`, `ScenesDialog.kt`, `ExportDialog.kt`, `ProjectSettingsSheet.kt` |
 | **Home / Proyectos** | Lista, miniaturas, crear/editar con resolucion/FPS/color, renombrar, borrar, abrir | casi listo | **94%** | `HomeScreen.kt`, `ProjectFileRepository.kt`, `ProjectSettingsSheet.kt` |
-| **Dibujo / Canvas** | Input nativo, herramientas, presion, smoothing, spacing, lasso, color de canvas y texturas de pincel | funcional | **95%** | `DrawingView.kt`, `DrawingCanvas.kt`, `AnimationViewModel.kt`, `BrushTextureStorage.kt`, `BrushTextureReferenceLoader.kt` |
-| **Biblioteca de pinceles** | Presets persistentes, presets de fabrica, renombrado, import/export JSON, thumbnails y navegador visual de biblioteca | funcional | **93%** | `BrushPreset.kt`, `BrushPresetRepository.kt`, `TopToolbar.kt`, `AnimationViewModel.kt` |
+| **Dibujo / Canvas** | Input nativo, herramientas, presion, smoothing, spacing, lasso con pivote movible, engine profiles, rango pro de tamano, color de canvas y texturas de pincel | funcional | **97%** | `DrawingView.kt`, `DrawingCanvas.kt`, `AnimationViewModel.kt`, `BrushStrokeDynamics.kt`, `BrushSizeTuning.kt`, `BrushTextureStorage.kt`, `BrushTextureReferenceLoader.kt` |
+| **Biblioteca de pinceles** | Presets persistentes, favoritos, presets de fabrica por familias, import/export JSON, thumbnails, tuning panel y navegador visual adaptativo | funcional | **92%** | `BrushPreset.kt`, `BrushPresetRepository.kt`, `BrushTextureFavoritesRepository.kt`, `BrushBrowserModels.kt`, `TopToolbar.kt`, `AnimationViewModel.kt` |
 | **Capas** | Crear, duplicar, borrar, renombrar, lock, visible, opacidad, merge, reorder y memoria de capa activa por frame | funcional | **91%** | `AnimationScreen.kt`, `AnimationViewModel.kt`, `WorkspaceCompositor.kt` |
 | **Escenas** | Seleccion, CRUD basico, persistencia de escena activa y export por escena o todas | funcional | **84%** | `ScenesDialog.kt`, `AnimationViewModel.kt`, `SceneSelectionResolver.kt` |
 | **Timeline / Bloques** | Bloques por carril, drag, resize, scrub, zoom, playhead, range selection, box selection y drag grupal | casi listo | **97%** | `Timeline.kt`, `TimelineModels.kt`, `TimelineBoxSelection.kt`, `TimelineRangeSelection.kt`, `TimelineLayoutEngine.kt`, `AnimationViewModel.kt` |
@@ -61,7 +67,7 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 | **Exportacion** | PNG, MP4 H264, MP4 Transparente experimental, GIF, calidad, escena actual/todas y fondo configurable | casi listo | **93%** | `AnimationExporter.kt`, `ExportModels.kt`, `PngSequenceExporter.kt`, `Mp4Exporter.kt`, `AlphaVideoExporter.kt`, `GifExporter.kt`, `ExportDialog.kt` |
 | **Persistencia** | Save/load, autosave, thumbnails, ultimo proyecto, color de canvas, escena activa, presets, memoria por herramienta/frame y migracion legacy | casi listo | **98%** | `ProjectFileRepository.kt`, `AnimationViewModel.kt`, `BrushPresetRepository.kt` |
 | **Previews / Cache** | Miniaturas de timeline/proyectos y cache de onion skin | funcional | **87%** | `FrameThumbnail.kt`, `PreviewBitmapCache.kt`, `DrawingCanvas.kt` |
-| **QA / Tests** | Suites JVM y Android reales para persistencia, viewmodel, timeline, escenas, render, canvas, export, presets y regresion UI estable | funcional | **84%** | `AnimationViewModelSceneManagementTest.kt`, `AnimationViewModelSaveLoadFlowTest.kt`, `AnimationViewModelTimelineFlowTest.kt`, `TimelineSelectionTest.kt`, `DrawingViewTextureBrushTest.kt`, `BrushPresetRepositoryTest.kt`, `ExportAndroidEndToEndTest.kt`, `EditorTimelineCanvasFlowsTest.kt`, `EditorComposeFlowsTest.kt`, `HomeToolbarRegressionTest.kt`, `app/build.gradle.kts`, `.github/workflows/android-ci.yml` |
+| **QA / Tests** | Suites JVM y Android reales para persistencia, viewmodel, timeline, escenas, render, canvas, export, presets, brush library y regresion UI estable | funcional | **86%** | `AnimationViewModelSceneManagementTest.kt`, `AnimationViewModelSaveLoadFlowTest.kt`, `AnimationViewModelTimelineFlowTest.kt`, `DrawingViewTextureBrushTest.kt`, `BrushStrokeDynamicsTest.kt`, `BrushSizeTuningTest.kt`, `BrushPresetRepositoryTest.kt`, `BrushLibraryTabletCompactTest.kt`, `ExportAndroidEndToEndTest.kt`, `EditorTimelineCanvasFlowsTest.kt`, `EditorComposeFlowsTest.kt`, `HomeToolbarRegressionTest.kt`, `app/build.gradle.kts`, `.github/workflows/android-ci.yml` |
 
 ## 4) Checklist detallado por modulo
 
@@ -102,9 +108,18 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - [x] `Pen`, `Brush` y `Eraser` recuerdan sus propios settings al cambiar de herramienta.
 - [x] Guardar, aplicar y borrar presets de pincel persistentes desde el panel Pro.
 - [x] Opacidad y tamano ajustables en sliders dedicados.
+- [x] Slider de tamano con curva pro y rango real `1..200`.
+- [x] `Flow`, `Hardness` y `Texture Strength` ajustables desde el tuning panel.
+- [x] Perfiles de motor de pincel por preset/familia (`engineProfile`) con respuesta distinta.
+- [x] Dinamica de stylus para velocidad, inclinacion y orientacion aplicada a ancho y textura cuando corresponde.
 - [x] Lasso con estampado de seleccion al cambiar de herramienta.
 - [x] Lasso auto-committeado al cambiar de frame sin contaminar otros frames.
 - [x] Undo/redo de transformaciones lasso auto-committeadas probado contra navegacion entre frames.
+- [x] Lasso normal con handle de rotacion en esquina superior derecha.
+- [x] Lasso normal con handle de escala dedicado e iconografia propia.
+- [x] Pivote central movible para fijar el ancla de rotacion / escala.
+- [x] Prioridad de mover seleccion desde el interior sin que el pivote robe el gesto.
+- [x] `FREE_DEFORM_4_POINT` preservado con su contrato de handles independiente.
 - [x] Color de canvas persistente por proyecto.
 - [x] Importar texturas de pincel desde imagen y normalizarlas a mascara reutilizable.
 - [x] Cargar texturas de assets desde presets de fabrica.
@@ -116,17 +131,22 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - [x] Biblioteca global persistente en almacenamiento interno.
 - [x] Guardar preset desde el estado actual del pincel.
 - [x] Aplicar preset y sincronizarlo con `brushSettings` y snapshot del proyecto.
+- [x] Marcar presets y texturas como favoritos con persistencia real.
 - [x] Renombrar presets de usuario.
 - [x] Borrar presets de usuario con confirmacion.
 - [x] Exportar la biblioteca a JSON versionado.
 - [x] Importar biblioteca desde JSON con merge, ids nuevos y resumen de errores/omitidos.
 - [x] Presets de fabrica protegidos contra borrado o renombrado.
-- [x] 4 presets de fabrica sembrados automaticamente y sin duplicados.
+- [x] 14 presets de fabrica sembrados automaticamente y sin duplicados.
 - [x] Presets conservan `customTexturePath`.
+- [x] Familias reales en biblioteca: `Favoritos`, `Sketching`, `Inking`, `Calligraphy`, `Markers`, `Textures`, `Importadas` y `Mis pinceles`.
 - [x] Biblioteca visual vertical con rail de categorias, preview en vivo y panel tecnico desacoplado.
+- [x] Layout adaptativo `PHONE` / `TABLET_COMPACT` / `WIDE` para la biblioteca de pinceles.
 - [x] Icono del brush activo en toolbar sincronizado con el estado actual del brush.
 - [x] Infraestructura de thumbnails persistentes para presets y texturas.
-- [ ] Organizacion por carpetas, tags o favoritos.
+- [ ] Miniaturas realmente distintivas por preset/familia aun no estan al nivel objetivo; varias previews siguen viendose demasiado parecidas.
+- [ ] Layout del brush library aun necesita mas compactacion fina para igualar mejor la referencia tipo Procreate.
+- [ ] Organizacion por carpetas, tags o colecciones personalizadas.
 - [ ] Import/export parcial por grupos o colecciones.
 
 ### Escenas
@@ -249,7 +269,10 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - [x] Tests de persistencia real: round-trip, metadata, thumbnails, migracion legacy y recarga sin clonar bloques.
 - [x] Tests de `AnimationViewModel`: undo/redo, timeline flows, save/load, playback, escenas, presets y resize grupal por lane.
 - [x] Tests de memoria separada por herramienta (`Pen` / `Brush` / `Eraser`) y capa activa por frame.
-- [x] Tests unitarios de presets de pincel: repositorio, siembra factory, import/export y aplicacion desde `AnimationViewModel`.
+- [x] Tests unitarios de presets de pincel: repositorio, favoritos, siembra factory expandida, import/export y aplicacion desde `AnimationViewModel`.
+- [x] Tests del brush library adaptativo, incluyendo `TABLET_COMPACT` en Android.
+- [x] Tests unitarios de tuning de tamano pro y dinamica de trazo por perfil/speed/tilt/orientation.
+- [x] Tests de importacion de texturas con downscale al presupuesto real de `512px`.
 - [x] Tests de texture brushes y carga de texturas `asset://...`.
 - [x] Tests de render determinista: compositor y onion skin.
 - [x] Tests de canvas: estado, interaccion, fill async, lasso, scale/rotate y auto-commit al cambiar frame.
@@ -266,9 +289,9 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 
 ## 5) Carencias principales de alto impacto
 
-1. **Escenas aun sin board visual completo**: ya hay CRUD y seleccion solidos, pero falta una vista mas rica con overview, thumbnails y reorder.
-2. **Modos de mezcla y grupos de capas**.
-3. **Biblioteca de pinceles aun sin organizacion avanzada completa**: ya hay navegador visual, preview en vivo, thumbnails persistentes, factory presets, renombrado e import/export, pero faltan tags, carpetas, favoritos y una diferenciacion visual mas fuerte entre todas las miniaturas.
+1. **Biblioteca de pinceles aun no alcanza el nivel visual y organizativo objetivo**: ya existen favoritos, familias, tuning panel, preview en vivo e infraestructura persistente, pero falta una diferenciacion mucho mas fuerte entre miniaturas, mejor compactacion final y organizacion mas profunda por carpetas/tags.
+2. **Escenas aun sin board visual completo**: ya hay CRUD y seleccion solidos, pero falta una vista mas rica con overview, thumbnails y reorder.
+3. **Modos de mezcla y grupos de capas**.
 4. **Timeline avanzado**: faltan markers, ripple mas inteligente y combinaciones de seleccion mas profundas.
 5. **Ajustes avanzados de exportacion**.
 6. **Cobertura de QA aun incompleta**: la base ya es seria, pero falta ampliar matriz de dispositivos y subir el liston de cobertura global.
@@ -306,7 +329,12 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - 2026-03-27: documentada la memoria por herramienta para `Pen`, `Brush` y `Eraser`, junto con la persistencia de capa activa por frame.
 - 2026-03-27: documentado que los frames nuevos empiezan con una sola capa individual y no heredan la pila de capas de otros frames.
 - 2026-03-27: documentada la restauracion del drag vertical libre del timeline, revirtiendo la variante que endurecia el movimiento entre carriles.
+- 2026-03-28: documentado el lasso refinado con handle de rotacion en esquina superior derecha, handle de escala dedicado, pivote central movible y prioridad de `MOVE` dentro de la seleccion.
+- 2026-03-28: rebajada la completitud declarada de la biblioteca de pinceles para reflejar honestamente que las miniaturas y el layout compacto aun necesitan otra pasada fuerte de polish visual.
+- 2026-04-01: documentados favoritos persistentes para presets y texturas, junto con la categoria `Favoritos` y la clasificacion real de la biblioteca por familias.
+- 2026-04-01: actualizada la biblioteca de pinceles a 14 presets de fabrica y layouts `PHONE` / `TABLET_COMPACT` / `WIDE` con tuning panel dedicado.
+- 2026-04-01: documentados el rango pro de tamano `1..200`, `Texture Strength`, el motor de `engineProfile` por familia y las pruebas nuevas de dinamica/stylus/importacion de texturas.
 
 ---
 
-**Ultima actualizacion:** 2026-03-27
+**Ultima actualizacion:** 2026-04-01

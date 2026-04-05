@@ -747,6 +747,16 @@ object TimelineLayoutEngine {
         blockId: Long,
         blocksById: Map<Long, TimelineBlock>
     ): Int {
-        return blocksById[blockId]?.frame?.durationMultiplier?.roundToInt()?.coerceAtLeast(1) ?: 1
+        val block = blocksById[blockId] ?: return 1
+        val clip = block.clip
+        if (clip != null) {
+            val nestedBlocksById = clip.blocks.associateBy { it.id }
+            val internalDuration = clip.blocks
+                .maxOfOrNull { nested -> nested.timeIndex + getPlacementDuration(nested.id, nestedBlocksById) }
+                ?.coerceAtLeast(1)
+                ?: 1
+            return (block.clipDurationUnitsOverride ?: internalDuration).coerceAtLeast(1)
+        }
+        return block.frame.durationMultiplier.toInt().coerceAtLeast(1)
     }
 }

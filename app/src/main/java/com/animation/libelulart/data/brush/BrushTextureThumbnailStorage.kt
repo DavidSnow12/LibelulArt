@@ -43,6 +43,14 @@ class BrushTextureThumbnailStorage(context: Context) {
         }?.forEach { it.delete() }
     }
 
+    fun clearAll() {
+        thumbnailDirectory().listFiles()?.forEach { file ->
+            if (file.isFile) {
+                file.delete()
+            }
+        }
+    }
+
     fun thumbnailDirectory(): File = File(appContext.filesDir, THUMBNAIL_DIRECTORY_NAME)
 
     private fun renderThumbnail(entry: BrushTextureEntry, outputFile: File) {

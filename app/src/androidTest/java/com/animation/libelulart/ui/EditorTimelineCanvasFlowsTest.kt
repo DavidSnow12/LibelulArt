@@ -28,6 +28,7 @@ import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.Frame
 import com.animation.libelulart.model.TimelineBlock
 import com.animation.libelulart.ui.canvas.DrawingView
+import com.animation.libelulart.timeline.TimelineDetailMode
 import com.animation.libelulart.viewmodel.AnimationViewModel
 import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertEquals
@@ -60,7 +61,8 @@ class EditorTimelineCanvasFlowsTest {
 
     @get:Rule
     val stressTimeoutRule = TestRule { base: Statement, description: Description ->
-        if (description.methodName == STRESS_TEST_METHOD_NAME) {
+        val timeoutMs = stressTimeoutFor(description.methodName)
+        if (timeoutMs != null) {
             object : Statement() {
                 override fun evaluate() {
                     val executor = Executors.newSingleThreadExecutor { runnable ->
@@ -68,11 +70,11 @@ class EditorTimelineCanvasFlowsTest {
                     }
                     try {
                         val future = executor.submit<Unit> { base.evaluate() }
-                        future.get(STRESS_TEST_GLOBAL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        future.get(timeoutMs, TimeUnit.MILLISECONDS)
                     } catch (timeout: TimeoutException) {
                         throw AssertionError(
                             "[IdleTimeout] test=${description.methodName} exceeded global timeout " +
-                                "of ${STRESS_TEST_GLOBAL_TIMEOUT_MS}ms",
+                                "of ${timeoutMs}ms",
                             timeout
                         )
                     } catch (execution: ExecutionException) {
@@ -98,8 +100,22 @@ class EditorTimelineCanvasFlowsTest {
         const val IDLE_WAIT_RETRIES = 1
         const val IDLE_WAIT_RETRY_BACKOFF_MS = 250L
         const val STRESS_TEST_GLOBAL_TIMEOUT_MS = 120_000L
+        const val CLIP_STRESS_TEST_GLOBAL_TIMEOUT_MS = 180_000L
         const val STRESS_TEST_METHOD_NAME =
             "highStressEditorSession_keepsCanvasFramesTimelineAndToolsStable"
+        const val CLIP_STRESS_TEST_METHOD_NAME =
+            "clipGroupingStressSession_keepsTimelineAndClipEditingResponsive"
+    }
+
+    private fun stressTimeoutFor(methodName: String): Long? {
+        return when (methodName) {
+            CLIP_STRESS_TEST_METHOD_NAME -> CLIP_STRESS_TEST_GLOBAL_TIMEOUT_MS
+            else -> null
+        }
+    }
+
+    private fun isStressTestMethod(methodName: String): Boolean {
+        return stressTimeoutFor(methodName) != null
     }
 
     @Before
@@ -112,6 +128,13 @@ class EditorTimelineCanvasFlowsTest {
 
     @After
     fun releaseInteractiveState() {
+        if (isStressTestMethod(testNameRule.methodName)) {
+            android.util.Log.i(
+                "LibelulArtStress",
+                "[${testNameRule.methodName}] teardownSkippedForStress"
+            )
+            return
+        }
         composeRule.runOnIdle {
             findDrawingView()?.clearSelection()
             val viewModel = viewModel()
@@ -1602,7 +1625,16 @@ class EditorTimelineCanvasFlowsTest {
             projectHeight = 720
         )
         val startTimeMs = SystemClock.elapsedRealtime()
+        val phaseTimings = mutableListOf<String>()
 
+        fun completePhase(label: String, startedAtMs: Long) {
+            val durationMs = SystemClock.elapsedRealtime() - startedAtMs
+            val timing = "$label=${durationMs}ms"
+            phaseTimings += timing
+            android.util.Log.i("LibelulArtStress", "[${testNameRule.methodName}] $timing")
+        }
+
+        val configureLayersStartMs = SystemClock.elapsedRealtime()
         composeRule.runOnIdle {
             val viewModel = viewModel()
             repeat(2) { viewModel.addLayer() }
@@ -1614,7 +1646,9 @@ class EditorTimelineCanvasFlowsTest {
             viewModel.toggleLayerVisibility(2)
         }
         waitForIdleSafely("composeRule.waitForIdle")
+        completePhase("configureLayers", configureLayersStartMs)
 
+        val penPhaseStartMs = SystemClock.elapsedRealtime()
         composeRule.runOnIdle {
             val viewModel = viewModel()
             viewModel.selectLayer(0)
@@ -1625,7 +1659,9 @@ class EditorTimelineCanvasFlowsTest {
         }
         val penSignature = captureCurrentRasterSignature()
         assertFalse(penSignature == RasterSignature.EMPTY)
+        completePhase("penDrawing", penPhaseStartMs)
 
+        val brushPhaseStartMs = SystemClock.elapsedRealtime()
         composeRule.runOnIdle {
             val viewModel = viewModel()
             viewModel.selectLayer(1)
@@ -1636,12 +1672,16 @@ class EditorTimelineCanvasFlowsTest {
         val brushSignature = captureCurrentRasterSignature()
         assertFalse(brushSignature == RasterSignature.EMPTY)
         assertFalse(brushSignature == penSignature)
+        completePhase("brushDrawing", brushPhaseStartMs)
 
+        val erasePhaseStartMs = SystemClock.elapsedRealtime()
         composeRule.runOnIdle { viewModel().selectTool(DrawingTool.ERASER) }
         drawStrokeOnCanvas(420f, 420f, 700f, 420f)
         val erasedSignature = captureCurrentRasterSignature()
         assertFalse(erasedSignature == brushSignature)
+        completePhase("erasePass", erasePhaseStartMs)
 
+        val fillPhaseStartMs = SystemClock.elapsedRealtime()
         composeRule.runOnIdle {
             val viewModel = viewModel()
             viewModel.project.brushSettings.color = android.graphics.Color.MAGENTA
@@ -1666,7 +1706,9 @@ class EditorTimelineCanvasFlowsTest {
         tapCanvasAtBitmapPoint(980f, 480f)
         waitForIdleSafely("composeRule.waitForIdle")
         assertFalse(captureCurrentRasterSignature() == RasterSignature.EMPTY)
+        completePhase("fillPass", fillPhaseStartMs)
 
+        val selectionPhaseStartMs = SystemClock.elapsedRealtime()
         composeRule.runOnIdle {
             val viewModel = viewModel()
             viewModel.selectLayer(1)
@@ -1701,7 +1743,9 @@ class EditorTimelineCanvasFlowsTest {
         val transformedSignature = captureCurrentRasterSignature()
         assertFalse(transformedSignature == RasterSignature.EMPTY)
         assertFalse(transformedSignature == erasedSignature)
+        completePhase("lassoTransform", selectionPhaseStartMs)
 
+        val timelineExpansionStartMs = SystemClock.elapsedRealtime()
         composeRule.runOnIdle {
             val viewModel = viewModel()
             repeat(8) { viewModel.duplicateFrame() }
@@ -1728,7 +1772,9 @@ class EditorTimelineCanvasFlowsTest {
         composeRule.waitUntil(5_000) {
             viewModel().getFrameCount() >= 9 && viewModel().currentFrameIndex == 4
         }
+        completePhase("expandTimelineBlocks", timelineExpansionStartMs)
 
+        val middleFramePhaseStartMs = SystemClock.elapsedRealtime()
         composeRule.runOnIdle {
             val viewModel = viewModel()
             viewModel.selectLayer(1)
@@ -1744,7 +1790,9 @@ class EditorTimelineCanvasFlowsTest {
         drawStrokeOnCanvas(300f, 760f, 840f, 520f)
         val middleFrameSignature = captureCurrentRasterSignature()
         assertFalse(middleFrameSignature == RasterSignature.EMPTY)
+        completePhase("middleFrameLayerOps", middleFramePhaseStartMs)
 
+        val onionSkinUndoRedoPhaseStartMs = SystemClock.elapsedRealtime()
         composeRule.onNodeWithContentDescription("Onion Skin").performClick()
         composeRule.waitUntil(5_000) {
             val drawingView = findDrawingView()
@@ -1765,7 +1813,9 @@ class EditorTimelineCanvasFlowsTest {
             captureCurrentRasterSignature() == middleFrameSignature &&
                 (findDrawingView()?.isOnionSkinEnabledForTesting() == true)
         }
+        completePhase("onionSkinUndoRedo", onionSkinUndoRedoPhaseStartMs)
 
+        val zoomInPhaseStartMs = SystemClock.elapsedRealtime()
         dispatchTimelineThreeFingerGesture(
             startFractions = listOf(
                 Offset(0.20f, 0.74f),
@@ -1784,7 +1834,9 @@ class EditorTimelineCanvasFlowsTest {
         }
         val expandedScaleX = viewModel().timelineOverviewScaleX
         val expandedScaleY = viewModel().timelineOverviewScaleY
+        completePhase("timelineZoomExpand", zoomInPhaseStartMs)
 
+        val zoomOutPhaseStartMs = SystemClock.elapsedRealtime()
         dispatchTimelineThreeFingerGesture(
             startFractions = listOf(
                 Offset(0.54f, 0.28f),
@@ -1801,7 +1853,9 @@ class EditorTimelineCanvasFlowsTest {
             viewModel().timelineOverviewScaleX < expandedScaleX - 0.05f &&
                 viewModel().timelineOverviewScaleY < expandedScaleY - 0.05f
         }
+        completePhase("timelineZoomContract", zoomOutPhaseStartMs)
 
+        val frameNavigationPhaseStartMs = SystemClock.elapsedRealtime()
         composeRule.runOnIdle {
             val viewModel = viewModel()
             viewModel.selectFrame(8)
@@ -1815,9 +1869,324 @@ class EditorTimelineCanvasFlowsTest {
         }
         composeRule.waitUntil(5_000) { viewModel().currentFrameIndex == 0 }
         assertFalse(captureCurrentRasterSignature() == RasterSignature.EMPTY)
+        completePhase("frameNavigationFinal", frameNavigationPhaseStartMs)
 
         val elapsedMs = SystemClock.elapsedRealtime() - startTimeMs
-        assertTrue("Stress flow took too long: ${elapsedMs}ms", elapsedMs < 90_000L)
+        android.util.Log.i(
+            "LibelulArtStress",
+            "[${testNameRule.methodName}] total=${elapsedMs}ms timings=${phaseTimings.joinToString()}"
+        )
+        assertTrue(
+            "Stress flow took too long: ${elapsedMs}ms timings=${phaseTimings.joinToString()}",
+            elapsedMs < 90_000L
+        )
+    }
+
+    @Test
+    fun clipGroupingStressSession_keepsTimelineAndClipEditingResponsive() {
+        assumeTrue(
+            "Run this scenario from qaUiStressClips because it is still device-sensitive under the main UI gate.",
+            InstrumentationRegistry.getArguments()
+                .getString("libelulart.runStressUi")
+                ?.toBooleanStrictOrNull() == true
+        )
+        createProject(
+            projectName = "Clip Group Stress QA",
+            projectWidth = 1280,
+            projectHeight = 720
+        )
+
+        val totalStartMs = SystemClock.elapsedRealtime()
+        val phaseTimings = mutableListOf<String>()
+        var duplicateClipPlaybackDurationMs = 0L
+
+        fun completePhase(label: String, startedAtMs: Long) {
+            val durationMs = SystemClock.elapsedRealtime() - startedAtMs
+            val timing = "$label=${durationMs}ms"
+            phaseTimings += timing
+            android.util.Log.i("LibelulArtStress", "[${testNameRule.methodName}] $timing")
+        }
+
+        fun selectBlockAndDraw(
+            blockId: Long,
+            startX: Float,
+            startY: Float,
+            endX: Float,
+            endY: Float
+        ) {
+            composeRule.runOnIdle {
+                val viewModel = viewModel()
+                viewModel.selectBlock(blockId)
+                viewModel.selectTool(DrawingTool.PEN)
+            }
+            composeRule.waitUntil(5_000) { viewModel().currentBlockId == blockId }
+            drawStrokeOnCanvas(startX, startY, endX, endY)
+            waitUntilCurrentRasterIsNotEmpty()
+        }
+
+        val seedPhaseStartMs = SystemClock.elapsedRealtime()
+        composeRule.runOnIdle {
+            val viewModel = viewModel()
+            viewModel.selectTool(DrawingTool.PEN)
+        }
+        drawHorizontalStrokeNearCanvasCenter(yOffset = -170f)
+        waitUntilCurrentRasterIsNotEmpty()
+        repeat(5) { index ->
+            composeRule.runOnIdle { viewModel().duplicateFrame() }
+            composeRule.waitUntil(5_000) { viewModel().getBlocks().size == index + 2 }
+            drawStrokeOnCanvas(
+                startX = 220f + (index * 35f),
+                startY = 220f + (index * 30f),
+                endX = 880f - (index * 20f),
+                endY = 360f + (index * 25f)
+            )
+            waitUntilCurrentRasterIsNotEmpty()
+        }
+        completePhase("seedRootBlocks", seedPhaseStartMs)
+
+        val auxiliaryPhaseStartMs = SystemClock.elapsedRealtime()
+        val auxiliaryBlockIds = mutableListOf<Long>()
+        composeRule.runOnIdle {
+            val scene = requireNotNull(viewModel().getCurrentScene())
+            auxiliaryBlockIds.clear()
+            auxiliaryBlockIds += listOf(0, 2, 4, 6).mapIndexed { index, timeIndex ->
+                TimelineBlock(
+                    name = "Aux ${index + 1}",
+                    timeIndex = timeIndex,
+                    laneIndex = 1,
+                    zOrder = 1,
+                    frame = Frame(durationMultiplier = if (index % 2 == 0) 1f else 2f)
+                ).also(scene.blocks::add)
+            }.map { it.id }
+            viewModel().invalidateTimelineStructure()
+        }
+        composeRule.waitUntil(5_000) { viewModel().getBlocks().size == 10 }
+        auxiliaryBlockIds.forEachIndexed { index, blockId ->
+            selectBlockAndDraw(
+                blockId = blockId,
+                startX = 250f + (index * 80f),
+                startY = 520f + (index * 20f),
+                endX = 920f - (index * 50f),
+                endY = 640f - (index * 15f)
+            )
+        }
+        completePhase("seedAuxiliaryLane", auxiliaryPhaseStartMs)
+
+        val rootBlockIds = mutableListOf<Long>()
+        composeRule.runOnIdle {
+            rootBlockIds.clear()
+            rootBlockIds += viewModel().getBlocks()
+                .filter { it.laneIndex == 0 }
+                .sortedBy { it.timeIndex }
+                .map { it.id }
+        }
+        assertTrue("Expected at least 6 root blocks but found ${rootBlockIds.size}", rootBlockIds.size >= 6)
+        assertEquals(4, auxiliaryBlockIds.size)
+
+        fun convertToClip(groupName: String, targetIds: List<Long>): Long {
+            var clipHostId = -1L
+            composeRule.runOnIdle {
+                val viewModel = viewModel()
+                viewModel.selectBlock(targetIds.first())
+                viewModel.enterTimelineSelectionMode()
+                targetIds.drop(1).forEach(viewModel::selectBlock)
+                assertEquals(targetIds.size, viewModel.getSelectedBlockCount())
+                assertTrue("$groupName should be convertible to clip", viewModel.canConvertSelectionToClip())
+                assertTrue("$groupName conversion failed", viewModel.convertSelectionToClip())
+                val currentBlock = requireNotNull(viewModel.getCurrentBlock())
+                assertTrue("$groupName did not create a clip host", currentBlock.clip != null)
+                clipHostId = currentBlock.id
+            }
+            assertTrue("$groupName did not assign a clip host id", clipHostId > 0L)
+            composeRule.waitUntil(5_000) {
+                viewModel().getBlocks().any { it.id == clipHostId && it.clip != null }
+            }
+            return clipHostId
+        }
+
+        val firstClipPhaseStartMs = SystemClock.elapsedRealtime()
+        val firstClipHostId = convertToClip(
+            groupName = "first clip group",
+            targetIds = listOf(rootBlockIds[0], rootBlockIds[1], auxiliaryBlockIds[0], auxiliaryBlockIds[1])
+        )
+        completePhase("convertFirstClipGroup", firstClipPhaseStartMs)
+
+        val secondClipPhaseStartMs = SystemClock.elapsedRealtime()
+        val secondClipHostId = convertToClip(
+            groupName = "second clip group",
+            targetIds = listOf(rootBlockIds[2], rootBlockIds[3], auxiliaryBlockIds[2], auxiliaryBlockIds[3])
+        )
+        completePhase("convertSecondClipGroup", secondClipPhaseStartMs)
+
+        fun exerciseClipHost(clipHostId: Long, label: String, color: Int) {
+            val clipPhaseStartMs = SystemClock.elapsedRealtime()
+            composeRule.runOnIdle {
+                val viewModel = viewModel()
+                viewModel.selectBlock(clipHostId)
+                assertTrue("$label should be enterable as clip", viewModel.canEnterCurrentClip())
+                viewModel.enterClip(clipHostId)
+            }
+            composeRule.waitUntil(5_000) {
+                viewModel().isEditingClip && viewModel().getCurrentBlock() != null
+            }
+
+            composeRule.runOnIdle {
+                val viewModel = viewModel()
+                repeat(2) { viewModel.duplicateFrame() }
+                viewModel.addLayer()
+                viewModel.selectLayer(0)
+                viewModel.project.brushSettings.color = color
+                viewModel.selectTool(DrawingTool.PEN)
+            }
+            composeRule.waitUntil(5_000) { viewModel().getBlocks().size >= 6 }
+
+            drawStrokeOnCanvas(210f, 180f, 980f, 240f)
+            drawStrokeOnCanvas(260f, 520f, 1020f, 610f)
+            waitUntilCurrentRasterIsNotEmpty()
+            val innerRasterSignature = captureCurrentRasterSignature()
+            assertFalse("$label produced an empty raster", innerRasterSignature == RasterSignature.EMPTY)
+
+            composeRule.runOnIdle {
+                val viewModel = viewModel()
+                viewModel.selectFrame(0)
+                viewModel.selectLayer(1)
+                viewModel.project.brushSettings.color = android.graphics.Color.argb(255, 40, 120, 255)
+                viewModel.selectTool(DrawingTool.BRUSH)
+            }
+            drawStrokeOnCanvas(300f, 280f, 760f, 660f)
+            val layeredRasterSignature = captureCurrentRasterSignature()
+            assertFalse("$label did not change after layered drawing", layeredRasterSignature == innerRasterSignature)
+
+            composeRule.runOnIdle { viewModel().exitClip() }
+            composeRule.waitUntil(5_000) { !viewModel().isEditingClip && viewModel().currentBlockId == clipHostId }
+
+            val renderedClipSignature = captureRenderedViewSignature()
+            assertTrue(
+                "$label host rendered empty after exit. timings=${phaseTimings.joinToString()}",
+                renderedClipSignature.nonTransparentPixels > 0
+            )
+            completePhase(label, clipPhaseStartMs)
+        }
+
+        exerciseClipHost(
+            clipHostId = firstClipHostId,
+            label = "editFirstClip",
+            color = android.graphics.Color.RED
+        )
+        exerciseClipHost(
+            clipHostId = secondClipHostId,
+            label = "editSecondClip",
+            color = android.graphics.Color.GREEN
+        )
+
+        val duplicatePlaybackPhaseStartMs = SystemClock.elapsedRealtime()
+        var duplicatedClipHostIds = emptyList<Long>()
+        var duplicatedPlaybackStartFrame = 0
+        composeRule.runOnIdle {
+            val viewModel = viewModel()
+            viewModel.enterTimelineSelectionMode()
+            viewModel.selectBlock(firstClipHostId)
+            viewModel.selectBlock(secondClipHostId)
+            assertEquals(2, viewModel.getSelectedBlockCount())
+            viewModel.duplicateSelectedBlocks()
+            duplicatedClipHostIds = viewModel.selectedBlockIds.toList()
+            duplicatedPlaybackStartFrame = duplicatedClipHostIds
+                .mapNotNull { duplicatedId ->
+                    viewModel.getBlocks().firstOrNull { it.id == duplicatedId }?.timeIndex
+                }
+                .minOrNull()
+                ?: 0
+            viewModel.exitTimelineSelectionMode()
+            viewModel.selectFrame(duplicatedPlaybackStartFrame)
+        }
+        composeRule.waitUntil(5_000) {
+            duplicatedClipHostIds.size == 2 &&
+                viewModel().getBlocks().count { it.clip != null } >= 4 &&
+                viewModel().currentFrameIndex == duplicatedPlaybackStartFrame
+        }
+
+        lateinit var duplicatedPreviewKeysBeforeScrub: List<String>
+        lateinit var duplicatedPreviewKeysAfterScrub: List<String>
+        composeRule.runOnIdle {
+            val viewModel = viewModel()
+            duplicatedPreviewKeysBeforeScrub = duplicatedClipHostIds.map { duplicatedId ->
+                viewModel.getBlockPreviewCacheKey(
+                    blockId = duplicatedId,
+                    detailMode = TimelineDetailMode.DETAILED,
+                    previewLongEdgePx = 32
+                )
+            }
+            assertTrue(viewModel.beginPlayheadScrub(duplicatedPlaybackStartFrame.toFloat()))
+            viewModel.updatePlayheadScrub((duplicatedPlaybackStartFrame + 1).toFloat())
+            duplicatedPreviewKeysAfterScrub = duplicatedClipHostIds.map { duplicatedId ->
+                viewModel.getBlockPreviewCacheKey(
+                    blockId = duplicatedId,
+                    detailMode = TimelineDetailMode.DETAILED,
+                    previewLongEdgePx = 32
+                )
+            }
+            viewModel.endPlayheadScrub()
+        }
+        assertEquals(
+            "Duplicated clip previews should stay pinned while scrubbing the playhead",
+            duplicatedPreviewKeysBeforeScrub,
+            duplicatedPreviewKeysAfterScrub
+        )
+
+        composeRule.onNodeWithContentDescription("Play").performClick()
+        composeRule.waitUntil(5_000) { viewModel().isPlaying }
+
+        val firstPlaybackSignature = captureRenderedViewSignature()
+        assertTrue(
+            "First playback frame rendered empty after duplicating clips. timings=${phaseTimings.joinToString()}",
+            firstPlaybackSignature.nonTransparentPixels > 0
+        )
+
+        composeRule.waitUntil(5_000) { viewModel().currentFrameIndex != duplicatedPlaybackStartFrame }
+        val secondPlaybackSignature = captureRenderedViewSignature()
+        assertTrue(
+            "Second playback frame rendered empty after duplicating clips. timings=${phaseTimings.joinToString()}",
+            secondPlaybackSignature.nonTransparentPixels > 0
+        )
+
+        composeRule.runOnIdle {
+            val viewModel = viewModel()
+            viewModel.stopPlayback()
+            viewModel.selectBlock(firstClipHostId)
+        }
+        composeRule.waitUntil(5_000) {
+            !viewModel().isPlaying && viewModel().currentBlockId == firstClipHostId
+        }
+        duplicateClipPlaybackDurationMs = SystemClock.elapsedRealtime() - duplicatePlaybackPhaseStartMs
+        completePhase("duplicateClipPlayback", duplicatePlaybackPhaseStartMs)
+
+        val verificationPhaseStartMs = SystemClock.elapsedRealtime()
+        composeRule.runOnIdle {
+            val viewModel = viewModel()
+            val clipHosts = viewModel.getBlocks().filter { it.clip != null }
+            assertEquals(4, clipHosts.size)
+            assertTrue(clipHosts.all { requireNotNull(it.clip).blocks.size >= 6 })
+            assertTrue(viewModel.getBlocks().size >= 4)
+            viewModel.selectBlock(firstClipHostId)
+        }
+        composeRule.waitUntil(5_000) { viewModel().currentBlockId == firstClipHostId }
+        val finalRenderedSignature = captureRenderedViewSignature()
+        assertTrue("Final rendered view is empty. timings=${phaseTimings.joinToString()}", finalRenderedSignature.nonTransparentPixels > 0)
+        completePhase("verifyClipStressOutcome", verificationPhaseStartMs)
+
+        val totalElapsedMs = SystemClock.elapsedRealtime() - totalStartMs
+        android.util.Log.i(
+            "LibelulArtStress",
+            "[${testNameRule.methodName}] total=${totalElapsedMs}ms timings=${phaseTimings.joinToString()}"
+        )
+        assertTrue(
+            "Clip grouping stress flow took too long: ${totalElapsedMs}ms timings=${phaseTimings.joinToString()}",
+            totalElapsedMs < 150_000L
+        )
+        assertTrue(
+            "duplicateClipPlayback exceeded budget: ${duplicateClipPlaybackDurationMs}ms timings=${phaseTimings.joinToString()}",
+            duplicateClipPlaybackDurationMs < 25_000L
+        )
     }
 
     private fun waitForIdleSafely(

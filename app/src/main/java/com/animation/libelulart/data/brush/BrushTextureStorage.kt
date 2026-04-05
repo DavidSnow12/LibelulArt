@@ -46,6 +46,13 @@ class BrushTextureStorage(context: Context) {
             .orEmpty()
     }
 
+    fun clearImportedTextures() {
+        textureDirectory()
+            .listFiles()
+            ?.filter { file -> file.isFile }
+            ?.forEach { it.delete() }
+    }
+
     private fun decodeScaledBitmap(sourceUri: Uri): Bitmap? {
         val bounds = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
@@ -129,6 +136,6 @@ class BrushTextureStorage(context: Context) {
 
     companion object {
         internal const val TEXTURE_DIRECTORY_NAME = "brush_textures"
-        internal const val MAX_TEXTURE_SIZE_PX = 256
+        internal const val MAX_TEXTURE_SIZE_PX = 512
     }
 }

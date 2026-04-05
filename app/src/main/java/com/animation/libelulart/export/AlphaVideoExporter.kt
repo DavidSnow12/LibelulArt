@@ -14,6 +14,30 @@ import java.nio.ByteBuffer
 
 class AlphaVideoExporter(private val context: Context) {
 
+    internal class FrameScratchBuffers {
+        private var argbPixels = IntArray(0)
+        private var encodedBytes = ByteArray(0)
+
+        fun argb(pixelCount: Int): IntArray {
+            if (argbPixels.size < pixelCount) {
+                argbPixels = IntArray(pixelCount)
+            }
+            return argbPixels
+        }
+
+        fun encoded(byteCount: Int): ByteArray {
+            if (encodedBytes.size < byteCount) {
+                encodedBytes = ByteArray(byteCount)
+            }
+            return encodedBytes
+        }
+    }
+
+    internal data class EncodedFrameBytes(
+        val bytes: ByteArray,
+        val size: Int
+    )
+
     fun export(request: ExportRequest, frames: List<Bitmap>): ExportResult {
         if (frames.isEmpty()) {
             return ExportResult(success = false, errorMessage = "No hay frames para exportar")
@@ -125,6 +149,7 @@ class AlphaVideoExporter(private val context: Context) {
         val muxer = MediaMuxer(fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         var codecStarted = false
         var muxerStarted = false
+        val scratchBuffers = FrameScratchBuffers()
 
         try {
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, width, height).apply {
@@ -153,8 +178,8 @@ class AlphaVideoExporter(private val context: Context) {
                         targetHeight = height
                     )
 
-                    val bytes = try {
-                        toEncodedColorBytes(normalizedFrame, colorFormat)
+                    val encodedFrame = try {
+                        toEncodedColorBytes(normalizedFrame, colorFormat, scratchBuffers)
                     } finally {
                         if (normalizedFrame !== frames[frameIndex]) {
                             normalizedFrame.recycle()
@@ -163,9 +188,9 @@ class AlphaVideoExporter(private val context: Context) {
 
                     val inputBuffer = codec.getInputBuffer(inputIndex) ?: ByteBuffer.allocate(0)
                     inputBuffer.clear()
-                    inputBuffer.put(bytes)
+                    inputBuffer.put(encodedFrame.bytes, 0, encodedFrame.size)
                     val ptsUs = frameIndex * 1_000_000L / safeFps
-                    codec.queueInputBuffer(inputIndex, 0, bytes.size, ptsUs, 0)
+                    codec.queueInputBuffer(inputIndex, 0, encodedFrame.size, ptsUs, 0)
                     frameIndex++
                 }
 
@@ -256,18 +281,22 @@ class AlphaVideoExporter(private val context: Context) {
         return padded
     }
 
-    private fun toEncodedColorBytes(
+    internal fun toEncodedColorBytes(
         bitmap: Bitmap,
-        colorFormat: Int
-    ): ByteArray {
+        colorFormat: Int,
+        scratchBuffers: FrameScratchBuffers = FrameScratchBuffers()
+    ): EncodedFrameBytes {
         val width = bitmap.width
         val height = bitmap.height
-        val argb = IntArray(width * height)
+        val pixelCount = width * height
+        val argb = scratchBuffers.argb(pixelCount)
         bitmap.getPixels(argb, 0, width, 0, 0, width, height)
-        val out = ByteArray(width * height * 4)
+        val size = pixelCount * 4
+        val out = scratchBuffers.encoded(size)
         var offset = 0
 
-        argb.forEach { color ->
+        for (index in 0 until pixelCount) {
+            val color = argb[index]
             val a = (color ushr 24) and 0xFF
             val r = (color ushr 16) and 0xFF
             val g = (color ushr 8) and 0xFF
@@ -301,7 +330,7 @@ class AlphaVideoExporter(private val context: Context) {
             }
         }
 
-        return out
+        return EncodedFrameBytes(bytes = out, size = size)
     }
 
     private fun createProbeFrame(): Bitmap {

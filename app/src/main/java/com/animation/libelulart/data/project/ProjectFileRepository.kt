@@ -8,8 +8,17 @@ import android.graphics.Paint
 import androidx.compose.ui.graphics.ImageBitmap
 import com.animation.libelulart.export.WorkspaceCompositor
 import com.animation.libelulart.model.AnimationProject
+import com.animation.libelulart.model.AnimationClip
+import com.animation.libelulart.model.BrushEngineProfile
 import com.animation.libelulart.model.BrushSettings
 import com.animation.libelulart.model.BrushShape
+import com.animation.libelulart.model.BrushTextureApplicationMode
+import com.animation.libelulart.model.BrushTextureBlendMode
+import com.animation.libelulart.model.BrushStrokeIntervalMode
+import com.animation.libelulart.model.BrushTipAngleMode
+import com.animation.libelulart.model.BrushTipRepeatMethod
+import com.animation.libelulart.model.BrushTiltResponseProfile
+import com.animation.libelulart.model.ClipInstanceTransform
 import com.animation.libelulart.model.DEFAULT_CANVAS_COLOR
 import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.Frame
@@ -22,12 +31,18 @@ import com.animation.libelulart.model.Scene
 import com.animation.libelulart.model.SceneSelectionResolver
 import com.animation.libelulart.model.TiledLayerRaster
 import com.animation.libelulart.model.TimelineBlock
+import com.animation.libelulart.model.resolveBrushEngineProfile
 import com.animation.libelulart.export.ExportBackgroundMode
 import com.animation.libelulart.ui.preview.PreviewBitmapCache
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -45,6 +60,13 @@ data class ProjectSummary(
 )
 
 class ProjectFileRepository(private val context: Context) {
+
+    internal sealed class ProjectLoadResult {
+        data class Success(val project: AnimationProject) : ProjectLoadResult()
+        object Missing : ProjectLoadResult()
+        data class Corrupt(val cause: Throwable) : ProjectLoadResult()
+        data class IoFailure(val cause: Throwable) : ProjectLoadResult()
+    }
 
     private data class LegacyLayerPayload(
         val id: Long,
@@ -183,61 +205,35 @@ class ProjectFileRepository(private val context: Context) {
                 }
 
                 if (!projectDir.exists()) projectDir.mkdirs()
-                File(projectDir, PROJECT_JSON).writeText(projectJson.toString())
+                writeProjectJsonAtomically(File(projectDir, PROJECT_JSON), projectJson)
                 true
             }.getOrDefault(false)
         }
     }
 
     fun loadProject(projectId: String): AnimationProject? {
+        return when (val result = loadProjectResult(projectId)) {
+            is ProjectLoadResult.Success -> result.project
+            else -> null
+        }
+    }
+
+    internal fun loadProjectResult(projectId: String): ProjectLoadResult {
         return withProjectIoLock {
-            runCatching {
-                val projectDir = File(projectsRoot, projectId)
-                val jsonFile = File(projectDir, PROJECT_JSON)
-                if (!jsonFile.exists()) return@withProjectIoLock null
+            val projectDir = File(projectsRoot, projectId)
+            val jsonFile = File(projectDir, PROJECT_JSON)
+            if (!jsonFile.exists()) {
+                return@withProjectIoLock ProjectLoadResult.Missing
+            }
 
-                val obj = JSONObject(jsonFile.readText())
-                val geometry = geometryFromJson(obj)
-                val scenesArray = obj.optJSONArray("scenes") ?: JSONArray()
-                val scenes = mutableListOf<Scene>()
-                for (i in 0 until scenesArray.length()) {
-                    val sceneObj = scenesArray.getJSONObject(i)
-                    scenes.add(sceneFromJson(sceneObj, projectDir, geometry))
+            try {
+                ProjectLoadResult.Success(parseProject(jsonFile, projectDir))
+            } catch (error: Throwable) {
+                when (error) {
+                    is IOException -> ProjectLoadResult.IoFailure(error)
+                    else -> ProjectLoadResult.Corrupt(error)
                 }
-
-                val legacyBrushSettings = brushSettingsFromJson(obj.optJSONObject("brushSettings"))
-                val penToolSettings = brushSettingsFromJson(
-                    obj = obj.optJSONObject("penToolSettings"),
-                    fallback = legacyBrushSettings.copy(tool = DrawingTool.PEN)
-                )
-                val brushToolSettings = brushSettingsFromJson(
-                    obj = obj.optJSONObject("brushToolSettings"),
-                    fallback = legacyBrushSettings.copy(tool = DrawingTool.BRUSH)
-                )
-                val eraserToolSettings = brushSettingsFromJson(
-                    obj = obj.optJSONObject("eraserToolSettings"),
-                    fallback = legacyBrushSettings.copy(tool = DrawingTool.ERASER)
-                )
-
-                AnimationProject(
-                    id = obj.optLong("id", System.nanoTime()),
-                    name = obj.optString("name", "Proyecto"),
-                    scenes = if (scenes.isEmpty()) mutableListOf(Scene()) else scenes,
-                    activeSceneId = obj.optLong("activeSceneId").takeIf { it != 0L },
-                    fps = obj.optInt("fps", 8),
-                    canvasColor = obj.optInt("canvasColor", DEFAULT_CANVAS_COLOR),
-                    canvasWidth = geometry.canvasWidth,
-                    canvasHeight = geometry.canvasHeight,
-                    workspaceWidth = geometry.workspaceWidth,
-                    workspaceHeight = geometry.workspaceHeight,
-                    stageLeft = geometry.stageLeft,
-                    stageTop = geometry.stageTop,
-                    brushSettings = legacyBrushSettings,
-                    penToolSettings = penToolSettings,
-                    brushToolSettings = brushToolSettings,
-                    eraserToolSettings = eraserToolSettings
-                )
-            }.getOrNull()
+            }
         }
     }
 
@@ -254,30 +250,14 @@ class ProjectFileRepository(private val context: Context) {
     }
 
     fun renameProject(projectId: String, newName: String): Boolean {
-        return withProjectIoLock {
-            runCatching {
-                val projectDir = File(projectsRoot, projectId)
-                val jsonFile = File(projectDir, PROJECT_JSON)
-                if (!jsonFile.exists()) return@withProjectIoLock false
-                val obj = JSONObject(jsonFile.readText())
-                obj.put("name", newName)
-                jsonFile.writeText(obj.toString())
-                true
-            }.getOrDefault(false)
+        return updateProjectJson(projectId) { obj ->
+            obj.put("name", newName)
         }
     }
 
     fun updateProjectFps(projectId: String, fps: Int): Boolean {
-        return withProjectIoLock {
-            runCatching {
-                val projectDir = File(projectsRoot, projectId)
-                val jsonFile = File(projectDir, PROJECT_JSON)
-                if (!jsonFile.exists()) return@withProjectIoLock false
-                val obj = JSONObject(jsonFile.readText())
-                obj.put("fps", fps)
-                jsonFile.writeText(obj.toString())
-                true
-            }.getOrDefault(false)
+        return updateProjectJson(projectId) { obj ->
+            obj.put("fps", fps)
         }
     }
 
@@ -287,18 +267,10 @@ class ProjectFileRepository(private val context: Context) {
         fps: Int,
         canvasColor: Int
     ): Boolean {
-        return withProjectIoLock {
-            runCatching {
-                val projectDir = File(projectsRoot, projectId)
-                val jsonFile = File(projectDir, PROJECT_JSON)
-                if (!jsonFile.exists()) return@withProjectIoLock false
-                val obj = JSONObject(jsonFile.readText())
-                obj.put("name", name)
-                obj.put("fps", fps)
-                obj.put("canvasColor", canvasColor)
-                jsonFile.writeText(obj.toString())
-                true
-            }.getOrDefault(false)
+        return updateProjectJson(projectId) { obj ->
+            obj.put("name", name)
+            obj.put("fps", fps)
+            obj.put("canvasColor", canvasColor)
         }
     }
 
@@ -306,7 +278,11 @@ class ProjectFileRepository(private val context: Context) {
         return withProjectIoLock {
             val dir = File(projectsRoot, projectId)
             if (!dir.exists()) return@withProjectIoLock false
-            dir.deleteRecursively()
+            val deleted = deleteRecursivelyVerified(dir)
+            if (deleted && getLastOpenedProjectId() == projectId) {
+                prefs.edit().remove(KEY_LAST_PROJECT_ID).apply()
+            }
+            deleted
         }
     }
 
@@ -340,7 +316,44 @@ class ProjectFileRepository(private val context: Context) {
             put("timeIndex", block.timeIndex)
             put("laneIndex", block.laneIndex)
             put("zOrder", block.zOrder)
+            put("clipDurationUnitsOverride", block.clipDurationUnitsOverride ?: JSONObject.NULL)
+            put("instanceTransform", clipInstanceTransformToJson(block.instanceTransform))
             put("frame", frameToJson(block.frame, sceneIndex, blockIndex, framesDir, project))
+            put("clip", block.clip?.let { clip ->
+                clipToJson(
+                    clip = clip,
+                    sceneIndex = sceneIndex,
+                    blockIndex = blockIndex,
+                    framesDir = framesDir,
+                    project = project
+                )
+            } ?: JSONObject.NULL)
+        }
+    }
+
+    private fun clipToJson(
+        clip: AnimationClip,
+        sceneIndex: Int,
+        blockIndex: Int,
+        framesDir: File,
+        project: AnimationProject
+    ): JSONObject {
+        return JSONObject().apply {
+            put("id", clip.id)
+            put("name", clip.name)
+            put("blocks", JSONArray().apply {
+                clip.blocks.forEachIndexed { nestedIndex, nestedBlock ->
+                    put(
+                        blockToJson(
+                            block = nestedBlock,
+                            sceneIndex = sceneIndex,
+                            blockIndex = (blockIndex * 1000) + nestedIndex + 1,
+                            framesDir = framesDir,
+                            project = project
+                        )
+                    )
+                }
+            })
         }
     }
 
@@ -489,13 +502,30 @@ class ProjectFileRepository(private val context: Context) {
     }
 
     private fun blockFromJson(obj: JSONObject, projectDir: File, geometry: ProjectGeometry): TimelineBlock {
+        val clipJson = obj.optJSONObject("clip")
         return TimelineBlock(
             id = obj.optLong("id", System.nanoTime()),
             name = obj.optString("name", "Frame"),
             timeIndex = obj.optInt("timeIndex", 0).coerceAtLeast(0),
             laneIndex = obj.optInt("laneIndex", 0).coerceAtLeast(0),
             zOrder = obj.optInt("zOrder", obj.optInt("laneIndex", 0)),
-            frame = frameFromJson(obj.optJSONObject("frame") ?: JSONObject(), projectDir, geometry)
+            frame = frameFromJson(obj.optJSONObject("frame") ?: JSONObject(), projectDir, geometry),
+            clip = clipJson?.let { clipFromJson(it, projectDir, geometry) },
+            clipDurationUnitsOverride = obj.optInt("clipDurationUnitsOverride").takeIf { it > 0 },
+            instanceTransform = clipInstanceTransformFromJson(obj.optJSONObject("instanceTransform"))
+        )
+    }
+
+    private fun clipFromJson(obj: JSONObject, projectDir: File, geometry: ProjectGeometry): AnimationClip {
+        val blocksArray = obj.optJSONArray("blocks") ?: JSONArray()
+        val blocks = mutableListOf<TimelineBlock>()
+        for (index in 0 until blocksArray.length()) {
+            blocks += blockFromJson(blocksArray.getJSONObject(index), projectDir, geometry)
+        }
+        return AnimationClip(
+            id = obj.optLong("id", System.nanoTime()),
+            name = obj.optString("name", "Clip"),
+            blocks = blocks
         )
     }
 
@@ -678,6 +708,9 @@ class ProjectFileRepository(private val context: Context) {
             put("color", settings.color)
             put("size", settings.size)
             put("opacity", settings.opacity)
+            put("flow", settings.flow)
+            put("hardness", settings.hardness)
+            put("textureStrength", settings.textureStrength)
             put("tool", settings.tool.name)
             put("pressureSizeEnabled", settings.pressureSizeEnabled)
             put("pressureOpacityEnabled", settings.pressureOpacityEnabled)
@@ -686,6 +719,25 @@ class ProjectFileRepository(private val context: Context) {
             put("shape", settings.shape.name)
             put("spacing", settings.spacing)
             put("customTexturePath", settings.customTexturePath)
+            put("brushTipReference", settings.brushTipReference)
+            put("paperTextureReference", settings.paperTextureReference)
+            put("textureApplicationMode", settings.textureApplicationMode.name)
+            put("textureBlendMode", settings.textureBlendMode.name)
+            put("tipDensity", settings.tipDensity)
+            put("tiltResponseProfile", settings.tiltResponseProfile.name)
+            put("adjustDensityByGap", settings.adjustDensityByGap)
+            put("textureDensity", settings.textureDensity)
+            put("textureEmphasizeDensity", settings.textureEmphasizeDensity)
+            put("textureBrightness", settings.textureBrightness)
+            put("textureContrast", settings.textureContrast)
+            put("textureScaleRatio", settings.textureScaleRatio)
+            put("textureRotationAngle", settings.textureRotationAngle)
+            put("strokeIntervalMode", settings.strokeIntervalMode.name)
+            put("fixedStrokeInterval", settings.fixedStrokeInterval)
+            put("continuousSpraying", settings.continuousSpraying)
+            put("tipAngleMode", settings.tipAngleMode.name)
+            put("tipRepeatMethod", settings.tipRepeatMethod.name)
+            put("engineProfile", settings.engineProfile.name)
         }
     }
 
@@ -698,10 +750,38 @@ class ProjectFileRepository(private val context: Context) {
             .getOrDefault(fallback.tool)
         val shape = runCatching { BrushShape.valueOf(obj.optString("shape", BrushShape.ROUND.name)) }
             .getOrDefault(fallback.shape)
+        val textureApplicationMode = obj.optString("textureApplicationMode").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { BrushTextureApplicationMode.valueOf(raw) }.getOrNull()
+        } ?: fallback.textureApplicationMode
+        val textureBlendMode = obj.optString("textureBlendMode").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { BrushTextureBlendMode.valueOf(raw) }.getOrNull()
+        } ?: fallback.textureBlendMode
+        val tiltResponseProfile = obj.optString("tiltResponseProfile").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { BrushTiltResponseProfile.valueOf(raw) }.getOrNull()
+        } ?: fallback.tiltResponseProfile
+        val strokeIntervalMode = obj.optString("strokeIntervalMode").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { BrushStrokeIntervalMode.valueOf(raw) }.getOrNull()
+        } ?: fallback.strokeIntervalMode
+        val tipAngleMode = obj.optString("tipAngleMode").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { BrushTipAngleMode.valueOf(raw) }.getOrNull()
+        } ?: fallback.tipAngleMode
+        val tipRepeatMethod = obj.optString("tipRepeatMethod").takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { BrushTipRepeatMethod.valueOf(raw) }.getOrNull()
+        } ?: fallback.tipRepeatMethod
+        val engineProfile = resolveBrushEngineProfile(
+            engineProfile = obj.optString("engineProfile").takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { BrushEngineProfile.valueOf(raw) }.getOrNull()
+            },
+            tool = tool,
+            shape = shape
+        )
         return BrushSettings(
             color = obj.optInt("color", fallback.color),
             size = obj.optDouble("size", fallback.size.toDouble()).toFloat(),
             opacity = obj.optDouble("opacity", fallback.opacity.toDouble()).toFloat(),
+            flow = obj.optDouble("flow", fallback.flow.toDouble()).toFloat(),
+            hardness = obj.optDouble("hardness", fallback.hardness.toDouble()).toFloat(),
+            textureStrength = obj.optDouble("textureStrength", fallback.textureStrength.toDouble()).toFloat(),
             tool = tool,
             pressureSizeEnabled = obj.optBoolean("pressureSizeEnabled", fallback.pressureSizeEnabled),
             pressureOpacityEnabled = obj.optBoolean("pressureOpacityEnabled", fallback.pressureOpacityEnabled),
@@ -709,17 +789,175 @@ class ProjectFileRepository(private val context: Context) {
             smoothing = obj.optDouble("smoothing", fallback.smoothing.toDouble()).toFloat(),
             shape = shape,
             spacing = obj.optDouble("spacing", fallback.spacing.toDouble()).toFloat(),
-            customTexturePath = obj.optString("customTexturePath").takeIf { it.isNotBlank() } ?: fallback.customTexturePath
+            customTexturePath = obj.optString("customTexturePath").takeIf { it.isNotBlank() } ?: fallback.customTexturePath,
+            brushTipReference = obj.optString("brushTipReference").takeIf { it.isNotBlank() } ?: fallback.brushTipReference,
+            paperTextureReference = obj.optString("paperTextureReference").takeIf { it.isNotBlank() } ?: fallback.paperTextureReference,
+            textureApplicationMode = textureApplicationMode,
+            textureBlendMode = textureBlendMode,
+            tipDensity = obj.optDouble("tipDensity", fallback.tipDensity.toDouble()).toFloat(),
+            tiltResponseProfile = tiltResponseProfile,
+            adjustDensityByGap = obj.optBoolean("adjustDensityByGap", fallback.adjustDensityByGap),
+            textureDensity = obj.optDouble("textureDensity", fallback.textureDensity.toDouble()).toFloat(),
+            textureEmphasizeDensity = obj.optBoolean("textureEmphasizeDensity", fallback.textureEmphasizeDensity),
+            textureBrightness = obj.optDouble("textureBrightness", fallback.textureBrightness.toDouble()).toFloat(),
+            textureContrast = obj.optDouble("textureContrast", fallback.textureContrast.toDouble()).toFloat(),
+            textureScaleRatio = obj.optDouble("textureScaleRatio", fallback.textureScaleRatio.toDouble()).toFloat(),
+            textureRotationAngle = obj.optDouble("textureRotationAngle", fallback.textureRotationAngle.toDouble()).toFloat(),
+            strokeIntervalMode = strokeIntervalMode,
+            fixedStrokeInterval = obj.optDouble("fixedStrokeInterval", fallback.fixedStrokeInterval.toDouble()).toFloat(),
+            continuousSpraying = obj.optBoolean("continuousSpraying", fallback.continuousSpraying),
+            tipAngleMode = tipAngleMode,
+            tipRepeatMethod = tipRepeatMethod,
+            engineProfile = engineProfile
+        )
+    }
+
+    private fun clipInstanceTransformToJson(transform: ClipInstanceTransform): JSONObject {
+        return JSONObject().apply {
+            put("translationX", transform.translationX)
+            put("translationY", transform.translationY)
+            put("scaleX", transform.scaleX)
+            put("scaleY", transform.scaleY)
+            put("rotationDegrees", transform.rotationDegrees)
+            put("pivotX", transform.pivotX)
+            put("pivotY", transform.pivotY)
+            put("deformQuad", JSONArray().apply {
+                transform.deformQuad.forEach(::put)
+            })
+        }
+    }
+
+    private fun clipInstanceTransformFromJson(obj: JSONObject?): ClipInstanceTransform {
+        if (obj == null) return ClipInstanceTransform()
+        val deformQuad = buildList {
+            val values = obj.optJSONArray("deformQuad") ?: JSONArray()
+            for (index in 0 until values.length()) {
+                add(values.optDouble(index).toFloat())
+            }
+        }
+        return ClipInstanceTransform(
+            translationX = obj.optDouble("translationX", 0.0).toFloat(),
+            translationY = obj.optDouble("translationY", 0.0).toFloat(),
+            scaleX = obj.optDouble("scaleX", 1.0).toFloat(),
+            scaleY = obj.optDouble("scaleY", 1.0).toFloat(),
+            rotationDegrees = obj.optDouble("rotationDegrees", 0.0).toFloat(),
+            pivotX = obj.optDouble("pivotX", 0.5).toFloat(),
+            pivotY = obj.optDouble("pivotY", 0.5).toFloat(),
+            deformQuad = deformQuad
         )
     }
 
     private companion object {
         const val KEY_LAST_PROJECT_ID = "last_project_id"
         const val PROJECT_JSON = "project.json"
+        const val PROJECT_JSON_TMP_SUFFIX = ".tmp"
         private val sharedProjectIoLock = Any()
     }
 
     private inline fun <T> withProjectIoLock(action: () -> T): T = synchronized(sharedProjectIoLock, action)
+
+    private fun parseProject(jsonFile: File, projectDir: File): AnimationProject {
+        val obj = JSONObject(jsonFile.readText())
+        val geometry = geometryFromJson(obj)
+        val scenesArray = obj.optJSONArray("scenes") ?: JSONArray()
+        val scenes = mutableListOf<Scene>()
+        for (i in 0 until scenesArray.length()) {
+            val sceneObj = scenesArray.getJSONObject(i)
+            scenes.add(sceneFromJson(sceneObj, projectDir, geometry))
+        }
+
+        val legacyBrushSettings = brushSettingsFromJson(obj.optJSONObject("brushSettings"))
+        val penToolSettings = brushSettingsFromJson(
+            obj = obj.optJSONObject("penToolSettings"),
+            fallback = legacyBrushSettings.copy(tool = DrawingTool.PEN)
+        )
+        val brushToolSettings = brushSettingsFromJson(
+            obj = obj.optJSONObject("brushToolSettings"),
+            fallback = legacyBrushSettings.copy(tool = DrawingTool.BRUSH)
+        )
+        val eraserToolSettings = brushSettingsFromJson(
+            obj = obj.optJSONObject("eraserToolSettings"),
+            fallback = legacyBrushSettings.copy(tool = DrawingTool.ERASER)
+        )
+
+        return AnimationProject(
+            id = obj.optLong("id", System.nanoTime()),
+            name = obj.optString("name", "Proyecto"),
+            scenes = if (scenes.isEmpty()) mutableListOf(Scene()) else scenes,
+            activeSceneId = obj.optLong("activeSceneId").takeIf { it != 0L },
+            fps = obj.optInt("fps", 8),
+            canvasColor = obj.optInt("canvasColor", DEFAULT_CANVAS_COLOR),
+            canvasWidth = geometry.canvasWidth,
+            canvasHeight = geometry.canvasHeight,
+            workspaceWidth = geometry.workspaceWidth,
+            workspaceHeight = geometry.workspaceHeight,
+            stageLeft = geometry.stageLeft,
+            stageTop = geometry.stageTop,
+            brushSettings = legacyBrushSettings,
+            penToolSettings = penToolSettings,
+            brushToolSettings = brushToolSettings,
+            eraserToolSettings = eraserToolSettings
+        )
+    }
+
+    private fun updateProjectJson(projectId: String, transform: (JSONObject) -> Unit): Boolean {
+        return withProjectIoLock {
+            runCatching {
+                val projectDir = File(projectsRoot, projectId)
+                val jsonFile = File(projectDir, PROJECT_JSON)
+                if (!jsonFile.exists()) return@withProjectIoLock false
+                val obj = JSONObject(jsonFile.readText())
+                transform(obj)
+                writeProjectJsonAtomically(jsonFile, obj)
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun writeProjectJsonAtomically(targetFile: File, payload: JSONObject) {
+        val parentDir = targetFile.parentFile ?: throw IOException("Missing parent directory for ${targetFile.absolutePath}")
+        if (!parentDir.exists() && !parentDir.mkdirs()) {
+            throw IOException("Unable to create directory ${parentDir.absolutePath}")
+        }
+        val tempFile = File(parentDir, "${targetFile.name}$PROJECT_JSON_TMP_SUFFIX")
+        val bytes = payload.toString().toByteArray(StandardCharsets.UTF_8)
+        FileOutputStream(tempFile).use { output ->
+            output.write(bytes)
+            output.fd.sync()
+        }
+        replaceFileAtomically(tempFile, targetFile)
+    }
+
+    private fun replaceFileAtomically(tempFile: File, targetFile: File) {
+        try {
+            Files.move(
+                tempFile.toPath(),
+                targetFile.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(
+                tempFile.toPath(),
+                targetFile.toPath(),
+                StandardCopyOption.REPLACE_EXISTING
+            )
+        } finally {
+            if (tempFile.exists() && !tempFile.delete()) {
+                tempFile.deleteOnExit()
+            }
+        }
+    }
+
+    private fun deleteRecursivelyVerified(root: File): Boolean {
+        var success = true
+        root.walkBottomUp().forEach { file ->
+            if (!file.delete() && file.exists()) {
+                success = false
+            }
+        }
+        return success && !root.exists()
+    }
 
     private fun resolveActiveSceneName(
         scenesArray: JSONArray?,

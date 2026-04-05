@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import com.animation.libelulart.ui.UiTestTags
 import androidx.compose.ui.zIndex
 import com.animation.libelulart.model.TimelineBlock
+import com.animation.libelulart.model.isClipBlock
 import com.animation.libelulart.timeline.TimelineActiveInteraction
 import com.animation.libelulart.timeline.TimelineBoxSelectionSession
 import com.animation.libelulart.timeline.TimelineBlockPlacement
@@ -431,12 +432,28 @@ private fun TimelineHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = viewModel.project.name,
+            text = viewModel.getTimelineContextLabel(),
             color = TextPrimary,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f)
         )
+        if (viewModel.isEditingClip) {
+            TimelineHeaderActionChip(
+                label = "Salir clip",
+                testTag = UiTestTags.TIMELINE_EXIT_CLIP,
+                active = true,
+                onClick = viewModel::exitClip
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        } else if (viewModel.canEnterCurrentClip() && !selectionModeActive) {
+            TimelineHeaderActionChip(
+                label = "Entrar clip",
+                testTag = UiTestTags.TIMELINE_ENTER_CLIP,
+                onClick = viewModel::enterClip
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
         TimelineIconButton(
             icon = if (viewModel.isPlaying) TimelineIcons.Pause else TimelineIcons.Play,
             contentDescription = "Play",
@@ -510,6 +527,14 @@ private fun TimelineHeader(
                 onClick = viewModel::duplicateSelectedBlocks
             )
             Spacer(modifier = Modifier.width(6.dp))
+            if (viewModel.canConvertSelectionToClip()) {
+                TimelineHeaderActionChip(
+                    label = "Clip",
+                    testTag = UiTestTags.TIMELINE_CONVERT_CLIP,
+                    onClick = viewModel::convertSelectionToClip
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
             TimelineHeaderActionChip(
                 label = "Borrar",
                 testTag = UiTestTags.TIMELINE_DELETE_SELECTION,
@@ -935,7 +960,10 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
 
                         viewModel.clearStaleTimelineInteractionLock()
                         if (viewModel.activeTimelineInteraction != TimelineActiveInteraction.NONE) {
-                            return@awaitEachGesture
+                            viewModel.forceEndTimelineInteraction()
+                            if (viewModel.activeTimelineInteraction != TimelineActiveInteraction.NONE) {
+                                return@awaitEachGesture
+                            }
                         }
 
                         var moved = false
@@ -1166,8 +1194,12 @@ private fun TimelineSurface(
             )
         }
     }
+    val freezeTimelinePreviewUpdates = viewModel.isPlaying || viewModel.timelineScrubSession != null
 
-    LaunchedEffect(visiblePreviewRequests) {
+    LaunchedEffect(visiblePreviewRequests, freezeTimelinePreviewUpdates) {
+        if (freezeTimelinePreviewUpdates) {
+            return@LaunchedEffect
+        }
         val activeBlockIds = visiblePreviewRequests.mapTo(linkedSetOf()) { it.blockId }
         previewImages.keys
             .filter { blockId -> !activeBlockIds.contains(blockId) }
@@ -1344,7 +1376,10 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                         }
                         if (viewModel.isTimelineRangeMode) {
                             if (viewModel.activeTimelineInteraction != TimelineActiveInteraction.NONE) {
-                                return@awaitEachGesture
+                                viewModel.forceEndTimelineInteraction()
+                                if (viewModel.activeTimelineInteraction != TimelineActiveInteraction.NONE) {
+                                    return@awaitEachGesture
+                                }
                             }
                             var moved = false
                             while (true) {
@@ -1379,14 +1414,14 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                 viewModel.isTimelineSelectionMode &&
                                 shouldShowBlockResizeHandle(viewModel = viewModel, blockId = hit.blockId)
                             ) {
-                                max(baseGripWidthPx, hit.widthPx * 0.34f)
-                                    .coerceAtMost(hit.widthPx.coerceAtLeast(0f))
+                                max(baseGripWidthPx, hit.widthPx * 0.18f)
+                                    .coerceAtMost((baseGripWidthPx + 26f).coerceAtMost(hit.widthPx.coerceAtLeast(0f)))
                             } else {
                                 baseGripWidthPx
                             }
                         } ?: 0f
                         val isResizeGripCandidate = downHit != null &&
-                            shouldShowBlockResizeHandle(
+                            canStartBlockResize(
                                 viewModel = viewModel,
                                 blockId = downHit.blockId
                             ) &&
@@ -1398,6 +1433,18 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                             )
 
                         if (isResizeGripCandidate) {
+                            if (
+                                viewModel.activeTimelineInteraction != TimelineActiveInteraction.NONE &&
+                                viewModel.activeTimelineInteraction != TimelineActiveInteraction.BLOCK_RESIZE
+                            ) {
+                                viewModel.forceEndTimelineInteraction()
+                                if (
+                                    viewModel.activeTimelineInteraction != TimelineActiveInteraction.NONE &&
+                                    viewModel.activeTimelineInteraction != TimelineActiveInteraction.BLOCK_RESIZE
+                                ) {
+                                    return@awaitEachGesture
+                                }
+                            }
                             if (
                                 viewModel.activeTimelineInteraction != TimelineActiveInteraction.NONE &&
                                 viewModel.activeTimelineInteraction != TimelineActiveInteraction.BLOCK_RESIZE
@@ -1420,6 +1467,7 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                             abs(horizontalDelta) >= resizeDragThresholdPx &&
                                             abs(horizontalDelta) >= verticalDelta
                                         ) {
+                                            viewModel.focusBlockForTimelineInteraction(downHit.blockId)
                                             if (!viewModel.beginBlockResize(
                                                     blockId = downHit.blockId,
                                                     startTimeIndex = downHit.placement.timeIndex,
@@ -1474,8 +1522,12 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                     change.consume()
                                 }
                             } finally {
-                                if (resizeStarted && viewModel.timelineResizeSession?.blockId == downHit.blockId) {
-                                    viewModel.endBlockResize()
+                                if (resizeStarted) {
+                                    if (viewModel.timelineResizeSession != null) {
+                                        viewModel.endBlockResize()
+                                    } else {
+                                        viewModel.clearStaleTimelineInteractionLock()
+                                    }
                                 }
                             }
                             return@awaitEachGesture
@@ -1487,7 +1539,10 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
 
                         if (downHit != null) {
                             if (viewModel.activeTimelineInteraction != TimelineActiveInteraction.NONE) {
-                                return@awaitEachGesture
+                                viewModel.forceEndTimelineInteraction()
+                                if (viewModel.activeTimelineInteraction != TimelineActiveInteraction.NONE) {
+                                    return@awaitEachGesture
+                                }
                             }
 
                             val pointerOffsetInBlock = Offset(
@@ -1495,7 +1550,67 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                 y = (downContentY - downHit.topPx).coerceIn(0f, downHit.heightPx)
                             )
                             if (viewModel.isTimelineSelectionMode) {
-                                val wasSelectedAtDown = viewModel.isBlockSelected(downHit.blockId)
+                                val selectedAtDown = viewModel.isBlockSelected(downHit.blockId)
+                                // Immediately focus the block on touch-down for responsive feel
+                                if (!selectedAtDown) {
+                                    viewModel.selectOnlyBlock(downHit.blockId)
+                                }
+                                // If selectOnlyBlock exited selection mode (non-clip block),
+                                // fall through to the normal drag handler below
+                                if (!viewModel.isTimelineSelectionMode) {
+                                    // Re-run from the normal (non-selection) path
+                                    if (!viewModel.beginBlockDrag(downHit.blockId, pointerOffsetInBlock)) {
+                                        viewModel.clearStaleTimelineInteractionLock()
+                                        if (!viewModel.beginBlockDrag(downHit.blockId, pointerOffsetInBlock)) {
+                                            return@awaitEachGesture
+                                        }
+                                    }
+                                    viewModel.focusBlockForTimelineInteraction(downHit.blockId)
+                                    var didMoveNormal = false
+                                    try {
+                                        down.consume()
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                            if (!change.pressed) break
+                                            if (event.changes.count { it.pressed } >= 2) break
+                                            var liveViewport = currentViewportProvider()
+                                            val autoScroll = TimelineLayoutEngine.computeAutoScrollDelta(
+                                                pointerViewportX = change.position.x,
+                                                pointerViewportY = change.position.y,
+                                                viewportWidthPx = viewportWidthPx,
+                                                viewportHeightPx = viewportHeightPx,
+                                                edgeThresholdPx = autoScrollEdgePx,
+                                                maxStepPx = autoScrollStepPx,
+                                                allowVertical = true
+                                            )
+                                            if (autoScroll != Offset.Zero) {
+                                                viewModel.updateTimelineViewport(
+                                                    scrollX = liveViewport.scrollX + autoScroll.x,
+                                                    scrollY = liveViewport.scrollY + autoScroll.y,
+                                                    zoom = liveViewport.zoom
+                                                )
+                                                liveViewport = currentViewportProvider()
+                                            }
+                                            val liveRenderOffsetX = currentRenderOffsetXProvider()
+                                            val pointerContentX = liveViewport.scrollX + change.position.x - liveRenderOffsetX
+                                            val pointerContentY = liveViewport.scrollY + change.position.y
+                                            val targetLeft = pointerContentX - pointerOffsetInBlock.x
+                                            val targetTop = pointerContentY - pointerOffsetInBlock.y
+                                            val targetSlot = TimelineLayoutEngine.blockSlotFromContentX(targetLeft, geometry)
+                                            val targetLane = TimelineLayoutEngine.laneFromContentY(targetTop, geometry)
+                                            viewModel.updateBlockDrag(pointerTimeSlot = targetSlot, pointerLane = targetLane, hoveredTargetBlockId = null)
+                                            if (!didMoveNormal && (change.position - startViewportPosition).getDistance() > 2f) didMoveNormal = true
+                                            if (autoScroll != Offset.Zero) didMoveNormal = true
+                                            change.consume()
+                                        }
+                                    } finally {
+                                        if (viewModel.timelineDragSession != null || viewModel.activeTimelineInteraction == TimelineActiveInteraction.BLOCK_DRAG) {
+                                            if (didMoveNormal) viewModel.endBlockDrag() else { viewModel.cancelBlockDrag(); viewModel.selectBlock(downHit.blockId) }
+                                        }
+                                    }
+                                    return@awaitEachGesture
+                                }
                                 var didMove = false
                                 var dragStarted = false
                                 try {
@@ -1509,7 +1624,7 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                         }
 
                                         val movementDistance = (change.position - startViewportPosition).getDistance()
-                                        if (wasSelectedAtDown && !dragStarted && movementDistance > 2f) {
+                                        if (!dragStarted && movementDistance > 2f) {
                                             if (!viewModel.beginMultiBlockDrag(downHit.blockId, pointerOffsetInBlock)) {
                                                 break
                                             }
@@ -1548,29 +1663,31 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                         }
                                     }
                                 } finally {
-                                    val activeDragBlock = viewModel.timelineDragSession?.anchorBlockId
-                                    if (dragStarted && activeDragBlock == downHit.blockId) {
+                                    if (dragStarted) {
                                         if (didMove) {
                                             viewModel.endMultiBlockDrag()
                                         } else {
                                             viewModel.cancelMultiBlockDrag()
                                         }
                                     } else if (!dragStarted) {
-                                        viewModel.toggleBlockSelection(downHit.blockId)
-                                        if (viewModel.isBlockSelected(downHit.blockId)) {
-                                            viewModel.selectBlock(downHit.blockId)
+                                        if (selectedAtDown) {
+                                            // Tapping already-selected block deselects it
+                                            viewModel.toggleBlockSelection(downHit.blockId)
                                         }
+                                        // If not selectedAtDown, selectOnlyBlock was already called above
                                     }
                                 }
                                 return@awaitEachGesture
                             }
+                            // Immediately select the block on touch-down for responsive feel
+                            viewModel.selectBlock(downHit.blockId)
                             if (!viewModel.beginBlockDrag(downHit.blockId, pointerOffsetInBlock)) {
                                 viewModel.clearStaleTimelineInteractionLock()
                                 if (!viewModel.beginBlockDrag(downHit.blockId, pointerOffsetInBlock)) {
                                     return@awaitEachGesture
                                 }
                             }
-                            viewModel.selectBlock(downHit.blockId)
+                            viewModel.focusBlockForTimelineInteraction(downHit.blockId)
                             var didMove = false
                             try {
                                 down.consume()
@@ -1624,8 +1741,7 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                     change.consume()
                                 }
                             } finally {
-                                val activeDragBlock = viewModel.timelineDragSession?.draggedBlockId
-                                if (activeDragBlock == downHit.blockId) {
+                                if (viewModel.timelineDragSession != null || viewModel.activeTimelineInteraction == TimelineActiveInteraction.BLOCK_DRAG) {
                                     if (didMove) {
                                         viewModel.endBlockDrag()
                                     } else {
@@ -1638,7 +1754,10 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                         }
 
                         if (viewModel.activeTimelineInteraction != TimelineActiveInteraction.NONE) {
-                            return@awaitEachGesture
+                            viewModel.forceEndTimelineInteraction()
+                            if (viewModel.activeTimelineInteraction != TimelineActiveInteraction.NONE) {
+                                return@awaitEachGesture
+                            }
                         }
 
                         if (viewModel.isTimelineSelectionMode) {
@@ -1909,6 +2028,7 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
             Canvas(modifier = Modifier.fillMaxSize()) {
                 placements.forEach { placement ->
                     val block = blocksById[placement.blockId] ?: return@forEach
+                    val isClipBlock = block.isClipBlock()
                     val durationUnits = viewModel.getBlockDurationUnits(block.id).coerceAtLeast(1)
                     val blockLeftPx = geometry.paddingPx +
                         (placement.timeIndex * geometry.slotWidthPx) -
@@ -1917,7 +2037,7 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                     val blockTopPx = geometry.paddingPx +
                         (placement.laneIndex * (rowHeightPx + rowSpacingPx)) -
                         viewport.scrollY
-                    val isFocused = viewModel.currentBlockId == placement.blockId
+                    val isFocused = viewModel.getTimelineFocusedBlockId() == placement.blockId
                     val isSelected = if (viewModel.isTimelineSelectionMode) {
                         viewModel.isBlockSelected(placement.blockId)
                     } else {
@@ -1935,7 +2055,12 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                         if (showResizeHandle) resizeHitWidthPx else 0f
                     val previewBottomPx = blockTopPx + rowHeightPx - previewContentInsetPx
                     drawRect(
-                        color = if (isActive) Color(0xFF3A3A3C) else Color(0xFF2C2C2E),
+                        color = when {
+                            isClipBlock && isActive -> Color(0xFF344652)
+                            isClipBlock -> Color(0xFF26323A)
+                            isActive -> Color(0xFF3A3A3C)
+                            else -> Color(0xFF2C2C2E)
+                        },
                         topLeft = Offset(blockLeftPx, blockTopPx),
                         size = Size(blockWidthPx, rowHeightPx)
                     )
@@ -1956,9 +2081,15 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                 bottom = previewLayout.clipBottomPx
                             ) {
                                 drawRoundRect(
-                                    color = Color.White.copy(
-                                        alpha = if (detailMode == TimelineDetailMode.COMPACT) 0.05f else 0.08f
-                                    ),
+                                    color = if (isClipBlock) {
+                                        Color(0xFF64D2FF).copy(
+                                            alpha = if (detailMode == TimelineDetailMode.COMPACT) 0.10f else 0.14f
+                                        )
+                                    } else {
+                                        Color.White.copy(
+                                            alpha = if (detailMode == TimelineDetailMode.COMPACT) 0.05f else 0.08f
+                                        )
+                                    },
                                     topLeft = Offset(previewLayout.cardLeftPx, previewLayout.cardTopPx),
                                     size = Size(previewLayout.cardWidthPx, previewLayout.cardHeightPx),
                                     cornerRadius = CornerRadius(4f, 4f)
@@ -1978,6 +2109,29 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                     )
                                 }
                             }
+                        }
+                    }
+                    if (isClipBlock) {
+                        val clipBadgeHeightPx = if (detailMode == TimelineDetailMode.COMPACT) 14f else 16f
+                        val clipBadgeWidthPx = 34f
+                        val clipBadgeLeftPx = (blockLeftPx + 6f).coerceAtMost(blockLeftPx + blockWidthPx - clipBadgeWidthPx - 4f)
+                        val clipBadgeTopPx = (blockTopPx + 6f).coerceAtMost(blockTopPx + rowHeightPx - clipBadgeHeightPx - 4f)
+                        if (clipBadgeWidthPx + 10f < blockWidthPx) {
+                            drawRoundRect(
+                                color = Color(0xFF64D2FF).copy(alpha = 0.20f),
+                                topLeft = Offset(clipBadgeLeftPx, clipBadgeTopPx),
+                                size = Size(clipBadgeWidthPx, clipBadgeHeightPx),
+                                cornerRadius = CornerRadius(clipBadgeHeightPx * 0.5f, clipBadgeHeightPx * 0.5f)
+                            )
+                            drawContext.canvas.nativeCanvas.drawText(
+                                "CLIP",
+                                clipBadgeLeftPx + (clipBadgeWidthPx * 0.5f),
+                                clipBadgeTopPx + (clipBadgeHeightPx * 0.7f),
+                                dragLaneBadgeTextPaint.apply {
+                                    color = android.graphics.Color.argb(168, 223, 244, 255)
+                                }
+                            )
+                            dragLaneBadgeTextPaint.color = android.graphics.Color.argb(128, 255, 255, 255)
                         }
                     }
                     if (activeDragSession != null && placement.blockId == activeDragSession.anchorBlockId) {
@@ -2000,7 +2154,11 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                         )
                     }
                     drawRect(
-                        color = if (isActive) Color(0xFFFF2D55) else Color(0xFF48484A),
+                        color = when {
+                            isActive -> Color(0xFFFF2D55)
+                            isClipBlock -> Color(0xFF64D2FF).copy(alpha = 0.82f)
+                            else -> Color(0xFF48484A)
+                        },
                         topLeft = Offset(blockLeftPx, blockTopPx),
                         size = Size(blockWidthPx, rowHeightPx),
                         style = Stroke(width = if (isActive) 3f else 2f)
@@ -2436,9 +2594,16 @@ private fun shouldShowBlockResizeHandle(
     viewModel: AnimationViewModel,
     blockId: Long
 ): Boolean {
-    val activeBlockId = viewModel.currentBlockId ?: return false
+    val activeBlockId = viewModel.getTimelineFocusedBlockId() ?: return false
     if (activeBlockId != blockId) return false
     return !viewModel.isTimelineSelectionMode || viewModel.isBlockSelected(blockId)
+}
+
+private fun canStartBlockResize(
+    viewModel: AnimationViewModel,
+    blockId: Long
+): Boolean {
+    return true
 }
 
 private fun calculatePointerCentroid(points: Collection<Offset>): Offset {

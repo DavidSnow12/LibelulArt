@@ -3,6 +3,7 @@ package com.animation.libelulart.viewmodel
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
@@ -12,6 +13,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
@@ -25,13 +27,17 @@ import com.animation.libelulart.data.brush.BrushPreviewKind
 import com.animation.libelulart.data.brush.BrushPreviewSpec
 import com.animation.libelulart.data.brush.BrushPresetThumbnailStorage
 import com.animation.libelulart.data.brush.BrushTextureCatalog
+import com.animation.libelulart.data.brush.BrushTextureFavoritesRepository
 import com.animation.libelulart.data.brush.BrushTextureStorage
 import com.animation.libelulart.data.brush.BrushTextureThumbnailStorage
+import com.animation.libelulart.data.brush.sanitizeBrushSize
 import com.animation.libelulart.data.project.ProjectFileRepository
 import com.animation.libelulart.data.project.ProjectSummary
 import com.animation.libelulart.export.AlphaVideoCapability
 import com.animation.libelulart.export.AlphaVideoCapabilityProbe
 import com.animation.libelulart.export.AnimationExporter
+import com.animation.libelulart.export.ClipRenderCache
+import com.animation.libelulart.export.ClipRenderOutputMode
 import com.animation.libelulart.export.ExportFormat
 import com.animation.libelulart.export.ExportSceneScope
 import com.animation.libelulart.export.ExportRequestValidator
@@ -39,14 +45,29 @@ import com.animation.libelulart.export.FrameRenderUtils
 import com.animation.libelulart.export.ExportRequest
 import com.animation.libelulart.export.PendingExportRequest
 import com.animation.libelulart.export.PreparedExportRequest
+import com.animation.libelulart.export.SceneFrameStageCacheKey
 import com.animation.libelulart.export.WorkspaceCompositor
 import com.animation.libelulart.model.AnimationProject
+import com.animation.libelulart.model.AnimationClip
+import com.animation.libelulart.model.BrushEngineProfile
 import com.animation.libelulart.model.BrushPreset
 import com.animation.libelulart.model.BrushBrowserCategory
+import com.animation.libelulart.model.BrushLibraryLayoutMode
 import com.animation.libelulart.model.BrushShape
 import com.animation.libelulart.model.BrushSettings
+import com.animation.libelulart.model.BrushStrokeIntervalMode
+import com.animation.libelulart.model.BrushTipAngleMode
+import com.animation.libelulart.model.BrushTipRepeatMethod
+import com.animation.libelulart.model.BrushTextureApplicationMode
+import com.animation.libelulart.model.BrushTextureBlendMode
+import com.animation.libelulart.model.BrushTiltResponseProfile
 import com.animation.libelulart.model.BrushTextureEntry
+import com.animation.libelulart.model.BrushToolGroup
 import com.animation.libelulart.model.browserCategory
+import com.animation.libelulart.model.resolveBrushEngineProfile
+import com.animation.libelulart.model.resolvedToolGroup
+import com.animation.libelulart.model.toBrowserCategory
+import com.animation.libelulart.model.toToolGroup
 import com.animation.libelulart.model.CanvasSelectionAction
 import com.animation.libelulart.model.CanvasSelectionActionRequest
 import com.animation.libelulart.model.CanvasSelectionHandleLayout
@@ -55,6 +76,7 @@ import com.animation.libelulart.model.CanvasSelectionTransformMode
 import com.animation.libelulart.model.DEFAULT_CANVAS_COLOR
 import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.Frame
+import com.animation.libelulart.model.ClipInstanceTransform
 import com.animation.libelulart.model.LayerBitmapSource
 import com.animation.libelulart.model.LayerTileSource
 import com.animation.libelulart.model.Layer
@@ -63,6 +85,9 @@ import com.animation.libelulart.model.Scene
 import com.animation.libelulart.model.SceneSelectionResolver
 import com.animation.libelulart.model.TiledLayerRaster
 import com.animation.libelulart.model.TimelineBlock
+import com.animation.libelulart.model.clipInternalDurationUnits
+import com.animation.libelulart.model.durationUnits
+import com.animation.libelulart.model.isClipBlock
 import com.animation.libelulart.timeline.TimelineActiveInteraction
 import com.animation.libelulart.timeline.TimelineBoxSelection
 import com.animation.libelulart.timeline.TimelineBlockPlacement
@@ -79,19 +104,21 @@ import com.animation.libelulart.timeline.TimelineSceneIndex
 import com.animation.libelulart.timeline.TimelineScrubSession
 import com.animation.libelulart.timeline.TimelineViewportState
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -100,6 +127,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     private val brushPresetRepository = BrushPresetRepository(application.applicationContext)
     private val brushPresetThumbnailStorage = BrushPresetThumbnailStorage(application.applicationContext)
     private val brushTextureCatalog = BrushTextureCatalog(application.applicationContext)
+    private val brushTextureFavoritesRepository = BrushTextureFavoritesRepository(application.applicationContext)
     private val brushTextureStorage = BrushTextureStorage(application.applicationContext)
     private val brushTextureThumbnailStorage = BrushTextureThumbnailStorage(application.applicationContext)
     private val projectRepository = ProjectFileRepository(application.applicationContext)
@@ -114,9 +142,14 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     var currentSceneId by mutableStateOf<Long?>(null)
         private set
+    var activeClipHostBlockId by mutableStateOf<Long?>(null)
+        private set
+    var activeClipName by mutableStateOf<String?>(null)
+        private set
 
     private var autoSaveJob: Job? = null
-    private val autoSaveMutex = Mutex()
+    private val persistenceLock = Any()
+    private val persistenceSnapshotLock = Any()
     private var brushPresetFeedbackJob: Job? = null
     private var lastFailedBrushTexturePath: String? = null
     private var lastAddFrameTime = 0L
@@ -127,6 +160,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     // Current selections
     var currentBlockId by mutableStateOf<Long?>(null)
+        private set
+    var editingFocusedBlockId by mutableStateOf<Long?>(null)
+        private set
+    var timelineInteractionBlockId by mutableStateOf<Long?>(null)
         private set
     var selectedBlockIds by mutableStateOf(setOf<Long>())
         private set
@@ -145,6 +182,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         private set
     var currentFrameIndex by mutableIntStateOf(0)
         private set
+    val isEditingClip: Boolean
+        get() = activeClipHostBlockId != null
 
     // Drawing tools
     var brushSettings by mutableStateOf(BrushSettings())
@@ -157,11 +196,17 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         private set
     var brushBrowserCategories by mutableStateOf<List<BrushBrowserCategory>>(emptyList())
         private set
+    var brushToolGroup by mutableStateOf(BrushToolGroup.BOCETO)
+        private set
+    var brushToolGroups by mutableStateOf<List<BrushToolGroup>>(emptyList())
+        private set
     var brushTextureEntries by mutableStateOf<List<BrushTextureEntry>>(emptyList())
         private set
     var brushTextureThumbnailPaths by mutableStateOf<Map<String, String>>(emptyMap())
         private set
-    var isBrushLibraryCompactLayout by mutableStateOf(false)
+    var lastImportedBrushTextureReference by mutableStateOf<String?>(null)
+        private set
+    var brushLibraryLayoutMode by mutableStateOf(BrushLibraryLayoutMode.PHONE)
         private set
     var showLivePreviewInTuningPanel by mutableStateOf(true)
         private set
@@ -174,20 +219,55 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 tool = currentTool,
                 size = brushSettings.size,
                 opacity = brushSettings.opacity,
+                flow = brushSettings.flow,
+                hardness = brushSettings.hardness,
+                textureStrength = brushSettings.textureStrength,
                 pressureSizeEnabled = brushSettings.pressureSizeEnabled,
                 pressureOpacityEnabled = brushSettings.pressureOpacityEnabled,
                 stabilization = brushSettings.stabilization,
                 smoothing = brushSettings.smoothing,
                 shape = brushSettings.shape,
                 spacing = brushSettings.spacing,
-                customTexturePath = brushSettings.customTexturePath
+                customTexturePath = brushSettings.customTexturePath,
+                brushTipReference = brushSettings.brushTipReference,
+                paperTextureReference = brushSettings.paperTextureReference,
+                textureApplicationMode = brushSettings.textureApplicationMode,
+                textureBlendMode = brushSettings.textureBlendMode,
+                tipDensity = brushSettings.tipDensity,
+                tiltResponseProfile = brushSettings.tiltResponseProfile,
+                adjustDensityByGap = brushSettings.adjustDensityByGap,
+                textureDensity = brushSettings.textureDensity,
+                textureEmphasizeDensity = brushSettings.textureEmphasizeDensity,
+                textureBrightness = brushSettings.textureBrightness,
+                textureContrast = brushSettings.textureContrast,
+                textureScaleRatio = brushSettings.textureScaleRatio,
+                textureRotationAngle = brushSettings.textureRotationAngle,
+                strokeIntervalMode = brushSettings.strokeIntervalMode,
+                fixedStrokeInterval = brushSettings.fixedStrokeInterval,
+                continuousSpraying = brushSettings.continuousSpraying,
+                tipAngleMode = brushSettings.tipAngleMode,
+                tipRepeatMethod = brushSettings.tipRepeatMethod,
+                engineProfile = brushSettings.engineProfile
             ),
             BrushPreviewKind.LIVE_PREVIEW
         )
+    val favoriteBrushPresets: List<BrushPreset>
+        get() = brushPresets.filter { it.tool == currentTool && it.isFavorite }
+    val favoriteBrushTextureEntries: List<BrushTextureEntry>
+        get() = brushTextureEntries.filter { it.isFavorite }
     var currentTool by mutableStateOf(DrawingTool.PEN)
         private set
+    private var toolBeforeClipFocus: DrawingTool? = null
     var hasCanvasSelection by mutableStateOf(false)
         private set
+    private var currentClipInstanceSourceRect: Rect? = null
+    private var currentClipInstanceSourceBlockId: Long? = null
+    private var activeExternalClipTransformBlockId: Long? = null
+    private var externalClipSelectionLoadToken by mutableLongStateOf(0L)
+    private var externalClipSession: ExternalClipSession? = null
+    /** Saved session from the previous clip so stampSelection can still commit its transform. */
+    private var pendingClipCommitSession: ExternalClipSession? = null
+    private var playbackStartAfterSelectionCommit: Boolean = false
     var isCanvasSelectionPanelVisible by mutableStateOf(false)
         private set
     var canvasSelectionTransformMode by mutableStateOf(CanvasSelectionTransformMode.NORMAL)
@@ -272,6 +352,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     private var cachedTimelineSceneIndexDataVersion: Int = -1
     private var timelineDataVersion: Int = 0
     private val blockPreviewVersions = mutableMapOf<Long, Int>()
+    private val blockVisualTokens = mutableMapOf<Long, String>()
+    private val clipContentTokens = mutableMapOf<Long, String>()
+    private var nextBlockVisualToken = 0L
 
     fun updateTimelineOverviewScaleX(scale: Float) {
         timelineOverviewScaleX = scale.coerceIn(0.22f, 1f)
@@ -301,6 +384,22 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         private set
     private var blockResizeDirty: Boolean = false
 
+    fun getTimelineFocusedBlockId(): Long? {
+        timelineInteractionBlockId?.let { return it }
+        externalClipSession?.hostBlockId?.let { return it }
+        activeExternalClipTransformBlockId?.let { return it }
+        if (hasCanvasSelection) {
+            editingFocusedBlockId?.let { return it }
+        }
+        currentBlockId?.let { return it }
+        val focusedId = editingFocusedBlockId ?: return null
+        return focusedId.takeIf { focusedBlockId ->
+            getBlocksAtTime(currentFrameIndex).any { it.id == focusedBlockId }
+        }
+    }
+
+    fun getExternalClipSelectionRequestToken(): Long = externalClipSelectionLoadToken
+
     // ===== Undo/Redo System =====
 
     private sealed interface EditorHistoryEntry
@@ -317,11 +416,13 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val timeIndex: Int,
         val laneIndex: Int,
         val zOrder: Int,
-        val durationUnits: Int
+        val durationUnits: Int,
+        val clipDurationUnitsOverride: Int? = null
     )
 
     private data class TimelineLayoutHistoryEntry(
         val sceneId: Long,
+        val clipHostBlockId: Long?,
         val blockStates: List<TimelineBlockLayoutState>,
         val selectedBlockIds: Set<Long>,
         val focusedBlockId: Long?,
@@ -333,7 +434,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val scene: Scene,
         val block: TimelineBlock,
         val layer: Layer,
-        val layerIndex: Int
+        val layerIndex: Int,
+        val clipHostBlockId: Long? = null
     )
 
     internal data class SceneFrameVisualSignature(
@@ -341,10 +443,25 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val cacheToken: String
     )
 
+    private data class ClipVisibleSourceSnapshot(
+        val bitmap: Bitmap,
+        val visibleRect: Rect
+    )
+
+    private data class ExternalClipSession(
+        val hostBlockId: Long,
+        val sourceRect: Rect,
+        val sourceCorners: FloatArray,
+        val sourceFrameIndex: Int,
+        val loadToken: Long
+    )
+
     private val undoStack = ArrayDeque<EditorHistoryEntry>()
     private val redoStack = ArrayDeque<EditorHistoryEntry>()
     private val maxUndoSteps = 20
     private var saveGeneration: Long = 0L
+    @Volatile private var persistenceSnapshotDirty = true
+    @Volatile private var cachedPersistenceSnapshot: AnimationProject? = null
 
     var canUndo by mutableStateOf(false)
         private set
@@ -361,6 +478,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         private set
 
     init {
+        sanitizeBrushLibraryStorage()
         brushPresets = brushPresetRepository.initializeFactoryPresets()
         refreshBrushPresetThumbnails()
         refreshBrushTextureLibrary()
@@ -370,6 +488,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             currentProjectId = loaded.first
             project = loaded.second
             blockPreviewVersions.clear()
+            blockVisualTokens.clear()
+            clipContentTokens.clear()
+            nextBlockVisualToken = 0L
             ensureProjectScenesInitialized()
             canvasWidth = project.canvasWidth
             canvasHeight = project.canvasHeight
@@ -389,10 +510,41 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 DrawingTool.ERASER -> DrawingTool.ERASER
                 else -> DrawingTool.PEN
             },
+            size = sanitizeBrushSize(settings.size),
+            flow = settings.flow.coerceIn(0f, 1f),
+            hardness = settings.hardness.coerceIn(0f, 1f),
+            textureStrength = settings.textureStrength.coerceIn(0f, 1f),
             stabilization = settings.stabilization.coerceIn(0f, 1f).takeIf { it >= 0.02f } ?: 0f,
             smoothing = settings.smoothing.coerceIn(0f, 1f).takeIf { it >= 0.02f } ?: 0f,
             spacing = settings.spacing.coerceIn(0f, 1f).takeIf { it >= 0.02f } ?: 0f,
-            customTexturePath = settings.customTexturePath?.takeIf { it.isNotBlank() }
+            customTexturePath = settings.customTexturePath?.takeIf { it.isNotBlank() },
+            brushTipReference = settings.brushTipReference?.takeIf { it.isNotBlank() },
+            paperTextureReference = settings.paperTextureReference?.takeIf { it.isNotBlank() },
+            textureApplicationMode = settings.textureApplicationMode,
+            textureBlendMode = settings.textureBlendMode,
+            tipDensity = settings.tipDensity.coerceIn(0.08f, 1f),
+            tiltResponseProfile = settings.tiltResponseProfile,
+            adjustDensityByGap = settings.adjustDensityByGap,
+            textureDensity = settings.textureDensity.coerceIn(0.1f, 1f),
+            textureEmphasizeDensity = settings.textureEmphasizeDensity,
+            textureBrightness = settings.textureBrightness.coerceIn(-1f, 1f),
+            textureContrast = settings.textureContrast.coerceIn(-1f, 1f),
+            textureScaleRatio = settings.textureScaleRatio.coerceIn(0.25f, 3f),
+            textureRotationAngle = settings.textureRotationAngle.coerceIn(-180f, 180f),
+            strokeIntervalMode = settings.strokeIntervalMode,
+            fixedStrokeInterval = settings.fixedStrokeInterval.coerceIn(0.01f, 0.42f),
+            continuousSpraying = settings.continuousSpraying,
+            tipAngleMode = settings.tipAngleMode,
+            tipRepeatMethod = settings.tipRepeatMethod,
+            engineProfile = resolveBrushEngineProfile(
+                engineProfile = settings.engineProfile,
+                tool = when (settings.tool) {
+                    DrawingTool.BRUSH -> DrawingTool.BRUSH
+                    DrawingTool.ERASER -> DrawingTool.ERASER
+                    else -> DrawingTool.PEN
+                },
+                shape = settings.shape
+            )
         )
     }
 
@@ -459,7 +611,59 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         brushOpacity = next.opacity
         persistToolSettings(currentTool, next)
         project = project.copy(brushSettings = next)
+        persistActiveFactoryPresetSlot(next)
         scheduleAutosave()
+    }
+
+    private fun activeFactoryPresetSlot(): BrushPreset? {
+        return visibleBrushLibraryPresets.firstOrNull { it.id == lastAppliedPresetId }
+    }
+
+    private fun persistActiveFactoryPresetSlot(
+        settings: BrushSettings,
+        refreshThumbnails: Boolean = false
+    ) {
+        val activePreset = activeFactoryPresetSlot() ?: return
+        val updatedPreset = activePreset.copy(
+            color = settings.color,
+            tool = settings.tool,
+            size = settings.size,
+            opacity = settings.opacity,
+            flow = settings.flow,
+            hardness = settings.hardness,
+            textureStrength = settings.textureStrength,
+            pressureSizeEnabled = settings.pressureSizeEnabled,
+            pressureOpacityEnabled = settings.pressureOpacityEnabled,
+            stabilization = settings.stabilization,
+            smoothing = settings.smoothing,
+            shape = settings.shape,
+            spacing = settings.spacing,
+            customTexturePath = settings.customTexturePath,
+            brushTipReference = settings.brushTipReference,
+            paperTextureReference = settings.paperTextureReference,
+            textureApplicationMode = settings.textureApplicationMode,
+            textureBlendMode = settings.textureBlendMode,
+            tipDensity = settings.tipDensity,
+            tiltResponseProfile = settings.tiltResponseProfile,
+            adjustDensityByGap = settings.adjustDensityByGap,
+            textureDensity = settings.textureDensity,
+            textureEmphasizeDensity = settings.textureEmphasizeDensity,
+            textureBrightness = settings.textureBrightness,
+            textureContrast = settings.textureContrast,
+            textureScaleRatio = settings.textureScaleRatio,
+            textureRotationAngle = settings.textureRotationAngle,
+            strokeIntervalMode = settings.strokeIntervalMode,
+            fixedStrokeInterval = settings.fixedStrokeInterval,
+            continuousSpraying = settings.continuousSpraying,
+            tipAngleMode = settings.tipAngleMode,
+            tipRepeatMethod = settings.tipRepeatMethod,
+            engineProfile = settings.engineProfile
+        )
+        brushPresets = brushPresetRepository.updateFactorySlot(updatedPreset)
+        if (refreshThumbnails) {
+            refreshBrushPresetThumbnails()
+        }
+        refreshBrushBrowserCategories()
     }
 
     private fun syncToolSettingsFromProject(targetProject: AnimationProject): AnimationProject {
@@ -566,6 +770,69 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         )
         WorkspaceCompositor.refreshLayerStageCache(clone, project)
         return clone
+    }
+
+    private fun cloneFrame(source: Frame): Frame {
+        val clonedLayers = source.layers.map { layer -> cloneLayer(layer) }.toMutableList()
+        val activeIndex = source.activeLayerId
+            ?.let { activeId -> source.layers.indexOfFirst { it.id == activeId } }
+            ?.takeIf { it >= 0 }
+            ?: 0
+        return Frame(
+            layers = clonedLayers,
+            activeLayerId = clonedLayers.getOrNull(activeIndex)?.id ?: clonedLayers.firstOrNull()?.id,
+            durationMs = source.durationMs,
+            durationMultiplier = source.durationMultiplier
+        )
+    }
+
+    private fun cloneAnimationClip(source: AnimationClip, nameOverride: String = source.name): AnimationClip {
+        val clonedBlocks = source.blocks.map { block -> cloneTimelineBlock(block) }.toMutableList()
+        return AnimationClip(
+            name = nameOverride,
+            blocks = clonedBlocks
+        )
+    }
+
+    private fun cloneTimelineBlock(source: TimelineBlock, nameOverride: String = source.name): TimelineBlock {
+        return TimelineBlock(
+            name = nameOverride,
+            timeIndex = source.timeIndex,
+            laneIndex = source.laneIndex,
+            zOrder = source.zOrder,
+            frame = cloneFrame(source.frame),
+            clip = source.clip?.let { clip -> cloneAnimationClip(clip) },
+            clipDurationUnitsOverride = source.clipDurationUnitsOverride,
+            instanceTransform = source.instanceTransform.copy(
+                deformQuad = source.instanceTransform.deformQuad.toList()
+            )
+        ).also { clonedBlock ->
+            copyBlockVisualStateTokens(source, clonedBlock)
+        }
+    }
+
+    private fun copyBlockVisualStateTokens(source: TimelineBlock, target: TimelineBlock) {
+        blockVisualTokens[target.id] = getBlockVisualToken(source.id)
+        if (source.isClipBlock() && target.isClipBlock()) {
+            clipContentTokens[target.id] = getClipContentToken(source.id)
+        }
+        source.clip?.blocks
+            ?.zip(target.clip?.blocks.orEmpty())
+            ?.forEach { (sourceNested, targetNested) ->
+                copyBlockVisualStateTokens(sourceNested, targetNested)
+            }
+    }
+
+    private fun getBlockVisualToken(blockId: Long): String {
+        return blockVisualTokens.getOrPut(blockId) {
+            "visual-${nextBlockVisualToken++}"
+        }
+    }
+
+    private fun getClipContentToken(blockId: Long): String {
+        return clipContentTokens.getOrPut(blockId) {
+            "clip-content-${nextBlockVisualToken++}"
+        }
     }
 
     private fun mergeRasterOnto(base: TiledLayerRaster, overlay: TiledLayerRaster, alpha: Float) {
@@ -679,11 +946,23 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     // ===== Drawing Tool Operations =====
 
     fun selectTool(tool: DrawingTool) {
-        val normalizedTool = when (tool) {
+        // When a clip is selected (not editing inside), only LASSO is allowed
+        if (isClipSelectedInRootTimelineContext() && tool != DrawingTool.LASSO) {
+            return
+        }
+        val requestedTool = when (tool) {
             DrawingTool.BRUSH -> DrawingTool.BRUSH
             DrawingTool.PEN -> DrawingTool.PEN
             DrawingTool.ERASER -> DrawingTool.ERASER
             else -> tool
+        }
+        val normalizedTool = if (
+            requestedTool == DrawingTool.TRANSFORM &&
+            isClipSelectedInRootTimelineContext()
+        ) {
+            DrawingTool.LASSO
+        } else {
+            requestedTool
         }
         val previousBrushTool = currentTool
         if (
@@ -694,8 +973,15 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             persistToolSettings(previousBrushTool, brushSettings.copy(tool = previousBrushTool))
         }
         currentTool = normalizedTool
-        isCanvasSelectionPanelVisible = tool == DrawingTool.TRANSFORM
-        canvasSelectionTransformMode = if (tool == DrawingTool.TRANSFORM) {
+        if (normalizedTool != DrawingTool.LASSO && normalizedTool != DrawingTool.TRANSFORM && !hasCanvasSelection) {
+            currentClipInstanceSourceRect = null
+            currentClipInstanceSourceBlockId = null
+            activeExternalClipTransformBlockId = null
+                externalClipSession = null
+        }
+        val transformHudAllowed = normalizedTool == DrawingTool.TRANSFORM && !isClipSelectedInRootTimelineContext()
+        isCanvasSelectionPanelVisible = transformHudAllowed
+        canvasSelectionTransformMode = if (transformHudAllowed) {
             CanvasSelectionTransformMode.FREE_DEFORM_4_POINT
         } else {
             CanvasSelectionTransformMode.NORMAL
@@ -711,6 +997,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             brushOpacity = brushSettings.opacity
             project = project.copy(brushSettings = brushSettings)
         }
+        if (!hasCanvasSelection && (normalizedTool == DrawingTool.LASSO || normalizedTool == DrawingTool.TRANSFORM)) {
+            requestExternalClipSelectionReload(getSelectedClipHostBlock())
+        }
         refreshBrushBrowserCategories()
         scheduleAutosave()
     }
@@ -725,17 +1014,39 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setCanvasSelectionActive(active: Boolean) {
         hasCanvasSelection = active
+        if (active && isCurrentBlockClipInstanceEditableOnCanvas()) {
+            if (isPlaying) {
+                stopPlayback()
+            }
+            getSelectedClipHostBlock()?.let { activeExternalClipTransformBlockId = it.id }
+        }
         if (!active) {
+            timelineInteractionBlockId = null
+            if (!isCurrentBlockClipInstanceEditableOnCanvas()) {
+                currentClipInstanceSourceRect = null
+                currentClipInstanceSourceBlockId = null
+                activeExternalClipTransformBlockId = null
+                externalClipSession = null
+            }
             if (currentTool != DrawingTool.TRANSFORM) {
                 hideCanvasSelectionPanel()
             }
             if (currentTool != DrawingTool.TRANSFORM) {
                 canvasSelectionTransformMode = CanvasSelectionTransformMode.NORMAL
             }
+            if (playbackStartAfterSelectionCommit) {
+                playbackStartAfterSelectionCommit = false
+                startPlayback()
+            }
         }
     }
 
     fun enterCanvasFreeDeformMode() {
+        if (isClipSelectedInRootTimelineContext()) {
+            canvasSelectionTransformMode = CanvasSelectionTransformMode.NORMAL
+            selectTool(DrawingTool.LASSO)
+            return
+        }
         canvasSelectionTransformMode = CanvasSelectionTransformMode.FREE_DEFORM_4_POINT
         if (currentTool != DrawingTool.TRANSFORM) {
             selectTool(DrawingTool.TRANSFORM)
@@ -761,6 +1072,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun requestCanvasSelectionAction(action: CanvasSelectionAction) {
+        if (action != CanvasSelectionAction.COMMIT) {
+            playbackStartAfterSelectionCommit = false
+        }
         pendingCanvasSelectionAction = CanvasSelectionActionRequest(
             action = action,
             nonce = ++canvasSelectionActionNonce
@@ -768,6 +1082,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun onCanvasFrameContextChanged() {
+        enforceClipToolCompatibility()
         if (currentTool == DrawingTool.TRANSFORM && isCanvasSelectionPanelVisible) {
             hideCanvasSelectionPanel()
         }
@@ -841,7 +1156,19 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         lastFailedBrushTexturePath = null
         lastAppliedPresetId = preset.id
         brushPresetSelectionPulse++
+        refreshBrushBrowserCategories()
         showBrushPresetFeedback("Preset aplicado: ${preset.name}")
+    }
+
+    fun togglePresetFavorite(presetId: String) {
+        val preset = brushPresets.firstOrNull { it.id == presetId } ?: return
+        val shouldFavorite = !preset.isFavorite
+        brushPresets = brushPresetRepository.updateFavorite(presetId, shouldFavorite)
+        refreshBrushPresetThumbnails()
+        refreshBrushBrowserCategories()
+        showBrushPresetFeedback(
+            if (shouldFavorite) "Favorito: ${preset.name}" else "Quitado de favoritos: ${preset.name}"
+        )
     }
 
     fun deletePreset(presetId: String) {
@@ -1005,10 +1332,22 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         }.getOrDefault(emptyMap())
     }
 
+    private fun sanitizeBrushLibraryStorage() {
+        brushTextureStorage.clearImportedTextures()
+        brushTextureFavoritesRepository.clearFavorites()
+        brushPresetThumbnailStorage.clearAll()
+        brushTextureThumbnailStorage.clearAll()
+        lastImportedBrushTextureReference = null
+    }
+
     private fun refreshBrushTextureLibrary() {
+        val favoriteReferences = brushTextureFavoritesRepository.loadFavorites()
         brushTextureEntries = runCatching {
-            brushTextureCatalog.loadEntries()
+            brushTextureCatalog.loadEntries(favoriteReferences)
         }.getOrDefault(emptyList())
+        brushTextureFavoritesRepository.pruneMissingReferences(
+            brushTextureEntries.mapNotNull { it.reference }.toSet()
+        )
         brushTextureThumbnailPaths = runCatching {
             brushTextureThumbnailStorage.refreshThumbnails(brushTextureEntries)
         }.getOrDefault(emptyMap())
@@ -1016,31 +1355,32 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun refreshBrushBrowserCategories() {
-        val visiblePresets = brushPresets
-            .filter { preset -> preset.tool == currentTool }
-            .ifEmpty { brushPresets }
-        val categories = buildList {
-            val factoryVisible = visiblePresets.filter { it.isFactoryPreset }
-            BrushBrowserCategory.entries
-                .filterNot { it == BrushBrowserCategory.USER_BRUSHES || it.isTextureCategory }
-                .forEach { category ->
-                    if (factoryVisible.any { it.browserCategory() == category }) {
-                        add(category)
-                    }
-                }
-            if (brushTextureEntries.any { it.browserCategory() == BrushBrowserCategory.TEXTURES }) {
-                add(BrushBrowserCategory.TEXTURES)
-            }
-            if (brushTextureEntries.any { it.browserCategory() == BrushBrowserCategory.IMPORTED }) {
-                add(BrushBrowserCategory.IMPORTED)
-            }
-            if (visiblePresets.any { !it.isFactoryPreset }) {
-                add(BrushBrowserCategory.USER_BRUSHES)
-            }
-        }.distinct()
+        val categories = visibleBrushLibraryPresets
+            .map(BrushPreset::browserCategory)
+            .distinct()
+        val activeCategory = visibleBrushLibraryPresets
+            .firstOrNull { it.id == lastAppliedPresetId }
+            ?.browserCategory()
+            ?: visibleBrushLibraryPresets
+                .firstOrNull { it.tool == currentTool }
+                ?.browserCategory()
+            ?: categories.firstOrNull()
+            ?: BrushBrowserCategory.INKING
         brushBrowserCategories = categories
-        if (brushBrowserCategory !in categories) {
-            brushBrowserCategory = categories.firstOrNull() ?: BrushBrowserCategory.TEXTURES
+        brushBrowserCategory = activeCategory
+        brushToolGroups = emptyList()
+    }
+
+    private fun resolveDefaultToolGroupFor(
+        tool: DrawingTool,
+        availableGroups: List<BrushToolGroup> = brushToolGroups
+    ): BrushToolGroup {
+        return when {
+            tool == DrawingTool.PEN && BrushToolGroup.BOCETO in availableGroups -> BrushToolGroup.BOCETO
+            tool == DrawingTool.BRUSH && BrushToolGroup.INKING in availableGroups -> BrushToolGroup.INKING
+            BrushToolGroup.BOCETO in availableGroups -> BrushToolGroup.BOCETO
+            BrushToolGroup.INKING in availableGroups -> BrushToolGroup.INKING
+            else -> availableGroups.firstOrNull() ?: BrushToolGroup.TEXTURAS
         }
     }
 
@@ -1080,11 +1420,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         runCatching {
             brushTextureStorage.importTexture(sourceUri)
         }.onSuccess { texturePath ->
-            updateCurrentToolSettings { it.copy(customTexturePath = texturePath) }
+            lastImportedBrushTextureReference = texturePath
             lastFailedBrushTexturePath = null
             refreshBrushTextureLibrary()
-            brushBrowserCategory = BrushBrowserCategory.IMPORTED
-            showBrushPresetFeedback("Textura importada")
+            showBrushPresetFeedback("PNG importado. Elige punta o papel.")
         }.onFailure { error ->
             showBrushPresetFeedback(
                 message = error.message ?: "No se pudo importar la textura",
@@ -1093,21 +1432,138 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun applyImportedTextureAsBrushTip() {
+        val importedReference = lastImportedBrushTextureReference
+            ?: run {
+                showBrushPresetFeedback("Importa un PNG primero", isError = true)
+                return
+            }
+        updateCurrentToolSettings {
+            it.copy(
+                customTexturePath = importedReference,
+                brushTipReference = importedReference
+            )
+        }
+        refreshBrushPresetThumbnails()
+        showBrushPresetFeedback("PNG aplicado como punta")
+    }
+
+    fun applyImportedTextureAsPaperTexture() {
+        val importedReference = lastImportedBrushTextureReference
+            ?: run {
+                showBrushPresetFeedback("Importa un PNG primero", isError = true)
+                return
+            }
+        updateCurrentToolSettings {
+            it.copy(paperTextureReference = importedReference)
+        }
+        refreshBrushPresetThumbnails()
+        showBrushPresetFeedback("PNG aplicado como papel")
+    }
+
+    fun resetActiveBrushLibraryPreset() {
+        val activePreset = activeFactoryPresetSlot()
+            ?: run {
+                showBrushPresetFeedback("Selecciona un pincel base primero", isError = true)
+                return
+            }
+        val factoryKey = activePreset.factoryKey
+            ?: run {
+                showBrushPresetFeedback("El pincel seleccionado no se puede restablecer", isError = true)
+                return
+            }
+        brushPresets = brushPresetRepository.resetFactoryPreset(factoryKey)
+        refreshBrushPresetThumbnails()
+        val resetPreset = brushPresets.firstOrNull { it.factoryKey == factoryKey } ?: return
+        applyBrushSettings(resetPreset.toBrushSettings())
+        lastAppliedPresetId = resetPreset.id
+        brushPresetSelectionPulse++
+        refreshBrushBrowserCategories()
+        showBrushPresetFeedback("Pincel restablecido: ${resetPreset.name}")
+    }
+
     fun clearBrushTexture() {
-        if (brushSettings.customTexturePath == null) return
-        updateCurrentToolSettings { it.copy(customTexturePath = null) }
+        if (brushSettings.customTexturePath == null && brushSettings.brushTipReference == null && brushSettings.paperTextureReference == null) return
+        updateCurrentToolSettings {
+            it.copy(
+                customTexturePath = null,
+                brushTipReference = null,
+                paperTextureReference = null,
+                textureApplicationMode = BrushTextureApplicationMode.PER_STROKE,
+                textureBlendMode = BrushTextureBlendMode.NORMAL,
+                tipDensity = 1f,
+                tiltResponseProfile = BrushTiltResponseProfile.NONE,
+                adjustDensityByGap = false,
+                textureDensity = 1f,
+                textureEmphasizeDensity = false,
+                textureBrightness = 0f,
+                textureContrast = 0f,
+                textureScaleRatio = 1f,
+                textureRotationAngle = 0f,
+                strokeIntervalMode = BrushStrokeIntervalMode.NORMAL,
+                fixedStrokeInterval = 0.08f,
+                continuousSpraying = false,
+                tipAngleMode = BrushTipAngleMode.STROKE_DIRECTION,
+                tipRepeatMethod = BrushTipRepeatMethod.REPEAT
+            )
+        }
         lastFailedBrushTexturePath = null
+        refreshBrushPresetThumbnails()
         showBrushPresetFeedback("Textura quitada")
+    }
+
+    fun toggleTextureFavorite(reference: String?) {
+        val normalizedReference = reference?.takeIf { it.isNotBlank() } ?: return
+        val entry = brushTextureEntries.firstOrNull { it.reference == normalizedReference } ?: return
+        val favoriteReferences = brushTextureFavoritesRepository.updateFavorite(
+            normalizedReference,
+            !entry.isFavorite
+        )
+        brushTextureEntries = brushTextureEntries.map { textureEntry ->
+            if (textureEntry.reference == normalizedReference) {
+                textureEntry.copy(isFavorite = normalizedReference in favoriteReferences)
+            } else {
+                textureEntry
+            }
+        }
+        refreshBrushTextureLibrary()
+        showBrushPresetFeedback(
+            if (normalizedReference in favoriteReferences) {
+                "Textura favorita: ${entry.name}"
+            } else {
+                "Quitado de favoritos: ${entry.name}"
+            }
+        )
     }
 
     fun selectBrushBrowserCategory(category: BrushBrowserCategory) {
         if (category in brushBrowserCategories) {
             brushBrowserCategory = category
+            brushToolGroup = category.toToolGroup()
         }
     }
 
-    fun updateBrushLibraryCompactLayout(isCompact: Boolean) {
-        isBrushLibraryCompactLayout = isCompact
+    fun selectBrushToolGroup(group: BrushToolGroup) {
+        if (group in brushToolGroups) {
+            brushToolGroup = group
+            brushBrowserCategory = group.toBrowserCategory()
+        }
+    }
+
+    fun prepareBrushLibraryForTool(tool: DrawingTool) {
+        selectTool(tool)
+        val resolvedGroup = when (tool) {
+            DrawingTool.PEN -> resolveDefaultToolGroupFor(DrawingTool.PEN)
+            DrawingTool.BRUSH -> {
+                if (brushToolGroup in brushToolGroups) brushToolGroup else resolveDefaultToolGroupFor(DrawingTool.BRUSH)
+            }
+            else -> brushToolGroup
+        }
+        selectBrushToolGroup(resolvedGroup)
+    }
+
+    fun updateBrushLibraryLayoutMode(mode: BrushLibraryLayoutMode) {
+        brushLibraryLayoutMode = mode
     }
 
     fun updateShowLivePreviewInTuningPanel(enabled: Boolean) {
@@ -1117,24 +1573,39 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     fun applyBrushTextureReference(reference: String?) {
         val normalizedReference = reference?.takeIf { it.isNotBlank() }
         if (brushSettings.customTexturePath == normalizedReference) return
-        updateCurrentToolSettings { it.copy(customTexturePath = normalizedReference) }
-        lastFailedBrushTexturePath = null
-        brushBrowserCategory = when {
-            normalizedReference.isNullOrBlank() -> BrushBrowserCategory.TEXTURES
-            normalizedReference.startsWith("asset://") -> BrushBrowserCategory.TEXTURES
-            else -> BrushBrowserCategory.IMPORTED
+        updateCurrentToolSettings {
+            it.copy(
+                customTexturePath = normalizedReference,
+                brushTipReference = normalizedReference,
+                textureDensity = 1f,
+                textureEmphasizeDensity = false,
+                textureBrightness = 0f,
+                textureContrast = 0f,
+                textureScaleRatio = 1f,
+                textureRotationAngle = 0f
+            )
         }
+        lastFailedBrushTexturePath = null
+        refreshBrushPresetThumbnails()
         showBrushPresetFeedback(
             if (normalizedReference == null) "Textura procedural activada" else "Textura aplicada"
         )
     }
 
     fun onBrushTextureLoadFailed(texturePath: String) {
-        if (brushSettings.customTexturePath != texturePath || lastFailedBrushTexturePath == texturePath) {
+        if (
+            (brushSettings.customTexturePath != texturePath && brushSettings.brushTipReference != texturePath) ||
+            lastFailedBrushTexturePath == texturePath
+        ) {
             return
         }
         lastFailedBrushTexturePath = texturePath
-        updateCurrentToolSettings { it.copy(customTexturePath = null) }
+        updateCurrentToolSettings {
+            it.copy(
+                customTexturePath = if (it.customTexturePath == texturePath) null else it.customTexturePath,
+                brushTipReference = if (it.brushTipReference == texturePath) null else it.brushTipReference
+            )
+        }
         showBrushPresetFeedback("La textura no se pudo cargar y se desactivo", isError = true)
     }
 
@@ -1171,6 +1642,18 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateBrushSpacing(value: Float) {
         val snapped = if (value < 0.02f) 0f else value
         updateCurrentToolSettings { it.copy(spacing = snapped.coerceIn(0f, 1f)) }
+    }
+
+    fun updateBrushFlow(value: Float) {
+        updateCurrentToolSettings { it.copy(flow = value.coerceIn(0f, 1f)) }
+    }
+
+    fun updateBrushHardness(value: Float) {
+        updateCurrentToolSettings { it.copy(hardness = value.coerceIn(0f, 1f)) }
+    }
+
+    fun updateBrushTextureStrength(value: Float) {
+        updateCurrentToolSettings { it.copy(textureStrength = value.coerceIn(0f, 1f)) }
     }
 
     /**
@@ -1238,6 +1721,109 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 syncResolvedActiveSceneIds(scene)
             }
         }
+    }
+
+    private fun findBlockInCurrentTimelineContext(blockId: Long?): TimelineBlock? {
+        val targetId = blockId ?: return null
+        return getBlocks().firstOrNull { it.id == targetId }
+    }
+
+    private fun clearExternalClipInteractionStateIfNeeded(block: TimelineBlock) {
+        if (block.isClipBlock() && block.id == activeExternalClipTransformBlockId) {
+            return // Same clip — keep session
+        }
+        // When switching from one clip to another, save the old session
+        // so stampSelection can still commit the old clip's transform
+        if (block.isClipBlock() && externalClipSession != null) {
+            pendingClipCommitSession = externalClipSession
+        }
+        currentClipInstanceSourceRect = null
+        currentClipInstanceSourceBlockId = null
+        activeExternalClipTransformBlockId = null
+        externalClipSession = null
+    }
+
+    private fun requestExternalClipSelectionReload(block: TimelineBlock?) {
+        if (block?.isClipBlock() != true || isEditingClip) return
+        if (currentTool != DrawingTool.LASSO && currentTool != DrawingTool.TRANSFORM) return
+        externalClipSelectionLoadToken++
+    }
+
+    private fun shouldPreserveClipEditingFocusOnPlayheadNavigation(): Boolean {
+        if (isEditingClip) return false
+        return findBlockInCurrentTimelineContext(getTimelineFocusedBlockId())?.isClipBlock() == true
+    }
+
+    private fun syncFrameNavigationSelection(frameIndex: Int, preserveFocusedClip: Boolean) {
+        val block = getPrimaryBlockAtFrame(frameIndex)
+        if (preserveFocusedClip) {
+            currentBlockId = block?.id
+            if (block != null) {
+                lastFocusedBlockId = block.id
+                currentLayerIndex = restoreFrameActiveLayer(block.frame, currentLayerIndex)
+            } else {
+                currentLayerIndex = 0
+            }
+            enforceClipToolCompatibility()
+            frameVersion++
+            timelineVersion++
+            return
+        }
+        currentBlockId = block?.id
+        if (block != null) {
+            lastFocusedBlockId = block.id
+            currentLayerIndex = restoreFrameActiveLayer(block.frame, currentLayerIndex)
+        } else {
+            currentLayerIndex = 0
+        }
+        enforceClipToolCompatibility()
+        frameVersion++
+        timelineVersion++
+    }
+
+    private fun updateEditingFocus(
+        block: TimelineBlock?,
+        syncPlayhead: Boolean,
+        updateLayerSelection: Boolean
+    ) {
+        currentBlockId = block?.id
+        editingFocusedBlockId = block?.id
+        timelineInteractionBlockId = null
+        if (block != null) {
+            lastFocusedBlockId = block.id
+            if (syncPlayhead) {
+                currentFrameIndex = block.timeIndex
+                currentSubFrameIndex = 0
+            }
+            if (updateLayerSelection) {
+                currentLayerIndex = restoreFrameActiveLayer(block.frame, currentLayerIndex)
+            }
+        } else if (syncPlayhead) {
+            currentFrameIndex = 0
+            currentSubFrameIndex = 0
+            if (updateLayerSelection) {
+                currentLayerIndex = 0
+            }
+        }
+        enforceClipToolCompatibility()
+        requestExternalClipSelectionReload(block)
+    }
+
+    private fun focusBlockForTimelineInteractionInternal(block: TimelineBlock) {
+        clearExternalClipInteractionStateIfNeeded(block)
+        currentBlockId = block.id
+        editingFocusedBlockId = block.id
+        lastFocusedBlockId = block.id
+        requestExternalClipSelectionReload(block)
+    }
+
+    fun focusBlockForTimelineInteraction(blockId: Long) {
+        val block = findBlockInCurrentTimelineContext(blockId) ?: return
+        focusBlockForTimelineInteractionInternal(block)
+        if (isTimelineSelectionMode) {
+            selectedBlockIds = selectedBlockIds + block.id
+        }
+        timelineVersion++
     }
 
     fun getScenes(): List<Scene> = project.scenes.toList()
@@ -1340,7 +1926,36 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun getBlocks(): MutableList<TimelineBlock> {
+        return getTimelineContextBlocks()
+    }
+
+    private fun getTimelineContextBlocks(): MutableList<TimelineBlock> {
+        val hostBlockId = activeClipHostBlockId
+        if (hostBlockId != null) {
+            val hostBlock = getCurrentScene()?.blocks?.firstOrNull { it.id == hostBlockId }
+            hostBlock?.clip?.let { return it.blocks }
+        }
         return getCurrentScene()?.blocks ?: mutableListOf()
+    }
+
+    private fun getTimelineContextScene(): Scene? {
+        val hostBlockId = activeClipHostBlockId
+        if (hostBlockId != null) {
+            val hostBlock = getCurrentScene()?.blocks?.firstOrNull { it.id == hostBlockId } ?: return null
+            val clip = hostBlock.clip ?: return null
+            return Scene(
+                id = clip.id,
+                name = clip.name,
+                blocks = clip.blocks
+            )
+        }
+        return getCurrentScene()
+    }
+
+    fun getTimelineContextLabel(): String {
+        val sceneName = getCurrentScene()?.name ?: "Scene 1"
+        val clipName = activeClipName
+        return if (clipName.isNullOrBlank()) sceneName else "$sceneName > $clipName"
     }
 
     fun getSortedBlocks(): List<TimelineBlock> {
@@ -1448,16 +2063,23 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun canRenderBlockPreview(blockId: Long): Boolean {
-        return getTimelineSceneIndex().previewableBlockIds.contains(blockId)
+        if (getTimelineSceneIndex().previewableBlockIds.contains(blockId)) {
+            return true
+        }
+        val liveBlock = getBlocks().firstOrNull { it.id == blockId } ?: return false
+        return (liveBlock.clip?.blocks?.isNotEmpty() == true) ||
+            liveBlock.frame.layers.any(::layerHasStoredContent)
     }
 
     private fun getTimelineSceneIndex(): TimelineSceneIndex {
-        val scene = getCurrentScene()
+        val scene = getTimelineContextScene()
+        val contextBlockCount = getTimelineContextBlocks().size
         val cached = cachedTimelineSceneIndex
         if (
             scene != null &&
             cached != null &&
             cached.sceneId == scene.id &&
+            cached.blocksById.size == contextBlockCount &&
             cachedTimelineSceneIndexContentVersion == contentVersion &&
             cachedTimelineSceneIndexDataVersion == timelineDataVersion
         ) {
@@ -1504,11 +2126,11 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
         blocks.forEach { block ->
             blocksById[block.id] = block
-            val durationUnits = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
+            val durationUnits = block.durationUnits()
             durationUnitsByBlockId[block.id] = durationUnits
             maxBlockEnd = max(maxBlockEnd, block.timeIndex + durationUnits)
             maxLaneIndex = max(maxLaneIndex, block.laneIndex)
-            if (block.frame.layers.any(::layerHasStoredContent)) {
+            if ((block.clip?.blocks?.isNotEmpty() == true) || block.frame.layers.any(::layerHasStoredContent)) {
                 previewableBlockIds += block.id
             }
         }
@@ -1773,6 +2395,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 .firstOrNull()
             focusedBlock?.let { block ->
                 currentBlockId = block.id
+                editingFocusedBlockId = block.id
                 lastFocusedBlockId = block.id
                 currentFrameIndex = block.timeIndex
                 currentSubFrameIndex = 0
@@ -1824,6 +2447,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             val focusedBlock = getSelectedBlocks().firstOrNull()
             focusedBlock?.let { block ->
                 currentBlockId = block.id
+                editingFocusedBlockId = block.id
                 lastFocusedBlockId = block.id
                 currentFrameIndex = block.timeIndex
                 currentSubFrameIndex = 0
@@ -1843,6 +2467,11 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun selectOnlyBlock(blockId: Long) {
+        val block = getBlocks().firstOrNull { it.id == blockId }
+        // If selecting a non-clip block, exit selection mode entirely
+        if (block != null && !block.isClipBlock() && isTimelineSelectionMode) {
+            exitTimelineSelectionMode()
+        }
         selectBlock(blockId)
         if (isTimelineSelectionMode) {
             selectedBlockIds = setOf(blockId)
@@ -1860,20 +2489,23 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         } else {
             selectedBlockIds + blockId
         }
-        if (selectedBlockIds.isNotEmpty()) {
-            if (!selectedBlockIds.contains(currentBlockId)) {
-                val fallback = getSelectedBlocks()
-                    .sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id })
-                    .firstOrNull()
-                currentBlockId = fallback?.id
-                fallback?.let {
-                    lastFocusedBlockId = it.id
-                    currentFrameIndex = it.timeIndex
-                    currentLayerIndex = currentLayerIndex.coerceIn(0, it.frame.layers.lastIndex.coerceAtLeast(0))
-                }
+        if (selectedBlockIds.isEmpty()) {
+            // All blocks deselected — exit selection mode and focus on last block
+            exitTimelineSelectionMode()
+            selectBlock(block.id)
+            return
+        }
+        if (!selectedBlockIds.contains(currentBlockId)) {
+            val fallback = getSelectedBlocks()
+                .sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id })
+                .firstOrNull()
+            currentBlockId = fallback?.id
+            editingFocusedBlockId = fallback?.id
+            fallback?.let {
+                lastFocusedBlockId = it.id
+                currentFrameIndex = it.timeIndex
+                currentLayerIndex = currentLayerIndex.coerceIn(0, it.frame.layers.lastIndex.coerceAtLeast(0))
             }
-        } else if (currentBlockId == block.id) {
-            lastFocusedBlockId = block.id
         }
         timelineVersion++
     }
@@ -1897,8 +2529,25 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun getCurrentBlock(): TimelineBlock? {
         val activeBlocks = getBlocksAtTime(currentFrameIndex)
+        findBlockInCurrentTimelineContext(timelineInteractionBlockId)?.let { interactionBlock ->
+            return interactionBlock
+        }
+        externalClipSession?.let { session ->
+            getBlocks().firstOrNull { it.id == session.hostBlockId && it.isClipBlock() }?.let { return it }
+        }
+        activeExternalClipTransformBlockId?.let { pinnedId ->
+            getBlocks().firstOrNull { it.id == pinnedId && it.isClipBlock() }?.let { return it }
+        }
         val selectedId = currentBlockId
-        return activeBlocks.firstOrNull { it.id == selectedId } ?: activeBlocks.firstOrNull()
+        activeBlocks.firstOrNull { it.id == selectedId }?.let { return it }
+        activeBlocks.firstOrNull()?.let { return it }
+        findBlockInCurrentTimelineContext(selectedId)?.let { return it }
+        findBlockInCurrentTimelineContext(editingFocusedBlockId)?.let { focusedBlock ->
+            if (!isEditingClip && focusedBlock.isClipBlock()) {
+                return focusedBlock
+            }
+        }
+        return null
     }
 
     fun getCurrentFrame(): Frame? {
@@ -1955,7 +2604,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         ?: emptyList()
 
     fun renderFrameComposite(frameIndex: Int): Bitmap? {
-        val scene = getCurrentScene() ?: return null
+        val scene = getTimelineContextScene() ?: return null
         getBlocksAtTime(frameIndex).forEach { block ->
             block.frame.layers.forEach { layer ->
                 WorkspaceCompositor.ensureLayerRaster(layer, project)
@@ -1964,8 +2613,12 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         return WorkspaceCompositor.renderSceneFrameStageBitmap(scene, frameIndex, project)
     }
 
+    private fun currentRenderCacheProjectKey(): String {
+        return currentProjectId.ifBlank { project.id.toString() }
+    }
+
     fun getPreviewCacheKey(frameIndex: Int): String {
-        val sceneId = getCurrentScene()?.id ?: 0L
+        val sceneId = getTimelineContextScene()?.id ?: 0L
         return buildString {
             append(currentProjectId.ifBlank { project.id.toString() })
             append('_')
@@ -1988,16 +2641,32 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         previewLongEdgePx: Int? = getTimelinePreviewLongEdgePx(detailMode)
     ): String {
         val block = getBlocks().firstOrNull { it.id == blockId }
-        val sceneId = getCurrentScene()?.id ?: 0L
+        val sceneId = getTimelineContextScene()?.id ?: 0L
         val previewVersion = getBlockPreviewVersion(block?.id ?: blockId)
+        val previewFrameIndex = getTimelinePreviewRenderFrameIndex(block)
+        val previewFrameIdentity = if (block?.isClipBlock() == true) 0 else previewFrameIndex
+        val sharedClipPreviewIdentity = block
+            ?.takeIf { it.isClipBlock() }
+            ?.let { clipBlock ->
+                buildString {
+                    append(getClipContentToken(clipBlock.id))
+                    append('_')
+                    append(WorkspaceCompositor.buildClipTransformSignature(clipBlock.instanceTransform))
+                }
+            }
         return buildString {
             append(currentProjectId.ifBlank { project.id.toString() })
             append('_')
             append(sceneId)
             append('_')
-            append(block?.id ?: blockId)
-            append('_')
-            append(previewVersion)
+            if (sharedClipPreviewIdentity != null) {
+                append("clip_")
+                append(sharedClipPreviewIdentity)
+            } else {
+                append(block?.id ?: blockId)
+                append('_')
+                append(previewVersion)
+            }
             append('_')
             append(canvasWidth)
             append('x')
@@ -2006,13 +2675,15 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             append(detailMode.name)
             append('_')
             append(previewLongEdgePx ?: 0)
+            append('_')
+            append(previewFrameIdentity)
         }
     }
 
     fun getBlockPreviewVersion(blockId: Long): Int = blockPreviewVersions[blockId] ?: 0
 
     internal fun getSceneFrameVisualSignature(frameIndex: Int): SceneFrameVisualSignature {
-        val scene = getCurrentScene()
+        val scene = getTimelineContextScene()
         val sceneId = scene?.id ?: 0L
         val blocks = getBlocksAtTime(frameIndex)
         val token = buildString {
@@ -2035,7 +2706,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 append(':')
                 append(block.zOrder)
                 append(':')
-                append(block.frame.durationMultiplier.toInt().coerceAtLeast(1))
+                append(block.durationUnits())
                 append(':')
                 append(getBlockPreviewVersion(block.id))
             }
@@ -2052,23 +2723,698 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     private fun markBlockVisualChanged(blockId: Long?) {
         if (blockId == null) return
         blockPreviewVersions[blockId] = getBlockPreviewVersion(blockId) + 1
+        blockVisualTokens[blockId] = "visual-${nextBlockVisualToken++}"
+        getBlocks().firstOrNull { it.id == blockId && it.isClipBlock() }?.let {
+            clipContentTokens[blockId] = "clip-content-${nextBlockVisualToken++}"
+        }
+        val hostBlockId = activeClipHostBlockId
+        if (hostBlockId != null && hostBlockId != blockId) {
+            blockPreviewVersions[hostBlockId] = getBlockPreviewVersion(hostBlockId) + 1
+            blockVisualTokens[hostBlockId] = "visual-${nextBlockVisualToken++}"
+            clipContentTokens[hostBlockId] = "clip-content-${nextBlockVisualToken++}"
+        }
+    }
+
+    private fun markActiveClipStructureChanged() {
+        val hostBlockId = activeClipHostBlockId ?: return
+        blockPreviewVersions[hostBlockId] = getBlockPreviewVersion(hostBlockId) + 1
+        clipContentTokens[hostBlockId] = "clip-content-${nextBlockVisualToken++}"
+    }
+
+    private fun prewarmClipRenderCacheForBlockFrame(
+        block: TimelineBlock,
+        frameIndex: Int
+    ) {
+        if (!block.isClipBlock()) return
+        val scene = getTimelineContextScene() ?: return
+        val projectCacheKey = currentRenderCacheProjectKey()
+        WorkspaceCompositor.getOrRenderClipWorkspaceRaster(
+            block = block,
+            sceneId = scene.id,
+            project = project,
+            parentFrameIndex = frameIndex,
+            projectCacheKey = projectCacheKey,
+            clipPreviewVersionProvider = ::getBlockPreviewVersion,
+            blockVisualTokenProvider = ::getBlockVisualToken,
+            clipContentTokenProvider = ::getClipContentToken
+        )
+        WorkspaceCompositor.getOrRenderClipStageBitmap(
+            block = block,
+            sceneId = scene.id,
+            project = project,
+            parentFrameIndex = frameIndex,
+            projectCacheKey = projectCacheKey,
+            clipPreviewVersionProvider = ::getBlockPreviewVersion,
+            blockVisualTokenProvider = ::getBlockVisualToken,
+            clipContentTokenProvider = ::getClipContentToken
+        )
+    }
+
+    private fun prewarmDuplicatedClipBlock(block: TimelineBlock) {
+        if (!block.isClipBlock()) return
+        val coverFrameIndex = block.timeIndex
+        prewarmClipRenderCacheForBlockFrame(block, coverFrameIndex)
+        val nextFrameIndex = coverFrameIndex + 1
+        if (nextFrameIndex < coverFrameIndex + block.durationUnits()) {
+            prewarmClipRenderCacheForBlockFrame(block, nextFrameIndex)
+        }
+    }
+
+    private fun prewarmClipRenderCacheForFrame(frameIndex: Int) {
+        val scene = getTimelineContextScene() ?: return
+        val projectCacheKey = currentRenderCacheProjectKey()
+        getBlocksAtTime(frameIndex)
+            .filter { it.isClipBlock() }
+            .forEach { block ->
+                WorkspaceCompositor.getOrRenderClipWorkspaceRaster(
+                    block = block,
+                    sceneId = scene.id,
+                    project = project,
+                    parentFrameIndex = frameIndex,
+                    projectCacheKey = projectCacheKey,
+                    clipPreviewVersionProvider = ::getBlockPreviewVersion,
+                    blockVisualTokenProvider = ::getBlockVisualToken,
+                    clipContentTokenProvider = ::getClipContentToken
+                )
+                WorkspaceCompositor.getOrRenderClipStageBitmap(
+                    block = block,
+                    sceneId = scene.id,
+                    project = project,
+                    parentFrameIndex = frameIndex,
+                    projectCacheKey = projectCacheKey,
+                    clipPreviewVersionProvider = ::getBlockPreviewVersion,
+                    blockVisualTokenProvider = ::getBlockVisualToken,
+                    clipContentTokenProvider = ::getClipContentToken
+                )
+            }
+    }
+
+    private fun buildPlaybackCompositeCacheKey(frameIndex: Int): SceneFrameStageCacheKey? {
+        val scene = getTimelineContextScene() ?: return null
+        val frameSignature = getSceneFrameVisualSignature(frameIndex)
+        return SceneFrameStageCacheKey(
+            projectKey = currentRenderCacheProjectKey(),
+            sceneId = scene.id,
+            frameSignature = frameSignature.cacheToken,
+            outputWidth = project.canvasWidth.coerceAtLeast(1),
+            outputHeight = project.canvasHeight.coerceAtLeast(1)
+        )
+    }
+
+    private fun prewarmPlaybackCompositeForFrame(frameIndex: Int) {
+        val scene = getTimelineContextScene() ?: return
+        val cacheKey = buildPlaybackCompositeCacheKey(frameIndex) ?: return
+        ClipRenderCache.getOrRenderSceneFrameStageBitmap(cacheKey) {
+            WorkspaceCompositor.renderSceneFrameStageBitmap(
+                scene = scene,
+                frameIndex = frameIndex,
+                project = project,
+                projectCacheKey = currentRenderCacheProjectKey(),
+                clipPreviewVersionProvider = ::getBlockPreviewVersion,
+                blockVisualTokenProvider = ::getBlockVisualToken,
+                clipContentTokenProvider = ::getClipContentToken
+            )
+        }
+    }
+
+    internal fun getPlaybackCompositeBitmapForCurrentFrame(): Bitmap? {
+        val scene = getTimelineContextScene() ?: return null
+        val frameIndex = currentFrameIndex
+        val cacheKey = buildPlaybackCompositeCacheKey(frameIndex) ?: return null
+        return ClipRenderCache.getOrRenderSceneFrameStageBitmap(cacheKey) {
+            WorkspaceCompositor.renderSceneFrameStageBitmap(
+                scene = scene,
+                frameIndex = frameIndex,
+                project = project,
+                projectCacheKey = currentRenderCacheProjectKey(),
+                clipPreviewVersionProvider = ::getBlockPreviewVersion,
+                blockVisualTokenProvider = ::getBlockVisualToken,
+                clipContentTokenProvider = ::getClipContentToken
+            )
+        }
+    }
+
+    internal fun hasCachedPlaybackCompositeBitmap(frameIndex: Int): Boolean {
+        val cacheKey = buildPlaybackCompositeCacheKey(frameIndex) ?: return false
+        return ClipRenderCache.containsSceneFrameStageBitmap(cacheKey)
+    }
+
+    internal fun hasCachedClipStageBitmap(
+        blockId: Long,
+        frameIndex: Int,
+        sceneId: Long = getTimelineContextScene()?.id ?: 0L
+    ): Boolean {
+        val block = getTimelineSceneIndex().blocksById[blockId] ?: return false
+        if (!block.isClipBlock()) return false
+        val sourceKey = WorkspaceCompositor.buildClipSourceCacheKey(
+            projectCacheKey = currentRenderCacheProjectKey(),
+            block = block,
+            localFrameIndex = (frameIndex - block.timeIndex).mod(block.clipInternalDurationUnits().coerceAtLeast(1)),
+            project = project,
+            blockVisualTokenProvider = ::getBlockVisualToken,
+            clipContentTokenProvider = ::getClipContentToken
+        )
+        val renderKey = WorkspaceCompositor.buildClipRenderCacheKey(
+            projectCacheKey = currentRenderCacheProjectKey(),
+            sourceSignature = sourceKey.sourceSignature,
+            localFrameIndex = sourceKey.localFrameIndex,
+            transformSignature = WorkspaceCompositor.buildClipTransformSignature(block.instanceTransform),
+            outputMode = ClipRenderOutputMode.STAGE_BITMAP,
+            outputWidth = project.canvasWidth.coerceAtLeast(1),
+            outputHeight = project.canvasHeight.coerceAtLeast(1)
+        )
+        return ClipRenderCache.containsSourceBitmap(sourceKey) && ClipRenderCache.containsStageBitmap(renderKey)
+    }
+
+    internal fun hasCachedClipWorkspaceRaster(
+        blockId: Long,
+        frameIndex: Int,
+        sceneId: Long = getTimelineContextScene()?.id ?: 0L
+    ): Boolean {
+        val block = getTimelineSceneIndex().blocksById[blockId] ?: return false
+        if (!block.isClipBlock()) return false
+        val sourceKey = WorkspaceCompositor.buildClipSourceCacheKey(
+            projectCacheKey = currentRenderCacheProjectKey(),
+            block = block,
+            localFrameIndex = (frameIndex - block.timeIndex).mod(block.clipInternalDurationUnits().coerceAtLeast(1)),
+            project = project,
+            blockVisualTokenProvider = ::getBlockVisualToken,
+            clipContentTokenProvider = ::getClipContentToken
+        )
+        val renderKey = WorkspaceCompositor.buildClipRenderCacheKey(
+            projectCacheKey = currentRenderCacheProjectKey(),
+            sourceSignature = sourceKey.sourceSignature,
+            localFrameIndex = sourceKey.localFrameIndex,
+            transformSignature = WorkspaceCompositor.buildClipTransformSignature(block.instanceTransform),
+            outputMode = ClipRenderOutputMode.WORKSPACE_RASTER,
+            outputWidth = project.workspaceWidth.coerceAtLeast(1),
+            outputHeight = project.workspaceHeight.coerceAtLeast(1)
+        )
+        return ClipRenderCache.containsSourceBitmap(sourceKey) && ClipRenderCache.containsWorkspaceRaster(renderKey)
+    }
+
+    internal fun getClipSourceBitmapCacheEntryCount(): Int = ClipRenderCache.sourceBitmapEntryCount()
+
+    internal fun getClipStageBitmapCacheEntryCount(): Int = ClipRenderCache.stageBitmapEntryCount()
+
+    internal fun getClipWorkspaceRasterCacheEntryCount(): Int = ClipRenderCache.workspaceRasterEntryCount()
+
+    private fun getSelectedClipHostBlock(): TimelineBlock? {
+        if (isEditingClip) return null
+        externalClipSession?.let { session ->
+            val sessionBlock = getBlocks().firstOrNull { it.id == session.hostBlockId && it.isClipBlock() }
+            if (sessionBlock != null) {
+                return sessionBlock
+            }
+            externalClipSession = null
+        }
+        activeExternalClipTransformBlockId?.let { pinnedId ->
+            val pinnedBlock = getBlocks().firstOrNull { it.id == pinnedId && it.isClipBlock() }
+            if (pinnedBlock != null) {
+                return pinnedBlock
+            }
+            activeExternalClipTransformBlockId = null
+            externalClipSession = null
+        }
+        timelineInteractionBlockId
+            ?.let { interactionId -> getBlocks().firstOrNull { it.id == interactionId && it.isClipBlock() } }
+            ?.let { return it }
+        editingFocusedBlockId
+            ?.let { focusedId -> getBlocks().firstOrNull { it.id == focusedId && it.isClipBlock() } }
+            ?.let { return it }
+        return currentBlockId
+            ?.let { selectedId -> getBlocks().firstOrNull { it.id == selectedId && it.isClipBlock() } }
+            ?: getCurrentBlock()?.takeIf { it.isClipBlock() }
+    }
+
+    fun isCurrentBlockClipInstanceEditableOnCanvas(): Boolean {
+        return getSelectedClipHostBlock() != null &&
+            currentTool == DrawingTool.LASSO
+    }
+
+    private fun isClipSelectedInRootTimelineContext(): Boolean {
+        return !isEditingClip && getSelectedClipHostBlock() != null
+    }
+
+    /** True when a clip block is the current focus and we're NOT editing inside it. */
+    fun isClipLockedForCanvas(): Boolean = isClipSelectedInRootTimelineContext()
+
+    /**
+     * Hit-tests visible clip blocks at the given workspace coordinates.
+     * Returns the front-most clip block ID whose rendered raster has a non-transparent
+     * pixel at the point, or null if no clip was hit.
+     */
+    fun hitTestClipBlockAtWorkspacePoint(workspaceX: Float, workspaceY: Float): Long? {
+        if (isEditingClip) return null
+        val scene = getTimelineContextScene() ?: return null
+        val frameIndex = currentFrameIndex
+        val compositeLayers = WorkspaceCompositor.buildSceneCompositeLayers(
+            scene = scene,
+            frameIndex = frameIndex,
+            project = project,
+            projectCacheKey = currentRenderCacheProjectKey(),
+            clipPreviewVersionProvider = ::getBlockPreviewVersion,
+            blockVisualTokenProvider = ::getBlockVisualToken,
+            clipContentTokenProvider = ::getClipContentToken
+        )
+        val px = workspaceX.toInt()
+        val py = workspaceY.toInt()
+        // Iterate in reverse: last layer = front-most (rendered on top)
+        for (layer in compositeLayers.reversed()) {
+            val block = scene.blocks.firstOrNull { it.id == layer.blockId } ?: continue
+            if (!block.isClipBlock()) continue
+            if (layer.raster.getPixelAlpha(px, py) > 0) {
+                return block.id
+            }
+        }
+        return null
+    }
+
+    /**
+     * Called when the user taps on the canvas with LASSO outside any selection.
+     * If the tap hits a clip block, selects it in the timeline.
+     */
+    fun selectClipBlockByCanvasTap(workspaceX: Float, workspaceY: Float) {
+        val hitBlockId = hitTestClipBlockAtWorkspacePoint(workspaceX, workspaceY) ?: return
+        if (hitBlockId == currentBlockId) return  // already focused
+        selectBlock(hitBlockId)
+    }
+
+    private fun enforceClipToolCompatibility() {
+        if (!isClipSelectedInRootTimelineContext()) return
+        if (currentTool == DrawingTool.TRANSFORM) {
+            currentTool = DrawingTool.LASSO
+            isCanvasSelectionPanelVisible = false
+            canvasSelectionTransformMode = CanvasSelectionTransformMode.NORMAL
+        }
+    }
+
+    private fun fullStageWorkspaceCorners(): FloatArray {
+        return floatArrayOf(
+            project.stageLeft.toFloat(), project.stageTop.toFloat(),
+            (project.stageLeft + project.canvasWidth).toFloat(), project.stageTop.toFloat(),
+            (project.stageLeft + project.canvasWidth).toFloat(), (project.stageTop + project.canvasHeight).toFloat(),
+            project.stageLeft.toFloat(), (project.stageTop + project.canvasHeight).toFloat()
+        )
+    }
+
+    private fun visibleRectWorkspaceCorners(rect: Rect): FloatArray {
+        return floatArrayOf(
+            project.stageLeft + rect.left.toFloat(), project.stageTop + rect.top.toFloat(),
+            project.stageLeft + rect.right.toFloat(), project.stageTop + rect.top.toFloat(),
+            project.stageLeft + rect.right.toFloat(), project.stageTop + rect.bottom.toFloat(),
+            project.stageLeft + rect.left.toFloat(), project.stageTop + rect.bottom.toFloat()
+        )
+    }
+
+    private fun findVisibleBitmapBounds(bitmap: Bitmap): Rect? {
+        val width = bitmap.width
+        val height = bitmap.height
+        if (width <= 0 || height <= 0) return null
+        val pixels = IntArray(width * height)
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        var minX = width
+        var minY = height
+        var maxX = -1
+        var maxY = -1
+        for (y in 0 until height) {
+            val rowOffset = y * width
+            for (x in 0 until width) {
+                val alpha = pixels[rowOffset + x] ushr 24
+                if (alpha == 0) continue
+                if (x < minX) minX = x
+                if (y < minY) minY = y
+                if (x > maxX) maxX = x
+                if (y > maxY) maxY = y
+            }
+        }
+        if (maxX < minX || maxY < minY) return null
+        return Rect(minX, minY, maxX + 1, maxY + 1)
+    }
+
+    private fun buildCurrentClipVisibleSourceSnapshot(): ClipVisibleSourceSnapshot? {
+        if (!isCurrentBlockClipInstanceEditableOnCanvas()) return null
+        val block = getSelectedClipHostBlock() ?: return null
+        val source = WorkspaceCompositor.renderClipBlockSourceStageBitmap(
+            block = block,
+            project = project,
+            parentFrameIndex = currentFrameIndex
+        ) ?: return null
+        val visibleRect = findVisibleBitmapBounds(source)
+        if (visibleRect == null || visibleRect.width() <= 0 || visibleRect.height() <= 0) {
+            source.recycle()
+            return null
+        }
+        return ClipVisibleSourceSnapshot(
+            bitmap = source,
+            visibleRect = visibleRect
+        )
+    }
+
+    private fun currentClipSourceRectForSelection(blockId: Long): Rect? {
+        externalClipSession?.takeIf { it.hostBlockId == blockId }?.let { session ->
+            return Rect(session.sourceRect)
+        }
+        if (currentClipInstanceSourceBlockId == blockId) {
+            currentClipInstanceSourceRect?.let { return Rect(it) }
+        }
+        val snapshot = buildCurrentClipVisibleSourceSnapshot() ?: return null
+        return snapshot.visibleRect.also { snapshot.bitmap.recycle() }
+    }
+
+    fun buildCurrentClipInstanceClipboard(): CanvasSelectionClipboard? {
+        val block = getSelectedClipHostBlock() ?: return null
+        activeExternalClipTransformBlockId = block.id
+        val snapshot = buildCurrentClipVisibleSourceSnapshot() ?: run {
+            currentClipInstanceSourceRect = null
+            currentClipInstanceSourceBlockId = null
+            activeExternalClipTransformBlockId = null
+            externalClipSession = null
+            return null
+        }
+        val rect = snapshot.visibleRect
+        val source = snapshot.bitmap
+        currentClipInstanceSourceRect = Rect(rect)
+        currentClipInstanceSourceBlockId = block.id
+        externalClipSession = ExternalClipSession(
+            hostBlockId = block.id,
+            sourceRect = Rect(rect),
+            sourceCorners = visibleRectWorkspaceCorners(rect),
+            sourceFrameIndex = currentFrameIndex,
+            loadToken = externalClipSelectionLoadToken
+        )
+        return try {
+            CanvasSelectionClipboard(
+                bitmap = Bitmap.createBitmap(source, rect.left, rect.top, rect.width(), rect.height()),
+                originLeft = project.stageLeft + rect.left.toFloat(),
+                originTop = project.stageTop + rect.top.toFloat()
+            )
+        } finally {
+            source.recycle()
+        }
+    }
+
+    fun getCurrentClipInstanceInitialCorners(): FloatArray? {
+        if (!isCurrentBlockClipInstanceEditableOnCanvas()) return null
+        val block = getSelectedClipHostBlock() ?: return null
+        val session = externalClipSession?.takeIf { it.hostBlockId == block.id }
+        val sourceRect = session?.sourceRect ?: currentClipSourceRectForSelection(block.id) ?: return null
+        val sourceCorners = session?.sourceCorners?.copyOf() ?: visibleRectWorkspaceCorners(sourceRect)
+        val transform = block.instanceTransform
+        if (transform.deformQuad.size == 8) {
+            val mapped = sourceCorners.copyOf()
+            val matrix = Matrix()
+            val didMap = matrix.setPolyToPoly(
+                fullStageWorkspaceCorners(),
+                0,
+                transform.deformQuad.toFloatArray(),
+                0,
+                4
+            )
+            return if (didMap) {
+                matrix.mapPoints(mapped)
+                mapped
+            } else {
+                sourceCorners
+            }
+        }
+        val corners = sourceCorners.copyOf()
+        if (transform.isIdentity) return corners
+        val pivotX = project.stageLeft + (project.canvasWidth * transform.pivotX)
+        val pivotY = project.stageTop + (project.canvasHeight * transform.pivotY)
+        val matrix = Matrix().apply {
+            postScale(transform.scaleX, transform.scaleY, pivotX, pivotY)
+            postRotate(transform.rotationDegrees, pivotX, pivotY)
+            postTranslate(transform.translationX, transform.translationY)
+        }
+        matrix.mapPoints(corners)
+        return corners
+    }
+
+    fun commitCurrentClipInstanceTransform(corners: FloatArray) {
+        val session = externalClipSession ?: pendingClipCommitSession
+        val block = session
+            ?.let { activeSession ->
+                getBlocks().firstOrNull { it.id == activeSession.hostBlockId && it.isClipBlock() }
+            }
+            ?: getSelectedClipHostBlock()
+            ?: run {
+                activeExternalClipTransformBlockId = null
+                externalClipSession = null
+                pendingClipCommitSession = null
+                return
+            }
+        val sourceCorners = session?.sourceCorners?.copyOf() ?: run {
+            val sourceRect = currentClipSourceRectForSelection(block.id) ?: run {
+                activeExternalClipTransformBlockId = null
+                externalClipSession = null
+                pendingClipCommitSession = null
+                return
+            }
+            visibleRectWorkspaceCorners(sourceRect)
+        }
+        val normalizedCorners = corners.copyOf(8)
+        val epsilon = 0.5f
+        val isIdentityQuad = normalizedCorners.indices.all { index ->
+            abs(normalizedCorners[index] - sourceCorners[index]) <= epsilon
+        }
+        block.instanceTransform = if (isIdentityQuad) {
+            ClipInstanceTransform()
+        } else {
+            buildStableClipInstanceTransform(
+                sourceCorners = sourceCorners,
+                destinationCorners = normalizedCorners
+            )
+        }
+        timelineDataVersion++
+        timelineVersion++
+        frameVersion++
+        contentVersion++
+        markBlockVisualChanged(block.id)
+        scheduleAutosave()
+        currentClipInstanceSourceRect = null
+        currentClipInstanceSourceBlockId = null
+        activeExternalClipTransformBlockId = null
+        externalClipSession = null
+        pendingClipCommitSession = null
+    }
+
+    private fun buildStableClipInstanceTransform(
+        sourceCorners: FloatArray,
+        destinationCorners: FloatArray
+    ): ClipInstanceTransform {
+        buildAffineClipInstanceTransform(
+            sourceCorners = sourceCorners,
+            destinationCorners = destinationCorners
+        )?.let { return it }
+
+        val matrix = Matrix()
+        val fullStageCorners = fullStageWorkspaceCorners()
+        return if (matrix.setPolyToPoly(sourceCorners, 0, destinationCorners, 0, 4)) {
+            matrix.mapPoints(fullStageCorners)
+            ClipInstanceTransform(
+                deformQuad = fullStageCorners.toList()
+            )
+        } else {
+            ClipInstanceTransform()
+        }
+    }
+
+    private fun buildAffineClipInstanceTransform(
+        sourceCorners: FloatArray,
+        destinationCorners: FloatArray
+    ): ClipInstanceTransform? {
+        if (!destinationQuadLooksAffine(destinationCorners)) return null
+
+        val sourceTopX = sourceCorners[2] - sourceCorners[0]
+        val sourceTopY = sourceCorners[3] - sourceCorners[1]
+        val sourceLeftX = sourceCorners[6] - sourceCorners[0]
+        val sourceLeftY = sourceCorners[7] - sourceCorners[1]
+        val destinationTopX = destinationCorners[2] - destinationCorners[0]
+        val destinationTopY = destinationCorners[3] - destinationCorners[1]
+        val destinationLeftX = destinationCorners[6] - destinationCorners[0]
+        val destinationLeftY = destinationCorners[7] - destinationCorners[1]
+
+        val sourceTopLength = hypot(sourceTopX, sourceTopY)
+        val sourceLeftLength = hypot(sourceLeftX, sourceLeftY)
+        val destinationTopLength = hypot(destinationTopX, destinationTopY)
+        val destinationLeftLength = hypot(destinationLeftX, destinationLeftY)
+
+        if (
+            sourceTopLength <= 0.001f ||
+            sourceLeftLength <= 0.001f ||
+            destinationTopLength <= 0.001f ||
+            destinationLeftLength <= 0.001f
+        ) {
+            return null
+        }
+
+        val sourceCenterX = quadCenterX(sourceCorners)
+        val sourceCenterY = quadCenterY(sourceCorners)
+        val destinationCenterX = quadCenterX(destinationCorners)
+        val destinationCenterY = quadCenterY(destinationCorners)
+
+        val rotationDegrees = normalizeDegrees(
+            Math.toDegrees(
+                (
+                    atan2(destinationTopY, destinationTopX) -
+                        atan2(sourceTopY, sourceTopX)
+                    ).toDouble()
+            ).toFloat()
+        )
+
+        val candidate = ClipInstanceTransform(
+            translationX = destinationCenterX - sourceCenterX,
+            translationY = destinationCenterY - sourceCenterY,
+            scaleX = destinationTopLength / sourceTopLength,
+            scaleY = destinationLeftLength / sourceLeftLength,
+            rotationDegrees = rotationDegrees,
+            pivotX = (sourceCenterX - project.stageLeft.toFloat()) / project.canvasWidth.coerceAtLeast(1).toFloat(),
+            pivotY = (sourceCenterY - project.stageTop.toFloat()) / project.canvasHeight.coerceAtLeast(1).toFloat()
+        )
+
+        val mappedCorners = mapClipTransformCorners(candidate, sourceCorners)
+        val maxError = mappedCorners.indices.maxOfOrNull { index ->
+            abs(mappedCorners[index] - destinationCorners[index])
+        } ?: Float.MAX_VALUE
+        return candidate.takeIf { maxError <= 1.5f }
+    }
+
+    private fun destinationQuadLooksAffine(corners: FloatArray, epsilon: Float = 1.25f): Boolean {
+        if (corners.size < 8) return false
+        val topX = corners[2] - corners[0]
+        val topY = corners[3] - corners[1]
+        val bottomX = corners[4] - corners[6]
+        val bottomY = corners[5] - corners[7]
+        val leftX = corners[6] - corners[0]
+        val leftY = corners[7] - corners[1]
+        val rightX = corners[4] - corners[2]
+        val rightY = corners[5] - corners[3]
+        return abs(topX - bottomX) <= epsilon &&
+            abs(topY - bottomY) <= epsilon &&
+            abs(leftX - rightX) <= epsilon &&
+            abs(leftY - rightY) <= epsilon
+    }
+
+    private fun mapClipTransformCorners(
+        transform: ClipInstanceTransform,
+        sourceCorners: FloatArray
+    ): FloatArray {
+        val mappedCorners = sourceCorners.copyOf()
+        if (transform.deformQuad.size == 8) {
+            val matrix = Matrix()
+            if (matrix.setPolyToPoly(fullStageWorkspaceCorners(), 0, transform.deformQuad.toFloatArray(), 0, 4)) {
+                matrix.mapPoints(mappedCorners)
+            }
+            return mappedCorners
+        }
+        if (transform.isIdentity) return mappedCorners
+        val pivotX = project.stageLeft + (project.canvasWidth * transform.pivotX)
+        val pivotY = project.stageTop + (project.canvasHeight * transform.pivotY)
+        val matrix = Matrix().apply {
+            postScale(transform.scaleX, transform.scaleY, pivotX, pivotY)
+            postRotate(transform.rotationDegrees, pivotX, pivotY)
+            postTranslate(transform.translationX, transform.translationY)
+        }
+        matrix.mapPoints(mappedCorners)
+        return mappedCorners
+    }
+
+    private fun quadCenterX(corners: FloatArray): Float {
+        return (corners[0] + corners[2] + corners[4] + corners[6]) / 4f
+    }
+
+    private fun quadCenterY(corners: FloatArray): Float {
+        return (corners[1] + corners[3] + corners[5] + corners[7]) / 4f
+    }
+
+    private fun normalizeDegrees(value: Float): Float {
+        var normalized = value
+        while (normalized <= -180f) normalized += 360f
+        while (normalized > 180f) normalized -= 360f
+        return normalized
     }
 
     internal fun getCurrentCanvasComposite() = WorkspaceCompositor.splitSceneCompositeLayers(
         compositeLayers = getCurrentScene()?.let { scene ->
+            val contextScene = getTimelineContextScene() ?: scene
+            val currentBlock = getCurrentBlock()
+            val suppressedClipHostId = externalClipSession?.hostBlockId
+                ?: activeExternalClipTransformBlockId
+                ?: getSelectedClipHostBlock()?.id
+            val suppressCurrentClipInComposite =
+                suppressedClipHostId != null && hasCanvasSelection
             WorkspaceCompositor.buildSceneCompositeLayers(
-                scene = scene,
+                scene = contextScene,
                 frameIndex = currentFrameIndex,
-                project = project
-            )
+                project = project,
+                projectCacheKey = currentRenderCacheProjectKey(),
+                clipPreviewVersionProvider = ::getBlockPreviewVersion,
+                blockVisualTokenProvider = ::getBlockVisualToken,
+                clipContentTokenProvider = ::getClipContentToken
+            ).let { layers ->
+                if (suppressCurrentClipInComposite) {
+                    layers.filterNot { it.blockId == suppressedClipHostId }
+                } else {
+                    layers
+                }
+            }
         } ?: emptyList(),
-        currentBlockId = currentBlockId,
+        currentBlockId = if (
+            getSelectedClipHostBlock() != null &&
+            isCurrentBlockClipInstanceEditableOnCanvas() &&
+            hasCanvasSelection
+        ) {
+            null
+        } else {
+            currentBlockId
+        },
         currentLayerIndex = currentLayerIndex
-    )
+    ).let { slice ->
+        if (getSelectedClipHostBlock() != null && isCurrentBlockClipInstanceEditableOnCanvas() && hasCanvasSelection) {
+            slice.copy(
+                layersBelowCurrent = buildList {
+                    addAll(slice.layersBelowCurrent)
+                    if (slice.showCurrentLayer && slice.currentLayerRaster != null) {
+                        add(slice.currentLayerRaster to slice.currentLayerOpacity)
+                    }
+                    addAll(slice.layersAboveCurrent)
+                },
+                currentLayerRaster = null,
+                currentLayerOpacity = 1f,
+                showCurrentLayer = false,
+                layersAboveCurrent = emptyList()
+            )
+        } else {
+            slice
+        }
+    }
 
-    fun renderBlockComposite(blockId: Long): Bitmap? {
+    private fun getTimelinePreviewRenderFrameIndex(block: TimelineBlock?): Int {
+        if (block == null) return currentFrameIndex
+        return if (block.isClipBlock()) {
+            block.timeIndex
+        } else {
+            block.timeIndex
+        }
+    }
+
+    fun renderBlockComposite(blockId: Long, frameIndex: Int = currentFrameIndex): Bitmap? {
         val block = getTimelineSceneIndex().blocksById[blockId] ?: return null
+        val scene = getTimelineContextScene() ?: return null
         if (!canRenderBlockPreview(blockId)) return null
+        if (block.isClipBlock()) {
+            return WorkspaceCompositor.renderBlockStageBitmap(
+                block = block,
+                project = project,
+                parentFrameIndex = frameIndex,
+                sceneId = scene.id,
+                projectCacheKey = currentRenderCacheProjectKey(),
+                clipPreviewVersionProvider = ::getBlockPreviewVersion,
+                blockVisualTokenProvider = ::getBlockVisualToken,
+                clipContentTokenProvider = ::getClipContentToken
+            )
+        }
         block.frame.layers.forEach { layer -> WorkspaceCompositor.ensureLayerRaster(layer, project) }
         return WorkspaceCompositor.renderBlockStageBitmap(block, project)
     }
@@ -2102,7 +3448,11 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         targetLongEdgePx: Int? = getTimelinePreviewLongEdgePx(detailMode)
     ): Bitmap? {
         val targetLongEdge = targetLongEdgePx ?: return null
-        val composite = renderBlockComposite(blockId) ?: return null
+        val block = getTimelineSceneIndex().blocksById[blockId]
+        val composite = renderBlockComposite(
+            blockId = blockId,
+            frameIndex = getTimelinePreviewRenderFrameIndex(block)
+        ) ?: return null
         if (composite.isRecycled) return null
 
         val longestEdge = max(composite.width, composite.height).coerceAtLeast(1)
@@ -2114,7 +3464,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         } else {
             Bitmap.createScaledBitmap(composite, targetWidth, targetHeight, true)
         }
-        if (!composite.isRecycled) {
+        if (block?.isClipBlock() != true && !composite.isRecycled) {
             composite.recycle()
         }
         return preview
@@ -2127,7 +3477,139 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             .sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id })
     }
 
+    fun canConvertSelectionToClip(): Boolean {
+        if (isEditingClip) return false
+        val selectedBlocks = getSelectedBlocks()
+        return selectedBlocks.size >= 2 && selectedBlocks.none { it.isClipBlock() }
+    }
+
+    fun convertSelectionToClip(): Boolean {
+        if (!canConvertSelectionToClip()) return false
+        val scene = getCurrentScene() ?: return false
+        val selectedBlocks = getSelectedBlocks()
+        if (selectedBlocks.isEmpty()) return false
+        val minTime = selectedBlocks.minOf { it.timeIndex }
+        val minLane = selectedBlocks.minOf { it.laneIndex }
+        val anchor = selectedBlocks.minWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id })
+
+        val clipBlocks = selectedBlocks.map { block ->
+            cloneTimelineBlock(block).apply {
+                timeIndex = (block.timeIndex - minTime).coerceAtLeast(0)
+                laneIndex = (block.laneIndex - minLane).coerceAtLeast(0)
+                zOrder = laneIndex
+            }
+        }.toMutableList()
+
+        val clipName = generateNextClipName()
+        val clip = AnimationClip(
+            name = clipName,
+            blocks = clipBlocks
+        )
+        val placeholderLayers = mutableListOf(createEmptyLayer())
+        val clipBlock = TimelineBlock(
+            name = clipName,
+            timeIndex = anchor.timeIndex,
+            laneIndex = anchor.laneIndex,
+            zOrder = anchor.laneIndex,
+            frame = Frame(
+                layers = placeholderLayers,
+                activeLayerId = placeholderLayers.firstOrNull()?.id,
+                durationMs = anchor.frame.durationMs,
+                durationMultiplier = clipBlocks.maxOfOrNull { it.timeIndex + it.durationUnits() }?.toFloat() ?: 1f
+            ),
+            clip = clip,
+            clipDurationUnitsOverride = null,
+            instanceTransform = ClipInstanceTransform()
+        )
+
+        selectedBlocks.forEach(::recycleBlockResources)
+        scene.blocks.removeAll { block -> selectedBlockIds.contains(block.id) }
+        scene.blocks += clipBlock
+        markBlockVisualChanged(clipBlock.id)
+        currentBlockId = clipBlock.id
+        editingFocusedBlockId = clipBlock.id
+        lastFocusedBlockId = clipBlock.id
+        currentFrameIndex = clipBlock.timeIndex
+        currentSubFrameIndex = 0
+        currentLayerIndex = 0
+        selectedBlockIds = emptySet()
+        isTimelineSelectionMode = false
+        isTimelineRangeMode = false
+        rangeStartSlot = null
+        rangeEndSlot = null
+        timelineDataVersion++
+        timelineVersion++
+        frameVersion++
+        contentVersion++
+        scheduleAutosave()
+        return true
+    }
+
+    fun canEnterCurrentClip(): Boolean = !isEditingClip && (getCurrentBlock()?.isClipBlock() == true)
+
+    fun enterClip(blockId: Long? = currentBlockId) {
+        if (isEditingClip) return
+        val targetBlockId = blockId ?: return
+        val hostBlock = getCurrentScene()?.blocks?.firstOrNull { it.id == targetBlockId && it.isClipBlock() } ?: return
+        val clip = hostBlock.clip ?: return
+        activeClipHostBlockId = hostBlock.id
+        activeClipName = clip.name
+        // Restore pre-clip tool or default to PEN for editing inside the clip
+        currentTool = toolBeforeClipFocus ?: DrawingTool.PEN
+        toolBeforeClipFocus = null
+        resetSceneScopedUiState()
+        val firstInnerBlock = clip.blocks
+            .sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id })
+            .firstOrNull()
+        updateEditingFocus(
+            block = firstInnerBlock,
+            syncPlayhead = true,
+            updateLayerSelection = true
+        )
+        timelineDataVersion++
+        timelineVersion++
+        frameVersion++
+    }
+
+    fun exitClip() {
+        val hostBlockId = activeClipHostBlockId ?: return
+        val hostBlock = getCurrentScene()?.blocks?.firstOrNull { it.id == hostBlockId }
+        activeClipHostBlockId = null
+        activeClipName = null
+        resetSceneScopedUiState()
+        updateEditingFocus(
+            block = hostBlock,
+            syncPlayhead = true,
+            updateLayerSelection = false
+        )
+        currentLayerIndex = 0
+        selectedBlockIds = hostBlock?.let { setOf(it.id) }.orEmpty()
+        // Auto-select LASSO since we're back on a clip block in root context
+        if (hostBlock?.isClipBlock() == true) {
+            currentTool = DrawingTool.LASSO
+        }
+        timelineDataVersion++
+        timelineVersion++
+        frameVersion++
+    }
+
+    private fun generateNextClipName(): String {
+        val usedNames = buildSet {
+            getCurrentScene()?.blocks?.forEach { block ->
+                block.clip?.name?.let(::add)
+                if (block.isClipBlock()) add(block.name)
+            }
+        }
+        var index = 1
+        while (true) {
+            val candidate = "Clip $index"
+            if (!usedNames.contains(candidate)) return candidate
+            index++
+        }
+    }
+
     fun getCurrentLayer(): Layer? {
+        if (getCurrentBlock()?.isClipBlock() == true && !isEditingClip) return null
         return getCurrentFrame()?.layers?.getOrNull(currentLayerIndex)
     }
 
@@ -2157,16 +3639,31 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun resolveHistoryTarget(entry: RasterHistoryEntry): RasterHistoryTarget? {
         val scene = project.scenes.firstOrNull { it.id == entry.sceneId } ?: return null
-        val block = scene.blocks.firstOrNull { it.id == entry.blockId } ?: return null
-        val layerIndex = block.frame.layers.indexOfFirst { it.id == entry.layerId }
-        if (layerIndex == -1) return null
-        val layer = block.frame.layers[layerIndex]
-        return RasterHistoryTarget(
-            scene = scene,
-            block = block,
-            layer = layer,
-            layerIndex = layerIndex
-        )
+        scene.blocks.firstOrNull { it.id == entry.blockId }?.let { block ->
+            val layerIndex = block.frame.layers.indexOfFirst { it.id == entry.layerId }
+            if (layerIndex >= 0) {
+                return RasterHistoryTarget(
+                    scene = scene,
+                    block = block,
+                    layer = block.frame.layers[layerIndex],
+                    layerIndex = layerIndex
+                )
+            }
+        }
+        scene.blocks.forEach { hostBlock ->
+            val nestedBlock = hostBlock.clip?.blocks?.firstOrNull { it.id == entry.blockId } ?: return@forEach
+            val layerIndex = nestedBlock.frame.layers.indexOfFirst { it.id == entry.layerId }
+            if (layerIndex >= 0) {
+                return RasterHistoryTarget(
+                    scene = scene,
+                    block = nestedBlock,
+                    layer = nestedBlock.frame.layers[layerIndex],
+                    layerIndex = layerIndex,
+                    clipHostBlockId = hostBlock.id
+                )
+            }
+        }
+        return null
     }
 
     private fun applyHistoryEntry(entry: RasterHistoryEntry, target: RasterHistoryTarget) {
@@ -2184,6 +3681,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun selectHistoryTarget(target: RasterHistoryTarget) {
         syncResolvedActiveSceneIds(target.scene)
+        activeClipHostBlockId = target.clipHostBlockId
+        activeClipName = target.clipHostBlockId
+            ?.let { hostId -> target.scene.blocks.firstOrNull { it.id == hostId }?.clip?.name }
         currentBlockId = target.block.id
         lastFocusedBlockId = target.block.id
         currentFrameIndex = target.block.timeIndex
@@ -2194,15 +3694,22 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun buildTimelineLayoutHistoryEntry(sceneId: Long): TimelineLayoutHistoryEntry? {
         val scene = project.scenes.firstOrNull { it.id == sceneId } ?: return null
+        val contextBlocks = if (activeClipHostBlockId != null) {
+            scene.blocks.firstOrNull { it.id == activeClipHostBlockId }?.clip?.blocks ?: return null
+        } else {
+            scene.blocks
+        }
         return TimelineLayoutHistoryEntry(
             sceneId = scene.id,
-            blockStates = scene.blocks.map { block ->
+            clipHostBlockId = activeClipHostBlockId,
+            blockStates = contextBlocks.map { block ->
                 TimelineBlockLayoutState(
                     blockId = block.id,
                     timeIndex = block.timeIndex,
                     laneIndex = block.laneIndex,
                     zOrder = block.zOrder,
-                    durationUnits = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
+                    durationUnits = block.durationUnits(),
+                    clipDurationUnitsOverride = block.clipDurationUnitsOverride
                 )
             },
             selectedBlockIds = selectedBlockIds,
@@ -2214,28 +3721,40 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun applyTimelineLayoutHistoryEntry(entry: TimelineLayoutHistoryEntry): Boolean {
         val scene = project.scenes.firstOrNull { it.id == entry.sceneId } ?: return false
+        val contextBlocks = if (entry.clipHostBlockId != null) {
+            scene.blocks.firstOrNull { it.id == entry.clipHostBlockId }?.clip?.blocks ?: return false
+        } else {
+            scene.blocks
+        }
         val statesById = entry.blockStates.associateBy { it.blockId }
         if (statesById.isEmpty()) return false
         var appliedAny = false
-        scene.blocks.forEach { block ->
+        contextBlocks.forEach { block ->
             val state = statesById[block.id] ?: return@forEach
             block.timeIndex = state.timeIndex
             block.laneIndex = state.laneIndex
             block.zOrder = state.zOrder
-            block.frame.durationMultiplier = state.durationUnits.toFloat()
+            if (block.isClipBlock()) {
+                block.clipDurationUnitsOverride = state.clipDurationUnitsOverride
+            } else {
+                block.frame.durationMultiplier = state.durationUnits.toFloat()
+            }
             appliedAny = true
         }
         if (!appliedAny) return false
 
         syncResolvedActiveSceneIds(scene)
+        activeClipHostBlockId = entry.clipHostBlockId
+        activeClipName = entry.clipHostBlockId
+            ?.let { hostId -> scene.blocks.firstOrNull { it.id == hostId }?.clip?.name }
         isTimelineSelectionMode = entry.selectionModeActive
         isTimelineRangeMode = false
         rangeStartSlot = null
         rangeEndSlot = null
         selectedBlockIds = entry.selectedBlockIds.filterTo(linkedSetOf()) { id -> statesById.containsKey(id) }
         val focusedBlock = entry.focusedBlockId?.let { focusedId ->
-            scene.blocks.firstOrNull { it.id == focusedId }
-        } ?: scene.blocks.sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id }).firstOrNull()
+            contextBlocks.firstOrNull { it.id == focusedId }
+        } ?: contextBlocks.sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id }).firstOrNull()
         currentBlockId = focusedBlock?.id
         lastFocusedBlockId = focusedBlock?.id ?: lastFocusedBlockId
         currentFrameIndex = focusedBlock?.timeIndex ?: 0
@@ -2257,7 +3776,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         return true
     }
 
-    fun getLayerCount(): Int = getCurrentFrame()?.layers?.size ?: 0
+    fun getLayerCount(): Int {
+        if (getCurrentBlock()?.isClipBlock() == true && !isEditingClip) return 0
+        return getCurrentFrame()?.layers?.size ?: 0
+    }
 
     fun getLaneCount(): Int = getTimelineSceneIndex().laneCount
 
@@ -2293,21 +3815,45 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectBlock(blockId: Long) {
         val block = getBlocks().firstOrNull { it.id == blockId } ?: return
-        currentBlockId = block.id
-        lastFocusedBlockId = block.id
-        currentFrameIndex = block.timeIndex
-        currentSubFrameIndex = 0
-        currentLayerIndex = restoreFrameActiveLayer(block.frame, currentLayerIndex)
+        // Clear stale interaction lock so clip session resolves to the correct block
+        if (timelineInteractionBlockId != null && timelineInteractionBlockId != blockId &&
+            activeTimelineInteraction == TimelineActiveInteraction.NONE) {
+            timelineInteractionBlockId = null
+        }
+        clearExternalClipInteractionStateIfNeeded(block)
+        updateEditingFocus(
+            block = block,
+            syncPlayhead = true,
+            updateLayerSelection = true
+        )
         if (isTimelineSelectionMode) {
             selectedBlockIds = selectedBlockIds + block.id
-        } else if (selectedBlockIds.isNotEmpty()) {
+        } else {
             selectedBlockIds = emptySet()
+        }
+        // Auto-select LASSO when selecting a clip block (not editing inside)
+        if (block.isClipBlock() && !isEditingClip && currentTool != DrawingTool.LASSO) {
+            toolBeforeClipFocus = currentTool
+            currentTool = DrawingTool.LASSO
+        }
+        // Restore previous drawing tool when selecting a normal frame (not a clip)
+        if (!block.isClipBlock() && currentTool == DrawingTool.LASSO) {
+            currentTool = toolBeforeClipFocus ?: DrawingTool.PEN
+            toolBeforeClipFocus = null
+        }
+        // When switching to a new clip, request reload so the canvas loads the new clip's selection
+        if (block.isClipBlock() && !isEditingClip) {
+            externalClipSelectionLoadToken++
         }
         timelineVersion++
         frameVersion++
     }
 
     fun addFrame() {
+        if (isEditingClip) {
+            addClipFrame()
+            return
+        }
         val now = System.currentTimeMillis()
         if (now - lastAddFrameTime < 300L) return
         lastAddFrameTime = now
@@ -2317,17 +3863,12 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val referenceBlock = activeBlock ?: lastFocusedBlock
         val templateLayers = mutableListOf(createEmptyLayer())
         val targetTimeIndex = if (activeBlock != null) {
-            activeBlock.timeIndex + activeBlock.frame.durationMultiplier.toInt().coerceAtLeast(1)
+            activeBlock.timeIndex + activeBlock.durationUnits()
         } else {
             currentFrameIndex
         }.coerceAtLeast(0)
         val targetLaneIndex = (activeBlock?.laneIndex ?: lastFocusedBlock?.laneIndex ?: 0).coerceAtLeast(0)
-        val insertionTimeIndex = findFirstAvailableTimeIndexInLane(
-            laneIndex = targetLaneIndex,
-            targetTimeIndex = targetTimeIndex,
-            durationUnits = 1,
-            excludedBlockIds = emptySet()
-        )
+        val insertionTimeIndex = targetTimeIndex
         val newBlock = TimelineBlock(
             name = "Frame ${scene.blocks.size + 1}",
             timeIndex = insertionTimeIndex,
@@ -2341,11 +3882,16 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             )
         )
         scene.blocks.add(newBlock)
-        currentBlockId = newBlock.id
-        lastFocusedBlockId = newBlock.id
-        currentFrameIndex = newBlock.timeIndex
-        currentSubFrameIndex = 0
-        currentLayerIndex = restoreFrameActiveLayer(newBlock.frame, 0)
+        pushForwardFollowingBlocksInLane(
+            sceneBlocks = scene.blocks,
+            resizedBlock = newBlock,
+            resizedUnits = newBlock.durationUnits()
+        )
+        updateEditingFocus(
+            block = newBlock,
+            syncPlayhead = true,
+            updateLayerSelection = true
+        )
         if (!isTimelineSelectionMode) {
             selectedBlockIds = emptySet()
         }
@@ -2357,26 +3903,82 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         scheduleAutosave()
     }
 
+    private fun addClipFrame() {
+        val now = System.currentTimeMillis()
+        if (now - lastAddFrameTime < 300L) return
+        lastAddFrameTime = now
+        val clipBlocks = getBlocks()
+        val activeBlock = getCurrentBlock()
+        val templateLayers = mutableListOf(createEmptyLayer())
+        val targetTimeIndex = if (activeBlock != null) {
+            activeBlock.timeIndex + activeBlock.durationUnits()
+        } else {
+            currentFrameIndex
+        }.coerceAtLeast(0)
+        val targetLaneIndex = (activeBlock?.laneIndex ?: 0).coerceAtLeast(0)
+        val insertionTimeIndex = targetTimeIndex
+        val newBlock = TimelineBlock(
+            name = "Frame ${clipBlocks.size + 1}",
+            timeIndex = insertionTimeIndex,
+            laneIndex = targetLaneIndex,
+            zOrder = targetLaneIndex,
+            frame = Frame(
+                layers = templateLayers,
+                activeLayerId = templateLayers.firstOrNull()?.id,
+                durationMs = activeBlock?.frame?.durationMs ?: 125L,
+                durationMultiplier = 1f
+            )
+        )
+        clipBlocks.add(newBlock)
+        pushForwardFollowingBlocksInLane(
+            sceneBlocks = clipBlocks,
+            resizedBlock = newBlock,
+            resizedUnits = newBlock.durationUnits()
+        )
+        reconcileActiveClipHostPlacementWithFollowers()
+        updateEditingFocus(
+            block = newBlock,
+            syncPlayhead = true,
+            updateLayerSelection = true
+        )
+        markActiveClipStructureChanged()
+        selectedBlockIds = emptySet()
+        timelineDataVersion++
+        frameVersion++
+        timelineVersion++
+        contentVersion++
+        ensureCurrentFrameBitmap()
+        scheduleAutosave()
+    }
+
+    private fun recycleBlockResources(block: TimelineBlock) {
+        block.frame.layers.forEach { layer ->
+            layer.bitmap?.takeIf { !it.isRecycled }?.recycle()
+            layer.raster?.recycle()
+        }
+        block.clip?.blocks?.forEach(::recycleBlockResources)
+    }
+
     fun deleteFrame() {
         if (isTimelineSelectionMode && selectedBlockIds.isNotEmpty()) {
             deleteSelectedBlocks()
             return
         }
-        val scene = getCurrentScene() ?: return
-        if (scene.blocks.size <= 1) return
+        val blocks = getBlocks()
+        if (blocks.size <= 1) return
         val block = getCurrentBlock() ?: return
-        block.frame.layers.forEach { layer ->
-            layer.bitmap?.takeIf { !it.isRecycled }?.recycle()
-            layer.raster?.recycle()
-        }
-        scene.blocks.removeAll { it.id == block.id }
+        recycleBlockResources(block)
+        blocks.removeAll { it.id == block.id }
         val nextBlock = getSortedBlocks()
             .minWithOrNull(compareBy<TimelineBlock> { kotlin.math.abs(it.timeIndex - block.timeIndex) }.thenBy { it.laneIndex })
-        currentBlockId = nextBlock?.id
-        lastFocusedBlockId = nextBlock?.id ?: lastFocusedBlockId
-        currentFrameIndex = nextBlock?.timeIndex ?: 0
-        currentSubFrameIndex = 0
-        currentLayerIndex = restoreFrameActiveLayer(nextBlock?.frame, currentLayerIndex)
+        updateEditingFocus(
+            block = nextBlock,
+            syncPlayhead = true,
+            updateLayerSelection = true
+        )
+        if (isEditingClip) {
+            markActiveClipStructureChanged()
+        }
         frameVersion++
         timelineVersion++
         contentVersion++
@@ -2388,41 +3990,36 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             duplicateSelectedBlocks()
             return
         }
-        val scene = getCurrentScene() ?: return
+        val sceneBlocks = getBlocks()
         val currentBlock = getCurrentBlock() ?: return
-        val insertionOffset = currentBlock.frame.durationMultiplier.toInt().coerceAtLeast(1)
+        val insertionOffset = currentBlock.durationUnits()
         val targetTimeIndex = currentBlock.timeIndex + insertionOffset
-        val duplicatedLayers = currentBlock.frame.layers.map { layer ->
-            cloneLayer(layer)
-        }.toMutableList()
         val duplicatedActiveIndex = currentBlock.frame.activeLayerId
             ?.let { activeId -> currentBlock.frame.layers.indexOfFirst { it.id == activeId } }
             ?.takeIf { it >= 0 }
             ?: currentLayerIndex.coerceIn(0, currentBlock.frame.layers.lastIndex.coerceAtLeast(0))
-        val newBlock = TimelineBlock(
-            name = "${currentBlock.name} Copy",
-            timeIndex = targetTimeIndex,
-            laneIndex = currentBlock.laneIndex,
-            zOrder = currentBlock.zOrder,
-            frame = Frame(
-                layers = duplicatedLayers,
-                activeLayerId = duplicatedLayers.getOrNull(duplicatedActiveIndex)?.id ?: duplicatedLayers.firstOrNull()?.id,
-                durationMs = currentBlock.frame.durationMs,
-                durationMultiplier = currentBlock.frame.durationMultiplier
-            )
-        )
-        scene.blocks.add(newBlock)
+        val newBlock = cloneTimelineBlock(currentBlock, nameOverride = "${currentBlock.name} Copy").apply {
+            timeIndex = targetTimeIndex
+            laneIndex = currentBlock.laneIndex
+            zOrder = currentBlock.zOrder
+        }
+        sceneBlocks.add(newBlock)
         val resolvedLayout = TimelineLayoutEngine.resolvePreviewLayout(
-            blocks = scene.blocks,
+            blocks = sceneBlocks,
             draggedBlockIds = setOf(newBlock.id),
             anchorBlockId = newBlock.id,
             targetSlot = targetTimeIndex,
             targetLane = currentBlock.laneIndex,
             rippleMode = true
         )
-        TimelineLayoutEngine.commitResolvedLayout(scene.blocks, resolvedLayout)
-        val duplicatedBlock = scene.blocks.firstOrNull { it.id == newBlock.id } ?: newBlock
+        TimelineLayoutEngine.commitResolvedLayout(sceneBlocks, resolvedLayout)
+        val duplicatedBlock = sceneBlocks.firstOrNull { it.id == newBlock.id } ?: newBlock
+        prewarmDuplicatedClipBlock(duplicatedBlock)
+        if (isEditingClip) {
+            markActiveClipStructureChanged()
+        }
         currentBlockId = duplicatedBlock.id
+        editingFocusedBlockId = duplicatedBlock.id
         lastFocusedBlockId = duplicatedBlock.id
         currentFrameIndex = duplicatedBlock.timeIndex
         currentSubFrameIndex = 0
@@ -2439,29 +4036,27 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun deleteSelectedBlocks() {
-        val scene = getCurrentScene() ?: return
+        val blocks = getBlocks()
         val selectedBlocks = getSelectedBlocks()
-        if (selectedBlocks.isEmpty() || selectedBlocks.size >= scene.blocks.size) return
+        if (selectedBlocks.isEmpty() || selectedBlocks.size >= blocks.size) return
         val focusReference = getBlocks().firstOrNull { it.id == currentBlockId } ?: selectedBlocks.first()
-        selectedBlocks.forEach { block ->
-            block.frame.layers.forEach { layer ->
-                layer.bitmap?.takeIf { !it.isRecycled }?.recycle()
-                layer.raster?.recycle()
-            }
-        }
+        selectedBlocks.forEach(::recycleBlockResources)
         val selectedIds = selectedBlocks.map { it.id }.toSet()
-        scene.blocks.removeAll { selectedIds.contains(it.id) }
+        blocks.removeAll { selectedIds.contains(it.id) }
         val nextBlock = getSortedBlocks()
             .minWithOrNull(
                 compareBy<TimelineBlock> { kotlin.math.abs(it.timeIndex - focusReference.timeIndex) }
                     .thenBy { kotlin.math.abs(it.laneIndex - focusReference.laneIndex) }
                     .thenBy { it.id }
             )
-        currentBlockId = nextBlock?.id
-        lastFocusedBlockId = nextBlock?.id ?: lastFocusedBlockId
-        currentFrameIndex = nextBlock?.timeIndex ?: 0
-        currentSubFrameIndex = 0
-        currentLayerIndex = restoreFrameActiveLayer(nextBlock?.frame, currentLayerIndex)
+        updateEditingFocus(
+            block = nextBlock,
+            syncPlayhead = true,
+            updateLayerSelection = true
+        )
+        if (isEditingClip) {
+            markActiveClipStructureChanged()
+        }
         selectedBlockIds = nextBlock?.let { setOf(it.id) }.orEmpty()
         frameVersion++
         timelineVersion++
@@ -2470,50 +4065,44 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun duplicateSelectedBlocks() {
-        val scene = getCurrentScene() ?: return
+        val sceneBlocks = getBlocks()
         val selectedBlocks = getSelectedBlocks()
         if (selectedBlocks.isEmpty()) return
         val anchorBlock = selectedBlocks.first()
-        val duplicateStartTime = selectedBlocks.maxOf { it.timeIndex + it.frame.durationMultiplier.toInt().coerceAtLeast(1) }
+        val duplicateStartTime = selectedBlocks.maxOf { it.timeIndex + it.durationUnits() }
         val duplicateIds = mutableListOf<Long>()
         val duplicatedBlocks = selectedBlocks.map { block ->
-            val duplicatedLayers = block.frame.layers.map { cloneLayer(it) }.toMutableList()
-            val activeIndex = block.frame.activeLayerId
-                ?.let { activeId -> block.frame.layers.indexOfFirst { it.id == activeId } }
-                ?.takeIf { it >= 0 }
-                ?: 0
-            TimelineBlock(
-                name = "${block.name} Copy",
-                timeIndex = block.timeIndex,
-                laneIndex = block.laneIndex,
-                zOrder = block.zOrder,
-                frame = Frame(
-                    layers = duplicatedLayers,
-                    activeLayerId = duplicatedLayers.getOrNull(activeIndex)?.id ?: duplicatedLayers.firstOrNull()?.id,
-                    durationMs = block.frame.durationMs,
-                    durationMultiplier = block.frame.durationMultiplier
-                )
-            ).also { duplicateIds += it.id }
+            cloneTimelineBlock(block, nameOverride = "${block.name} Copy").also { duplicateIds += it.id }
         }
-        scene.blocks.addAll(duplicatedBlocks)
+        sceneBlocks.addAll(duplicatedBlocks)
         val newAnchorId = duplicateIds.firstOrNull() ?: return
         val resolvedLayout = TimelineLayoutEngine.resolvePreviewLayout(
-            blocks = scene.blocks,
+            blocks = sceneBlocks,
             draggedBlockIds = duplicateIds.toSet(),
             anchorBlockId = newAnchorId,
             targetSlot = duplicateStartTime,
             targetLane = anchorBlock.laneIndex,
-            rippleMode = isTimelineRippleMode
+            rippleMode = isTimelineRippleMode || selectedBlocks.any { it.isClipBlock() }
         )
-        TimelineLayoutEngine.commitResolvedLayout(scene.blocks, resolvedLayout)
+        TimelineLayoutEngine.commitResolvedLayout(sceneBlocks, resolvedLayout)
+        reconcileActiveClipHostPlacementWithFollowers()
+        selectedBlocks.zip(duplicatedBlocks).forEach { (_, duplicatedBlock) ->
+            prewarmDuplicatedClipBlock(duplicatedBlock)
+        }
+        if (isEditingClip) {
+            markActiveClipStructureChanged()
+        }
+        val duplicatedAnchor = sceneBlocks.firstOrNull { it.id == newAnchorId }
         currentBlockId = newAnchorId
+        editingFocusedBlockId = newAnchorId
         lastFocusedBlockId = newAnchorId
-        currentFrameIndex = scene.blocks.firstOrNull { it.id == newAnchorId }?.timeIndex ?: duplicateStartTime
+        currentFrameIndex = duplicatedAnchor?.timeIndex ?: duplicateStartTime
         currentSubFrameIndex = 0
-        currentLayerIndex = restoreFrameActiveLayer(scene.blocks.firstOrNull { it.id == newAnchorId }?.frame, currentLayerIndex)
+        currentLayerIndex = restoreFrameActiveLayer(duplicatedAnchor?.frame, currentLayerIndex)
         selectedBlockIds = duplicateIds.toSet()
         frameVersion++
         timelineVersion++
+        timelineDataVersion++
         contentVersion++
         scheduleAutosave()
     }
@@ -2524,6 +4113,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     fun moveFrame(fromIndex: Int, toIndex: Int) {
         val block = getCurrentBlock() ?: return
         block.timeIndex = toIndex.coerceAtLeast(0)
+        if (isEditingClip) {
+            markActiveClipStructureChanged()
+        }
         currentFrameIndex = block.timeIndex
         timelineVersion++
         contentVersion++
@@ -2532,26 +4124,34 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun moveBlock(blockId: Long, toTimeIndex: Int, toLaneIndex: Int) {
         val block = getBlocks().firstOrNull { it.id == blockId } ?: return
-        val scene = getCurrentScene() ?: return
+        val blocks = getBlocks()
         val resolvedLayout = TimelineLayoutEngine.resolvePreviewLayout(
-            blocks = scene.blocks,
+            blocks = blocks,
             draggedBlockIds = setOf(blockId),
             anchorBlockId = blockId,
             targetSlot = toTimeIndex.coerceAtLeast(0),
             targetLane = toLaneIndex.coerceAtLeast(0),
             rippleMode = isTimelineRippleMode
         )
-        TimelineLayoutEngine.commitResolvedLayout(scene.blocks, resolvedLayout)
-        val movedBlock = scene.blocks.firstOrNull { it.id == blockId } ?: return
+        TimelineLayoutEngine.commitResolvedLayout(blocks, resolvedLayout)
+        val movedBlock = blocks.firstOrNull { it.id == blockId } ?: return
+        if (isEditingClip) {
+            markActiveClipStructureChanged()
+        }
         if (currentBlockId == blockId) {
             currentFrameIndex = movedBlock.timeIndex
             lastFocusedBlockId = movedBlock.id
+        }
+        if (editingFocusedBlockId == blockId || currentBlockId == blockId) {
+            editingFocusedBlockId = movedBlock.id
+            currentBlockId = movedBlock.id
         }
         timelineVersion++
         contentVersion++
     }
 
     private fun tryBeginTimelineInteraction(interaction: TimelineActiveInteraction): Boolean {
+        clearStaleTimelineInteractionLock()
         val current = activeTimelineInteraction
         if (current != TimelineActiveInteraction.NONE && current != interaction) {
             return false
@@ -2574,6 +4174,29 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         endTimelineInteraction(TimelineActiveInteraction.NAVIGATION_GESTURE)
     }
 
+    private fun prepareBlockInteraction(blockId: Long): TimelineBlock? {
+        playbackStartAfterSelectionCommit = false
+        if (isPlaying) {
+            stopPlayback()
+        }
+        clearStaleTimelineInteractionLock()
+        if (activeTimelineInteraction != TimelineActiveInteraction.NONE) {
+            forceEndTimelineInteraction()
+            if (activeTimelineInteraction != TimelineActiveInteraction.NONE) {
+                return null
+            }
+        }
+        if (isTimelineRangeMode) {
+            isTimelineRangeMode = false
+            rangeStartSlot = null
+            rangeEndSlot = null
+        }
+        val block = findBlockInCurrentTimelineContext(blockId) ?: return null
+        focusBlockForTimelineInteractionInternal(block)
+        timelineInteractionBlockId = block.id
+        return block
+    }
+
     fun beginBlockResize(
         blockId: Long,
         startTimeIndex: Int,
@@ -2582,8 +4205,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         initialPointerContentX: Float,
         laneIndex: Int
     ): Boolean {
-        if (isTimelineRangeMode) return false
-        if (isTimelineSelectionMode && !selectedBlockIds.contains(blockId)) return false
+        prepareBlockInteraction(blockId) ?: return false
+        if (isTimelineSelectionMode && !selectedBlockIds.contains(blockId)) {
+            selectedBlockIds = setOf(blockId)
+        }
         val began = tryBeginTimelineInteraction(TimelineActiveInteraction.BLOCK_RESIZE)
         if (began) {
             val resizedIds = if (isTimelineSelectionMode && selectedBlockIds.contains(blockId)) {
@@ -2605,7 +4230,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                         timeIndex = block.timeIndex,
                         laneIndex = block.laneIndex,
                         zOrder = block.zOrder,
-                        durationUnits = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
+                        durationUnits = block.durationUnits(),
+                        clipDurationUnitsOverride = block.clipDurationUnitsOverride
                     )
                 }
             )
@@ -2628,6 +4254,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun endBlockResize() {
+        timelineResizeSession?.blockId?.let { resizedBlockId ->
+            findBlockInCurrentTimelineContext(resizedBlockId)?.let(::focusBlockForTimelineInteractionInternal)
+        }
+        timelineInteractionBlockId = null
         val wasResizing = activeTimelineInteraction == TimelineActiveInteraction.BLOCK_RESIZE
         endTimelineInteraction(TimelineActiveInteraction.BLOCK_RESIZE)
         timelineResizeSession = null
@@ -2676,8 +4306,20 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
+    private fun reconcileActiveClipHostPlacementWithFollowers() {
+        val hostBlockId = activeClipHostBlockId ?: return
+        val rootScene = getCurrentScene() ?: return
+        val hostBlock = rootScene.blocks.firstOrNull { it.id == hostBlockId && it.isClipBlock() } ?: return
+        if (hostBlock.clipDurationUnitsOverride != null) return
+        pushForwardFollowingBlocksInLane(
+            sceneBlocks = rootScene.blocks,
+            resizedBlock = hostBlock,
+            resizedUnits = hostBlock.durationUnits()
+        )
+    }
+
     fun beginMultiBlockDrag(anchorBlockId: Long, pointerOffsetInBlock: Offset = Offset.Zero): Boolean {
-        if (isTimelineRangeMode) return false
+        prepareBlockInteraction(anchorBlockId) ?: return false
         if (!isTimelineSelectionMode) return false
         if (!tryBeginTimelineInteraction(TimelineActiveInteraction.BLOCK_DRAG)) return false
         val draggedBlocks = getSelectedBlocks()
@@ -2696,18 +4338,16 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun beginBlockDrag(blockId: Long, pointerOffsetInBlock: Offset = Offset.Zero): Boolean {
-        if (isTimelineRangeMode) return false
+        val block = prepareBlockInteraction(blockId) ?: return false
         if (isTimelineSelectionMode) {
-            return if (selectedBlockIds.contains(blockId)) {
-                beginMultiBlockDrag(blockId, pointerOffsetInBlock)
-            } else {
-                false
+            if (selectedBlockIds.contains(blockId)) {
+                return beginMultiBlockDrag(blockId, pointerOffsetInBlock)
             }
+            timelineInteractionBlockId = null
+            return false
         }
-        if (!tryBeginTimelineInteraction(TimelineActiveInteraction.BLOCK_DRAG)) return false
-        val block = getBlocks().firstOrNull { it.id == blockId }
-        if (block == null) {
-            endTimelineInteraction(TimelineActiveInteraction.BLOCK_DRAG)
+        if (!tryBeginTimelineInteraction(TimelineActiveInteraction.BLOCK_DRAG)) {
+            timelineInteractionBlockId = null
             return false
         }
         timelineDragSession = createDragSession(
@@ -2754,6 +4394,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun endBlockDrag() {
         val session = timelineDragSession ?: return
+        var finalizedFocusedBlock = false
         val currentLayoutById = getBlocks().associate { block ->
             block.id to TimelineBlockPlacement(
                 blockId = block.id,
@@ -2780,11 +4421,12 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                         currentBlock.timeIndex != state.timeIndex ||
                             currentBlock.laneIndex != state.laneIndex ||
                             currentBlock.zOrder != state.zOrder ||
-                            currentBlock.frame.durationMultiplier.toInt().coerceAtLeast(1) != state.durationUnits
+                            currentBlock.durationUnits() != state.durationUnits
                         )
             } == true
-            currentBlockId = session.anchorBlockId
-            getBlocks().firstOrNull { it.id == session.anchorBlockId }?.let { block ->
+            findBlockInCurrentTimelineContext(session.anchorBlockId)?.let { block ->
+                currentBlockId = block.id
+                editingFocusedBlockId = block.id
                 currentFrameIndex = block.timeIndex
                 lastFocusedBlockId = block.id
                 currentLayerIndex = restoreFrameActiveLayer(block.frame, currentLayerIndex)
@@ -2796,10 +4438,23 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             if (layoutChanged) {
                 beforeLayout?.let(::pushHistoryEntry)
             }
+            reconcileActiveClipHostPlacementWithFollowers()
             scheduleAutosave()
         }
+        findBlockInCurrentTimelineContext(session.anchorBlockId)?.let { block ->
+            updateEditingFocus(
+                block = block,
+                syncPlayhead = true,
+                updateLayerSelection = true
+            )
+            finalizedFocusedBlock = true
+        }
+        timelineInteractionBlockId = null
         timelineDragSession = null
         endTimelineInteraction(TimelineActiveInteraction.BLOCK_DRAG)
+        if (finalizedFocusedBlock) {
+            frameVersion++
+        }
         timelineVersion++
     }
 
@@ -2809,6 +4464,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun cancelBlockDrag() {
         if (timelineDragSession == null) return
+        timelineDragSession?.anchorBlockId?.let { anchorBlockId ->
+            findBlockInCurrentTimelineContext(anchorBlockId)?.let(::focusBlockForTimelineInteractionInternal)
+        }
+        timelineInteractionBlockId = null
         timelineDragSession = null
         endTimelineInteraction(TimelineActiveInteraction.BLOCK_DRAG)
         timelineVersion++
@@ -2823,12 +4482,14 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             TimelineActiveInteraction.BLOCK_DRAG -> {
                 if (timelineDragSession == null) {
                     activeTimelineInteraction = TimelineActiveInteraction.NONE
+                    timelineInteractionBlockId = null
                 }
             }
 
             TimelineActiveInteraction.BLOCK_RESIZE -> {
                 if (timelineResizeSession == null) {
                     activeTimelineInteraction = TimelineActiveInteraction.NONE
+                    timelineInteractionBlockId = null
                 }
             }
 
@@ -2838,7 +4499,27 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
 
+            TimelineActiveInteraction.NAVIGATION_GESTURE -> {
+                activeTimelineInteraction = TimelineActiveInteraction.NONE
+            }
+
             else -> Unit
+        }
+    }
+
+    fun forceEndTimelineInteraction() {
+        when (activeTimelineInteraction) {
+            TimelineActiveInteraction.BLOCK_DRAG -> cancelBlockDrag()
+            TimelineActiveInteraction.BLOCK_RESIZE -> endBlockResize()
+            TimelineActiveInteraction.PLAYHEAD_SCRUB -> endPlayheadScrub()
+            TimelineActiveInteraction.NAVIGATION_GESTURE -> endTimelineNavigation()
+            TimelineActiveInteraction.NONE -> Unit
+        }
+        if (activeTimelineInteraction != TimelineActiveInteraction.NONE) {
+            activeTimelineInteraction = TimelineActiveInteraction.NONE
+        }
+        if (activeTimelineInteraction == TimelineActiveInteraction.NONE) {
+            timelineInteractionBlockId = null
         }
     }
 
@@ -2933,12 +4614,17 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     fun setBlockDurationUnits(blockId: Long, units: Int) {
         val block = getBlocks().firstOrNull { it.id == blockId } ?: return
         val normalizedUnits = units.coerceAtLeast(1)
-        val previousUnits = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
+        val previousUnits = block.durationUnits()
         if (previousUnits == normalizedUnits) return
-        block.frame.durationMultiplier = normalizedUnits.toFloat()
+        if (block.isClipBlock()) {
+            block.clipDurationUnitsOverride = normalizedUnits
+        } else {
+            block.frame.durationMultiplier = normalizedUnits.toFloat()
+        }
         if (normalizedUnits > previousUnits) {
             pushForwardFollowingBlocksInLane(block, normalizedUnits)
         }
+        reconcileActiveClipHostPlacementWithFollowers()
         timelineDataVersion++
         timelineVersion++
         if (activeTimelineInteraction == TimelineActiveInteraction.BLOCK_RESIZE) {
@@ -2960,39 +4646,49 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun applyResizeDelta(session: TimelineResizeSession, deltaUnits: Int) {
-        val scene = getCurrentScene() ?: return
+        val sceneBlocks = getBlocks()
         val initialStatesById = session.initialBlockStatesById
         if (initialStatesById.isEmpty()) return
 
-        scene.blocks.forEach { block ->
+        sceneBlocks.forEach { block ->
             val state = initialStatesById[block.id] ?: return@forEach
             block.timeIndex = state.timeIndex
             block.laneIndex = state.laneIndex
             block.zOrder = state.zOrder
-            block.frame.durationMultiplier = state.durationUnits.toFloat()
+            if (block.isClipBlock()) {
+                block.clipDurationUnitsOverride = state.clipDurationUnitsOverride
+            } else {
+                block.frame.durationMultiplier = state.durationUnits.toFloat()
+            }
         }
 
         session.resizedBlockIds.forEach { blockId ->
-            val block = scene.blocks.firstOrNull { it.id == blockId } ?: return@forEach
+            val block = sceneBlocks.firstOrNull { it.id == blockId } ?: return@forEach
             val initialState = initialStatesById[blockId] ?: return@forEach
-            block.frame.durationMultiplier = (initialState.durationUnits + deltaUnits).coerceAtLeast(1).toFloat()
+            val resizedUnits = (initialState.durationUnits + deltaUnits).coerceAtLeast(1)
+            if (block.isClipBlock()) {
+                block.clipDurationUnitsOverride = resizedUnits
+            } else {
+                block.frame.durationMultiplier = resizedUnits.toFloat()
+            }
         }
         if (session.resizedBlockIds.size > 1) {
             reconcileGroupedResizeLanes(
-                sceneBlocks = scene.blocks,
+                sceneBlocks = sceneBlocks,
                 resizedBlockIds = session.resizedBlockIds,
                 initialStatesById = initialStatesById
             )
         } else {
             val resizedBlockId = session.resizedBlockIds.firstOrNull()
-            val resizedBlock = scene.blocks.firstOrNull { it.id == resizedBlockId }
+            val resizedBlock = sceneBlocks.firstOrNull { it.id == resizedBlockId }
             if (resizedBlock != null) {
                 pushForwardFollowingBlocksInLane(
                     resizedBlock = resizedBlock,
-                    resizedUnits = resizedBlock.frame.durationMultiplier.toInt().coerceAtLeast(1)
+                    resizedUnits = resizedBlock.durationUnits()
                 )
             }
         }
+        reconcileActiveClipHostPlacementWithFollowers()
 
         timelineDataVersion++
         timelineVersion++
@@ -3028,12 +4724,12 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             var cursor = 0
             laneBlocks.take(firstSelectedIndex).forEach { block ->
                 val state = initialStatesById[block.id] ?: return@forEach
-                cursor = max(cursor, state.timeIndex + block.frame.durationMultiplier.toInt().coerceAtLeast(1))
+                cursor = max(cursor, state.timeIndex + block.durationUnits())
             }
 
             laneBlocks.drop(firstSelectedIndex).forEach { block ->
                 val state = initialStatesById[block.id] ?: return@forEach
-                val durationUnits = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
+                val durationUnits = block.durationUnits()
                 val resolvedStart = state.timeIndex.coerceAtLeast(cursor)
                 block.timeIndex = resolvedStart
                 cursor = resolvedStart + durationUnits
@@ -3041,13 +4737,16 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private fun pushForwardFollowingBlocksInLane(resizedBlock: TimelineBlock, resizedUnits: Int) {
+    private fun pushForwardFollowingBlocksInLane(
+        sceneBlocks: List<TimelineBlock>,
+        resizedBlock: TimelineBlock,
+        resizedUnits: Int
+    ) {
         var cursor = resizedBlock.timeIndex + resizedUnits.coerceAtLeast(1)
-        val index = getTimelineSceneIndex()
-        val laneBlocks = (index.placementsByLane[resizedBlock.laneIndex] ?: emptyList())
+        val laneBlocks = sceneBlocks
             .asSequence()
-            .filter { it.blockId != resizedBlock.id }
-            .mapNotNull { index.blocksById[it.blockId] }
+            .filter { it.laneIndex == resizedBlock.laneIndex && it.id != resizedBlock.id }
+            .sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.id })
             .toList()
 
         laneBlocks.forEach { block ->
@@ -3057,9 +4756,17 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             if (block.timeIndex < cursor) {
                 block.timeIndex = cursor
             }
-            val durationUnits = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
+            val durationUnits = block.durationUnits()
             cursor = block.timeIndex + durationUnits
         }
+    }
+
+    private fun pushForwardFollowingBlocksInLane(resizedBlock: TimelineBlock, resizedUnits: Int) {
+        pushForwardFollowingBlocksInLane(
+            sceneBlocks = getBlocks(),
+            resizedBlock = resizedBlock,
+            resizedUnits = resizedUnits
+        )
     }
 
     private fun findFirstAvailableTimeIndexInLane(
@@ -3078,7 +4785,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
         var candidate = normalizedTargetTime
         laneBlocks.forEach { block ->
-            val blockDuration = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
+            val blockDuration = block.durationUnits()
             val blockEnd = block.timeIndex + blockDuration
             if (blockEnd <= candidate) {
                 return@forEach
@@ -3154,6 +4861,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setCanvasSize(width: Int, height: Int) {
+        ClipRenderCache.clear()
         canvasWidth = width
         canvasHeight = height
         project = project.copy(
@@ -3219,37 +4927,80 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         onionSkinSettings = onionSkinSettings.copy(nextColor = color)
     }
 
-    /**
-     * Returns frames for onion skin rendering (previous frames).
-     */
-    fun getOnionSkinPreviousFrames(): List<Pair<Frame, Float>> {
+    data class OnionSkinFrameReference(
+        val frameIndex: Int,
+        val frame: Frame,
+        val opacity: Float
+    )
+
+    private fun buildOnionSkinFrameReferences(
+        frameDistanceLimit: Int,
+        direction: Int,
+        baseOpacity: Float
+    ): List<OnionSkinFrameReference> {
         if (!onionSkinSettings.enabled) return emptyList()
-        val result = mutableListOf<Pair<Frame, Float>>()
-        for (i in 1..onionSkinSettings.previousFrames) {
-            val idx = currentFrameIndex - i
-            if (idx >= 0) {
-                val opacity = onionSkinSettings.previousOpacity * (1f - (i - 1).toFloat() / onionSkinSettings.previousFrames)
-                getPrimaryBlockAtFrame(idx)?.frame?.let { result.add(it to opacity) }
+        val safeDistanceLimit = frameDistanceLimit.coerceAtLeast(0)
+        if (safeDistanceLimit == 0) return emptyList()
+        val frameCount = getFrameCount()
+        val currentPrimaryBlockId = getPrimaryBlockAtFrame(currentFrameIndex)?.id
+        val seenBlockIds = mutableSetOf<Long>().apply {
+            currentPrimaryBlockId?.let(::add)
+        }
+        val result = mutableListOf<OnionSkinFrameReference>()
+        for (distance in 1..safeDistanceLimit) {
+            val scanIndex = currentFrameIndex + (direction * distance)
+            if (scanIndex !in 0 until frameCount) {
+                break
             }
+            val block = getPrimaryBlockAtFrame(scanIndex) ?: continue
+            if (!seenBlockIds.add(block.id)) continue
+            val opacity =
+                baseOpacity *
+                    (1f - (distance - 1).toFloat() / safeDistanceLimit)
+            result.add(
+                OnionSkinFrameReference(
+                    frameIndex = scanIndex,
+                    frame = block.frame,
+                    opacity = opacity
+                )
+            )
         }
         return result
     }
 
     /**
+     * Returns frames for onion skin rendering (previous frames) together with their real frame index.
+     */
+    fun getOnionSkinPreviousFrameReferences(): List<OnionSkinFrameReference> {
+        return buildOnionSkinFrameReferences(
+            frameDistanceLimit = onionSkinSettings.previousFrames,
+            direction = -1,
+            baseOpacity = onionSkinSettings.previousOpacity
+        )
+    }
+
+    /**
+     * Returns frames for onion skin rendering (next frames) together with their real frame index.
+     */
+    fun getOnionSkinNextFrameReferences(): List<OnionSkinFrameReference> {
+        return buildOnionSkinFrameReferences(
+            frameDistanceLimit = onionSkinSettings.nextFrames,
+            direction = 1,
+            baseOpacity = onionSkinSettings.nextOpacity
+        )
+    }
+
+    /**
+     * Returns frames for onion skin rendering (previous frames).
+     */
+    fun getOnionSkinPreviousFrames(): List<Pair<Frame, Float>> =
+        getOnionSkinPreviousFrameReferences().map { it.frame to it.opacity }
+
+    /**
      * Returns frames for onion skin rendering (next frames).
      */
-    fun getOnionSkinNextFrames(): List<Pair<Frame, Float>> {
-        if (!onionSkinSettings.enabled) return emptyList()
-        val result = mutableListOf<Pair<Frame, Float>>()
-        for (i in 1..onionSkinSettings.nextFrames) {
-            val idx = currentFrameIndex + i
-            if (idx < getFrameCount()) {
-                val opacity = onionSkinSettings.nextOpacity * (1f - (i - 1).toFloat() / onionSkinSettings.nextFrames)
-                getPrimaryBlockAtFrame(idx)?.frame?.let { result.add(it to opacity) }
-            }
-        }
-        return result
-    }
+    fun getOnionSkinNextFrames(): List<Pair<Frame, Float>> =
+        getOnionSkinNextFrameReferences().map { it.frame to it.opacity }
 
     // ===== Playback =====
 
@@ -3257,13 +5008,41 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         if (isPlaying) {
             stopPlayback()
         } else {
+            if (hasCanvasSelection) {
+                playbackStartAfterSelectionCommit = true
+                requestCanvasSelectionAction(CanvasSelectionAction.COMMIT)
+                return
+            }
             startPlayback()
         }
     }
 
     private fun startPlayback() {
+        if (isPlaying) return
         val totalFrames = getFrameCount()
         if (totalFrames <= 1) return
+        val playbackStartFrameIndex = currentFrameIndex
+        val nextFrameIndex = (playbackStartFrameIndex + 1) % totalFrames
+        ensureVisibleFrameLayersRasters(playbackStartFrameIndex)
+        ensureVisibleFrameLayersRasters(nextFrameIndex)
+        ensureCurrentFrameBitmap()
+        prewarmClipRenderCacheForFrame(playbackStartFrameIndex)
+        prewarmPlaybackCompositeForFrame(playbackStartFrameIndex)
+        if (nextFrameIndex != playbackStartFrameIndex) {
+            prewarmClipRenderCacheForFrame(nextFrameIndex)
+            prewarmPlaybackCompositeForFrame(nextFrameIndex)
+        }
+        // Pre-warm ALL remaining frames in background so the first loop is smooth
+        viewModelScope.launch(Dispatchers.Default) {
+            for (offset in 2 until totalFrames) {
+                if (!isPlaying) break
+                val frame = (playbackStartFrameIndex + offset) % totalFrames
+                ensureVisibleFrameLayersRasters(frame)
+                prewarmClipRenderCacheForFrame(frame)
+                prewarmPlaybackCompositeForFrame(frame)
+            }
+        }
+        playbackStartAfterSelectionCommit = false
         onionSkinEnabledBeforePlayback = onionSkinSettings.enabled
         shouldRestoreOnionSkinAfterPlayback = true
         if (onionSkinSettings.enabled) {
@@ -3276,18 +5055,16 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 delay((1000L / project.fps).coerceAtLeast(16L))
                 currentSubFrameIndex = 0
                 currentFrameIndex = (currentFrameIndex + 1) % totalFrames
-                val block = getPrimaryBlockAtFrame(currentFrameIndex)
-                currentBlockId = block?.id
-                if (block != null) {
-                    lastFocusedBlockId = block.id
-                }
-                frameVersion++
-                timelineVersion++
+                syncFrameNavigationSelection(currentFrameIndex, shouldPreserveClipEditingFocusOnPlayheadNavigation())
+                val upcomingFrameIndex = (currentFrameIndex + 1) % totalFrames
+                prewarmClipRenderCacheForFrame(upcomingFrameIndex)
+                prewarmPlaybackCompositeForFrame(upcomingFrameIndex)
             }
         }
     }
 
     fun stopPlayback() {
+        playbackStartAfterSelectionCommit = false
         isPlaying = false
         playbackJob?.cancel()
         playbackJob = null
@@ -3301,22 +5078,14 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         stopPlayback()
         currentFrameIndex = 0
         currentSubFrameIndex = 0
-        val block = getPrimaryBlockAtFrame(currentFrameIndex)
-        currentBlockId = block?.id
-        if (block != null) lastFocusedBlockId = block.id
-        currentLayerIndex = restoreFrameActiveLayer(block?.frame, currentLayerIndex)
-        frameVersion++
+        syncFrameNavigationSelection(currentFrameIndex, shouldPreserveClipEditingFocusOnPlayheadNavigation())
     }
 
     fun goToLastFrame() {
         stopPlayback()
         currentFrameIndex = getFrameCount() - 1
         currentSubFrameIndex = 0
-        val block = getPrimaryBlockAtFrame(currentFrameIndex)
-        currentBlockId = block?.id
-        if (block != null) lastFocusedBlockId = block.id
-        currentLayerIndex = restoreFrameActiveLayer(block?.frame, currentLayerIndex)
-        frameVersion++
+        syncFrameNavigationSelection(currentFrameIndex, shouldPreserveClipEditingFocusOnPlayheadNavigation())
     }
 
     fun goToPreviousFrame() {
@@ -3326,11 +5095,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         if (currentFrameIndex > 0) {
             currentFrameIndex--
             currentSubFrameIndex = 0
-            val block = getPrimaryBlockAtFrame(currentFrameIndex)
-            currentBlockId = block?.id
-            if (block != null) lastFocusedBlockId = block.id
-            currentLayerIndex = restoreFrameActiveLayer(block?.frame, currentLayerIndex)
-            frameVersion++
+            syncFrameNavigationSelection(currentFrameIndex, shouldPreserveClipEditingFocusOnPlayheadNavigation())
         }
     }
 
@@ -3341,11 +5106,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         if (currentFrameIndex < getFrameCount() - 1) {
             currentFrameIndex++
             currentSubFrameIndex = 0
-            val block = getPrimaryBlockAtFrame(currentFrameIndex)
-            currentBlockId = block?.id
-            if (block != null) lastFocusedBlockId = block.id
-            currentLayerIndex = restoreFrameActiveLayer(block?.frame, currentLayerIndex)
-            frameVersion++
+            syncFrameNavigationSelection(currentFrameIndex, shouldPreserveClipEditingFocusOnPlayheadNavigation())
         }
     }
 
@@ -3499,6 +5260,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         stopPlayback()
         recycleProjectBitmaps()
         blockPreviewVersions.clear()
+        blockVisualTokens.clear()
+        clipContentTokens.clear()
+        nextBlockVisualToken = 0L
+        ClipRenderCache.clear()
         project = AnimationProject(
             name = name,
             fps = fps.coerceIn(1, 60),
@@ -3516,9 +5281,15 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         timelineVersion++
         contentVersion++
         currentProjectId = projectRepository.generateProjectId()
+        resetPersistenceTracking(isDirty = true)
         saveProjectNow()
         refreshProjectList()
     }
+
+    val visibleBrushLibraryPresets: List<BrushPreset>
+        get() = brushPresets
+            .filter { it.isFactoryPreset }
+            .sortedWith(compareBy<BrushPreset>({ BrushPresetRepository.factorySortIndex(it.factoryKey) }, { it.createdAt }))
 
     fun loadProjectThumbnail(
         projectId: String,
@@ -3668,16 +5439,16 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun saveProjectNow(
         refreshList: Boolean = true,
-        projectToSave: AnimationProject = buildPersistenceSnapshot()
+        projectToSave: AnimationProject? = null
     ): Boolean {
         autoSaveJob?.cancel()
         val requestedGeneration = ++saveGeneration
-        val ok = runBlocking {
-            autoSaveMutex.withLock {
-                if (requestedGeneration != saveGeneration) {
-                    return@withLock false
-                }
-                persistProjectSnapshot(projectToSave)
+        val snapshot = projectToSave ?: buildPersistenceSnapshotBlocking()
+        val ok = synchronized(persistenceLock) {
+            if (requestedGeneration != saveGeneration) {
+                false
+            } else {
+                persistProjectSnapshot(snapshot)
             }
         }
         if (ok && refreshList) {
@@ -3688,18 +5459,19 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun saveProjectNowAsync(
         refreshList: Boolean = true,
-        projectToSave: AnimationProject = buildPersistenceSnapshot(),
+        projectToSave: AnimationProject? = null,
         onCompleted: ((Boolean) -> Unit)? = null
     ) {
         autoSaveJob?.cancel()
         val requestedGeneration = ++saveGeneration
         viewModelScope.launch {
+            val snapshot = projectToSave ?: buildPersistenceSnapshotAsync()
             val ok = withContext(Dispatchers.IO) {
-                autoSaveMutex.withLock {
+                synchronized(persistenceLock) {
                     if (requestedGeneration != saveGeneration) {
-                        return@withLock false
+                        return@synchronized false
                     }
-                    persistProjectSnapshot(projectToSave)
+                    persistProjectSnapshot(snapshot)
                 }
             }
             if (ok && refreshList) {
@@ -3734,9 +5506,14 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         stopPlayback()
         clearUndoRedoStacks()
         blockPreviewVersions.clear()
+        blockVisualTokens.clear()
+        clipContentTokens.clear()
+        nextBlockVisualToken = 0L
+        ClipRenderCache.clear()
         project = loadedProject
         ensureProjectScenesInitialized()
         currentProjectId = projectId
+        resetPersistenceTracking(isDirty = false)
         canvasWidth = project.canvasWidth
         canvasHeight = project.canvasHeight
         syncBrushFromProject(project)
@@ -3746,7 +5523,30 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         contentVersion++
         projectRepository.setLastOpenedProjectId(projectId)
         refreshProjectList()
+        // Pre-load all layer rasters in background so playback starts instantly
+        preloadAllLayerRasters()
         return true
+    }
+
+    private fun preloadAllLayerRasters() {
+        viewModelScope.launch(Dispatchers.Default) {
+            val scene = getCurrentScene() ?: return@launch
+            scene.blocks.forEach { block ->
+                block.frame.layers.forEach { layer ->
+                    if (layer.isVisible) {
+                        WorkspaceCompositor.ensureLayerRaster(layer, project)
+                    }
+                }
+                // Also pre-load nested clip block layers
+                block.clip?.blocks?.forEach { nested ->
+                    nested.frame.layers.forEach { layer ->
+                        if (layer.isVisible) {
+                            WorkspaceCompositor.ensureLayerRaster(layer, project)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun requestAutosave() {
@@ -3761,16 +5561,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (frameChanged) {
             currentFrameIndex = index
-            val block = getPrimaryBlockAtFrame(index)
-            currentBlockId = block?.id
-            block?.let {
-                lastFocusedBlockId = it.id
-                currentLayerIndex = restoreFrameActiveLayer(it.frame, currentLayerIndex)
-            } ?: run {
-                currentLayerIndex = 0
-            }
-            frameVersion++
-            timelineVersion++
+            syncFrameNavigationSelection(index, shouldPreserveClipEditingFocusOnPlayheadNavigation())
         }
         currentSubFrameIndex = 0
         if (!scrubbing) {
@@ -3903,6 +5694,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun scheduleAutosave() {
+        markPersistenceDirty()
         autoSaveJob?.cancel()
         val requestedGeneration = ++saveGeneration
         autoSaveJob = viewModelScope.launch {
@@ -3910,12 +5702,12 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             if (requestedGeneration != saveGeneration) {
                 return@launch
             }
-            val snapshot = buildPersistenceSnapshot()
-            autoSaveMutex.withLock {
-                if (requestedGeneration != saveGeneration) {
-                    return@withLock
-                }
-                withContext(Dispatchers.IO) {
+            val snapshot = buildPersistenceSnapshotAsync()
+            withContext(Dispatchers.IO) {
+                synchronized(persistenceLock) {
+                    if (requestedGeneration != saveGeneration) {
+                        return@synchronized
+                    }
                     persistProjectSnapshot(snapshot)
                 }
             }
@@ -3929,6 +5721,12 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val ok = projectRepository.saveProject(currentProjectId, projectToSave)
         if (ok) {
             projectRepository.setLastOpenedProjectId(currentProjectId)
+            synchronized(persistenceSnapshotLock) {
+                cachedPersistenceSnapshot = projectToSave
+                persistenceSnapshotDirty = false
+            }
+        } else {
+            markPersistenceDirty()
         }
         return ok
     }
@@ -3949,6 +5747,50 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }.toMutableList()
         )
+    }
+
+    private fun buildPersistenceSnapshotBlocking(): AnimationProject {
+        synchronized(persistenceSnapshotLock) {
+            if (!persistenceSnapshotDirty) {
+                cachedPersistenceSnapshot?.let { return it }
+            }
+        }
+        val snapshot = buildPersistenceSnapshot()
+        synchronized(persistenceSnapshotLock) {
+            cachedPersistenceSnapshot = snapshot
+            persistenceSnapshotDirty = false
+        }
+        return snapshot
+    }
+
+    private suspend fun buildPersistenceSnapshotAsync(): AnimationProject {
+        synchronized(persistenceSnapshotLock) {
+            if (!persistenceSnapshotDirty) {
+                cachedPersistenceSnapshot?.let { return it }
+            }
+        }
+        val snapshot = withContext(Dispatchers.Default) {
+            buildPersistenceSnapshot()
+        }
+        synchronized(persistenceSnapshotLock) {
+            cachedPersistenceSnapshot = snapshot
+            persistenceSnapshotDirty = false
+        }
+        return snapshot
+    }
+
+    private fun markPersistenceDirty() {
+        synchronized(persistenceSnapshotLock) {
+            persistenceSnapshotDirty = true
+            cachedPersistenceSnapshot = null
+        }
+    }
+
+    private fun resetPersistenceTracking(isDirty: Boolean) {
+        synchronized(persistenceSnapshotLock) {
+            persistenceSnapshotDirty = isDirty
+            cachedPersistenceSnapshot = null
+        }
     }
 
     private fun recycleProjectBitmaps() {
@@ -4005,25 +5847,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     private fun cloneScene(source: Scene, nameOverride: String): Scene {
         val blocks = source.blocks
             .sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id })
-            .map { block ->
-                val clonedLayers = block.frame.layers.map { layer -> cloneLayer(layer) }.toMutableList()
-                val activeIndex = block.frame.activeLayerId
-                    ?.let { activeId -> block.frame.layers.indexOfFirst { it.id == activeId } }
-                    ?.takeIf { it >= 0 }
-                    ?: 0
-                TimelineBlock(
-                    name = block.name,
-                    timeIndex = block.timeIndex,
-                    laneIndex = block.laneIndex,
-                    zOrder = block.zOrder,
-                    frame = Frame(
-                        layers = clonedLayers,
-                        activeLayerId = clonedLayers.getOrNull(activeIndex)?.id ?: clonedLayers.firstOrNull()?.id,
-                        durationMs = block.frame.durationMs,
-                        durationMultiplier = block.frame.durationMultiplier
-                    )
-                )
-            }
+            .map(::cloneTimelineBlock)
             .toMutableList()
         return Scene(
             name = nameOverride.trim().ifBlank { "${source.name} Copy" },
@@ -4060,11 +5884,21 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 block.name = "Frame ${index + 1}"
             }
 
+            block.clip?.let { clip ->
+                if (clip.name.isBlank()) {
+                    clip.name = block.name
+                }
+                val clipScene = Scene(id = clip.id, name = clip.name, blocks = clip.blocks)
+                ensureSceneBlocksInitialized(clipScene)
+                normalizeSceneBlocks(clipScene)
+            }
+
             if (block.frame.layers.isEmpty()) {
                 block.frame.layers.add(createEmptyLayer())
             }
 
             block.frame.durationMultiplier = block.frame.durationMultiplier.coerceAtLeast(1f)
+            block.clipDurationUnitsOverride = block.clipDurationUnitsOverride?.coerceAtLeast(1)
             block.frame.layers.forEachIndexed { layerIndex, layer ->
                 if (layer.name.isBlank()) {
                     layer.name = if (layerIndex == 0) "Drawing" else "Layer ${layerIndex + 1}"
@@ -4100,11 +5934,18 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         timelineResizeSession = null
         activeTimelineInteraction = TimelineActiveInteraction.NONE
         blockResizeDirty = false
+        playbackStartAfterSelectionCommit = false
         selectedBlockIds = emptySet()
         isTimelineSelectionMode = false
         isTimelineRangeMode = false
         rangeStartSlot = null
         rangeEndSlot = null
+        currentClipInstanceSourceRect = null
+        currentClipInstanceSourceBlockId = null
+        activeExternalClipTransformBlockId = null
+        externalClipSession = null
+        editingFocusedBlockId = null
+        timelineInteractionBlockId = null
     }
 
     private fun syncSceneScopedState(
@@ -4117,15 +5958,22 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         if (clearUndoHistory) {
             clearUndoRedoStacks()
         }
+        activeClipHostBlockId = null
+        activeClipName = null
         syncResolvedActiveSceneIds(scene)
         resetSceneScopedUiState()
 
         val firstBlock = getFirstBlockInScene(scene)
-        currentBlockId = firstBlock?.id
-        lastFocusedBlockId = firstBlock?.id
-        currentFrameIndex = firstBlock?.timeIndex ?: 0
-        currentSubFrameIndex = 0
-        currentLayerIndex = restoreFrameActiveLayer(firstBlock?.frame, 0)
+        updateEditingFocus(
+            block = firstBlock,
+            syncPlayhead = true,
+            updateLayerSelection = true
+        )
+        // Auto-select LASSO if the initial block is a clip
+        if (firstBlock != null && firstBlock.isClipBlock() && currentTool != DrawingTool.LASSO) {
+            toolBeforeClipFocus = currentTool
+            currentTool = DrawingTool.LASSO
+        }
         frameVersion++
         timelineVersion++
         if (markContentChanged) {
@@ -4158,10 +6006,32 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         super.onCleared()
         stopPlayback()
         autoSaveJob?.cancel()
-        saveProjectNow()
+        if (currentProjectId.isNotBlank()) {
+            val snapshot = synchronized(persistenceSnapshotLock) {
+                if (!persistenceSnapshotDirty) {
+                    cachedPersistenceSnapshot
+                } else {
+                    null
+                }
+            }
+            CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+                try {
+                    val finalSnapshot = snapshot ?: buildPersistenceSnapshotAsync()
+                    withContext(Dispatchers.IO) {
+                        synchronized(persistenceLock) {
+                            persistProjectSnapshot(finalSnapshot)
+                        }
+                    }
+                } finally {
+                    recycleProjectBitmaps()
+                }
+            }
+        } else {
+            recycleProjectBitmaps()
+        }
         canvasSelectionClipboard?.bitmap?.takeIf { !it.isRecycled }?.recycle()
         canvasSelectionClipboard = null
-        recycleProjectBitmaps()
+        ClipRenderCache.clear()
     }
 
     private companion object {

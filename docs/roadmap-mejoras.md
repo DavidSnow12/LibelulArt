@@ -1,230 +1,250 @@
-# LibelulArt - Roadmap de mejoras seguras
+# LibelulArt - Roadmap de producto (6-8 semanas)
 
-> Objetivo: priorizar las siguientes mejoras de la app sin romper las funciones ya estables.
-> Fecha: 2026-03-16
+> Objetivo: priorizar las mejoras con mayor impacto visible para el usuario sin romper las funciones ya estables.
+> Fecha de revision real: 2026-03-28
+> Este documento reemplaza la version anterior del roadmap y queda alineado con `docs/skills.md`.
 
-## Principios para no romper lo actual
+## 1) Estado actual
 
-- Cambiar una sola area grande por fase.
-- Mantener compatibilidad con proyectos guardados anteriores.
-- Evitar refactors globales si no desbloquean una mejora concreta.
-- Separar primero modelo/logica, luego UI.
-- Agregar tests en cada fase sobre la parte tocada.
-- Mantener rutas actuales como fallback mientras la nueva UI madura.
+LibelulArt ya tiene una base fuerte de editor, persistencia y timeline. La app ya no esta en fase de "activar escenas" o "agregar presets basicos"; hoy el siguiente salto importante es subir la calidad percibida y la sensacion profesional del producto.
 
-## Orden recomendado
+## 2) Que ya esta resuelto
 
-1. Multiples escenas.
-2. Seleccion multiple y edicion por rangos en timeline.
-3. Presets de pincel.
+- Escenas con CRUD visual, escena activa persistente y export por escena o por todas.
+- Timeline con multi-seleccion, range selection, box selection, drag grupal, resize grupal y drag vertical libre restaurado.
+- Presets de pincel persistentes con import/export JSON, presets de fabrica y soporte de texturas `asset://...` e importadas.
+- Memoria por frame y por herramienta para `Pen`, `Brush` y `Eraser`.
+- Capas individuales por frame; los frames nuevos ya no heredan la pila de capas completa.
+- Lasso con mover, rotar, escalar y pivote central movible.
+- Persistencia robusta con autosave, restauracion del ultimo proyecto y migracion legacy.
 
-## Fase 1: Multiples escenas
+## 3) Que esta casi terminado
 
-### Objetivo
+### Brush Library Pro
 
-Permitir que el proyecto tenga varias escenas editables desde la UI sin romper el flujo actual de una sola escena.
+Ya tiene navegador vertical, preview en vivo, icono activo del brush, thumbnails persistentes y panel tecnico separado. Le falta una pasada fuerte de polish visual para llegar al nivel esperado.
 
-### Alcance minimo seguro
+### Lasso / Transform
 
-- Agregar `currentSceneIndex` o `currentSceneId` al `AnimationViewModel`.
-- Reemplazar accesos rigidos a `project.scenes.first()` por accesos a la escena activa.
-- Mantener como fallback la primera escena si no hay seleccion valida.
-- Crear UI minima para:
-  - listar escenas
-  - crear escena
-  - renombrar escena
-  - duplicar escena
-  - borrar escena
-  - cambiar de escena
+La base funcional ya esta muy fuerte. Falta sobre todo refinamiento visual y mejores detalles de feedback.
 
-### Por que empezar aqui
+### Timeline avanzado
 
-- El modelo ya soporta `scenes`.
-- Hoy la app ya guarda/carga escenas, pero no las expone bien.
-- Desbloquea proyectos mas grandes sin tocar el motor de dibujo.
+La interaccion central ya es estable. Lo que queda pendiente es mas de herramientas pro y refinamiento que de funcionalidad basica.
 
-### Riesgos
+## 4) Que sigue incompleto
 
-- Que timeline, onion skin o playback sigan leyendo siempre la primera escena.
-- Que al borrar una escena quede un indice invalido.
-- Que previews/export sigan saliendo de la escena incorrecta.
+### Brush Library Pro
 
-### Mitigacion
+- miniaturas realmente distintas por preset y familia
+- preview vivo mas fiel al resultado real
+- compactacion final del panel
+- favoritos, tags o filtro minimo
 
-- Centralizar acceso a escena activa en un solo helper.
-- Prohibir escenas vacias: siempre debe existir al menos una.
-- Agregar tests de `load/save/switch/delete scene`.
+### Scene Browser visual
 
-### Criterios de salida
+- thumbnails por escena
+- seleccion visual mas fuerte
+- reorder manual de escenas
 
-- Cambiar de escena actualiza canvas, timeline, capas y playback.
-- Guardar/cargar conserva todas las escenas.
-- Exportar usa la escena activa.
-- Los proyectos viejos siguen abriendo bien.
+### Export avanzado
 
-## Fase 2: Seleccion multiple y edicion por rangos en timeline
+- override de resolucion
+- loop GIF configurable
+- bitrate opcional
 
-### Objetivo
+### Capas avanzadas
 
-Poder seleccionar varios bloques y aplicar acciones de timeline de forma segura.
+- blend modes seguros
+- grupos de capas
+- operaciones por varias capas
 
-### Alcance minimo seguro
+### Proyecto portable
 
-- Agregar estado de seleccion multiple en `AnimationViewModel`.
-- Soportar:
-  - seleccionar bloque individual
-  - agregar/quitar bloques a la seleccion
-  - limpiar seleccion
-  - borrar seleccion
-  - duplicar seleccion
-  - mover seleccion manteniendo offsets relativos
-- UI minima:
-  - modo seleccion
-  - estados visuales de seleccion
-  - acciones basicas en menu contextual
+- export/import de proyecto completo
+- backup sencillo entre dispositivos
 
-### Segunda iteracion de esta fase
+## 5) Orden definitivo de prioridades
 
-- Seleccion por rango horizontal.
-- Edicion por rango de duracion.
-- Markers o etiquetas en timeline.
+1. **Brush Library Pro**
+2. **Scene Browser visual**
+3. **Export avanzado**
+4. **Capas avanzadas**
 
-### Riesgos
+Este orden prioriza polish visible, claridad de uso y valor inmediato para artistas antes de tocar primero las zonas mas fragiles del compositor.
 
-- Colisiones entre drag individual y drag multiple.
-- Superposiciones no deseadas en carriles.
-- Que scrubbing/playhead interfiera con el modo seleccion.
+## 6) Fases de trabajo
 
-### Mitigacion
+### Fase 1: Brush Library Pro
 
-- Introducir `selection mode` explicito.
-- Reusar el motor actual de layout para validar destinos antes de confirmar cambios.
-- Desactivar operaciones ambiguas mientras haya resize o drag activo.
+**Objetivo de producto**
 
-### Criterios de salida
+Hacer que la biblioteca de pinceles se sienta profesional y legible a primera vista.
 
-- Seleccionar varios bloques no rompe el drag actual de un bloque.
-- Duplicar y mover seleccion conserva duraciones y carriles.
-- Autosave y carga restauran el timeline correctamente.
+**Exito esperado para el usuario**
 
-## Fase 3: Presets de pincel
+El usuario debe reconocer brushes, texturas y variantes sin depender tanto del nombre y sin que el panel tape demasiado canvas.
 
-### Objetivo
+**Mejoras visibles para el usuario**
 
-Guardar y reutilizar configuraciones de pincel sin tocar el motor de dibujo base.
+- miniaturas realmente distintas por preset y familia
+- preview vivo mas fiel
+- compactacion final del panel
+- icono activo del toolbar mas exacto
+- favoritos o filtro minimo
 
-### Alcance minimo seguro
+**Alcance minimo seguro**
 
-- Crear modelo `BrushPreset`.
-- Guardar presets en persistencia local separada del proyecto.
-- Soportar:
-  - crear preset desde configuracion actual
-  - aplicar preset
-  - renombrar preset
-  - borrar preset
-- UI minima en el panel de brush/pen.
+- renderer unificado de preview para thumbnails, preview vivo e icono activo
+- compactacion del layout del browser
+- diferenciacion visual clara entre sketching, inking, markers, textures e importadas
+- filtro o favorito minimo sin tocar persistencia compleja
 
-### Riesgos
+**Riesgos**
 
-- Mezclar estado temporal del pincel con presets persistidos.
-- Aplicar un preset y sobrescribir settings sin refrescar el canvas.
+- sobre-diseñar la UI y volver a tapar demasiado el canvas
+- generar miniaturas bonitas pero poco fieles al brush real
 
-### Mitigacion
+**Mitigacion**
 
-- Tratar el preset como snapshot de `BrushSettings`.
-- Aplicar siempre presets via `AnimationViewModel`.
-- Testear round-trip: guardar preset, recargar, aplicar, verificar.
+- mantener cache versionado
+- usar un renderer comun para todas las previews
+- validar contra el estado real del brush y no solo contra categorias
 
-### Criterios de salida
+**Criterios de salida**
 
-- Los presets sobreviven reinicios.
-- Aplicar preset actualiza sliders, forma, presion y herramienta.
-- Los proyectos siguen guardando el brush actual como hasta ahora.
+- el usuario distingue brushes sin leer nombres
+- el panel deja mas canvas visible
+- preview, icono y thumbnail cuentan la misma historia visual
 
-## Fase 4: Capas avanzadas
+### Fase 2: Scene Browser visual
 
-### Objetivo
+**Objetivo de producto**
 
-Subir la potencia de composicion sin romper capas actuales.
+Hacer que escenas dejen de sentirse solo como CRUD y pasen a sentirse como un navegador visual real.
 
-### Alcance minimo seguro
+**Exito esperado para el usuario**
 
-- Modos de mezcla basicos primero:
-  - normal
-  - multiply
-  - screen
-  - add
-- Luego grupos de capas.
+El usuario debe poder entender rapidamente sus escenas, ubicarse y reordenarlas sin friccion.
 
-### Nota
+**Mejoras visibles para el usuario**
 
-Esta fase conviene despues de escenas/timeline/presets, porque toca composicion, render y export.
+- thumbnails por escena
+- seleccion visual fuerte
+- reorder manual
 
-## Fase 5: Export avanzado
+**Alcance minimo seguro**
 
-### Objetivo
+- panel/lista visual de escenas con thumbnail
+- persistencia del orden
+- feedback claro de escena activa
 
-Agregar mas control de salida sin comprometer las rutas estables actuales.
+**Riesgos**
 
-### Alcance minimo seguro
+- inconsistencias entre thumbnail, orden y escena activa
+- reorder que no persista correctamente
 
-- Override de resolucion de export.
-- Loop count para GIF.
-- Bitrate manual opcional en MP4.
-- Mantener presets actuales como opcion por defecto.
+**Mitigacion**
 
-## Fase 6: QA y proteccion de regresiones
+- centralizar reorder y escena activa en ViewModel
+- tests de round-trip para orden y escena activa
 
-### Objetivo
+**Criterios de salida**
 
-Convertir las mejoras anteriores en una base mas segura para seguir creciendo.
+- navegar escenas es rapido y visual
+- el orden persiste sin inconsistencias
+- la escena activa siempre coincide con el preview mostrado
 
-### Tests minimos recomendados
+### Fase 3: Export avanzado
 
-- Persistencia:
-  - proyecto con varias escenas
-  - cambio de escena activa
-  - timeline con bloques en varios carriles
-- Timeline:
-  - mover bloque
-  - resize
-  - seleccion multiple
-- Export:
-  - escena activa correcta
-  - rango correcto
-  - nombres y destinos correctos
-- Brush presets:
-  - guardar/aplicar/eliminar
+**Objetivo de producto**
 
-## Plan de entrega recomendado
+Dar mas control de salida sin volver complejo el flujo simple actual.
 
-### Entrega 1
+**Exito esperado para el usuario**
 
-- Multiples escenas con UI minima.
-- Tests de persistencia.
+Quien quiera exportar rapido sigue haciendolo en pocos pasos; quien necesite mas control encuentra opciones avanzadas sin romper presets existentes.
 
-### Entrega 2
+**Mejoras visibles para el usuario**
 
-- Seleccion multiple basica.
-- Duplicar / borrar / mover seleccion.
-- Tests de timeline.
+- override de resolucion
+- loop GIF configurable
+- bitrate opcional
 
-### Entrega 3
+**Alcance minimo seguro**
 
-- Presets de pincel.
-- Tests de persistencia de presets.
+- mantener presets actuales como camino por defecto
+- abrir opciones avanzadas solo cuando realmente agregan valor
 
-### Entrega 4
+**Riesgos**
 
-- Modos de mezcla basicos.
-- Export avanzado.
+- combinaciones invalidas por formato
+- complejidad innecesaria en el dialogo
 
-## Recomendacion practica
+**Mitigacion**
 
-Si quieres avanzar sin riesgo, el mejor siguiente desarrollo real es:
+- validacion fuerte de requests
+- mantener presets simples como default
+- mostrar controles avanzados de forma progresiva
 
-1. activar escena actual en `ViewModel`
-2. adaptar timeline/canvas/export a escena activa
-3. agregar selector simple de escenas en UI
+**Criterios de salida**
 
-Ese cambio da mucho valor y aprovecha una capacidad que ya esta en el modelo, asi que es la mejora con mejor relacion impacto/riesgo.
+- export avanzado es opcional
+- presets actuales siguen siendo el camino simple
+- export no gana regresiones de compatibilidad
+
+### Fase 4: Capas avanzadas
+
+**Objetivo de producto**
+
+Subir la potencia artistica del app sin romper compositor, previews ni export.
+
+**Exito esperado para el usuario**
+
+El usuario debe sentir que gana capacidad compositiva real, no solo mas controles tecnicos.
+
+**Mejoras visibles para el usuario**
+
+- primeros blend modes seguros
+- evaluacion separada de grupos de capas
+
+**Alcance minimo seguro**
+
+- introducir primero `normal`, `multiply`, `screen`, `add`
+- dejar grupos de capas como subfase posterior dentro de la misma linea
+
+**Riesgos**
+
+- divergencia entre editor y export
+- onion skin o previews inconsistentes
+
+**Mitigacion**
+
+- tocar primero solo el compositor principal
+- tests de render determinista y export
+
+**Criterios de salida**
+
+- mezcla consistente en editor, previews y export
+- los modos iniciales son fiables antes de abrir grupos de capas
+
+## 7) No abrir todavia
+
+Para no dispersar el foco, estas lineas no deberian abrirse antes de cerrar las 4 fases principales:
+
+- onboarding completo o tutorial largo
+- grandes refactors de arquitectura sin impacto visible inmediato
+- features experimentales de pintura avanzada o motor pictorico nuevo
+- automatizaciones complejas
+- sistema grande de preferencias globales si no destraba una fase prioritaria
+
+## 8) Siguiente iniciativa real
+
+La siguiente iniciativa con mejor relacion impacto/riesgo es **Fase 1: Brush Library Pro**.
+
+Es donde hoy existe mas infraestructura ya hecha y donde todavia se nota mas la distancia entre lo funcional y lo profesional.
+
+## 9) Historial del roadmap
+
+- 2026-03-16: roadmap inicial centrado en escenas, seleccion multiple y presets basicos.
+- 2026-03-28: roadmap rehecho con enfoque de producto, horizonte 6-8 semanas y prioridades reordenadas hacia polish visible y UX profesional.

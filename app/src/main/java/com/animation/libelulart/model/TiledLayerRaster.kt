@@ -250,6 +250,22 @@ class TiledLayerRaster(
         )
     }
 
+    /**
+     * Returns the alpha component (0–255) of the pixel at workspace coordinates [x],[y].
+     * Returns 0 if the coordinate is out of bounds or no tile covers the point.
+     */
+    fun getPixelAlpha(x: Int, y: Int): Int {
+        if (x < 0 || x >= width || y < 0 || y >= height) return 0
+        val col = x / tileSize
+        val row = y / tileSize
+        val tile = tiles[TileCoordinate(col, row)] ?: return 0
+        if (tile.isRecycled) return 0
+        val localX = x - col * tileSize
+        val localY = y - row * tileSize
+        if (localX < 0 || localX >= tile.width || localY < 0 || localY >= tile.height) return 0
+        return tile.getPixel(localX, localY).ushr(24)
+    }
+
     fun replaceRect(rect: Rect, bitmap: Bitmap) {
         clearRect(rect)
         drawBitmapAt(bitmap, rect.left.toFloat(), rect.top.toFloat())

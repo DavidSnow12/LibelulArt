@@ -50,7 +50,8 @@ data class TimelineResizeBlockState(
     val timeIndex: Int,
     val laneIndex: Int,
     val zOrder: Int,
-    val durationUnits: Int
+    val durationUnits: Int,
+    val clipDurationUnitsOverride: Int? = null
 )
 
 data class TimelineBoxSelectionSession(
