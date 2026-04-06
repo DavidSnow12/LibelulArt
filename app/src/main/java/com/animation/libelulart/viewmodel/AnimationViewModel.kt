@@ -385,9 +385,15 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     private var blockResizeDirty: Boolean = false
 
     fun getTimelineFocusedBlockId(): Long? {
-        timelineInteractionBlockId?.let { return it }
-        externalClipSession?.hostBlockId?.let { return it }
-        activeExternalClipTransformBlockId?.let { return it }
+        timelineInteractionBlockId?.let { interactionId ->
+            findBlockInCurrentTimelineContext(interactionId)?.let { return it.id }
+        }
+        externalClipSession?.hostBlockId
+            ?.let(::findActiveClipBlockById)
+            ?.let { return it.id }
+        activeExternalClipTransformBlockId
+            ?.let(::findActiveClipBlockById)
+            ?.let { return it.id }
         if (hasCanvasSelection) {
             editingFocusedBlockId?.let { return it }
         }
@@ -1728,14 +1734,49 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         return getBlocks().firstOrNull { it.id == targetId }
     }
 
+    private fun findActiveClipBlockById(blockId: Long?): TimelineBlock? {
+        val targetId = blockId ?: return null
+        return getBlocksAtTime(currentFrameIndex)
+            .firstOrNull { it.id == targetId && it.isClipBlock() }
+    }
+
+    private fun findClipBlockInCurrentTimelineContext(blockId: Long?): TimelineBlock? {
+        val targetId = blockId ?: return null
+        return getBlocks()
+            .firstOrNull { it.id == targetId && it.isClipBlock() }
+    }
+
+    private fun getCommitableClipHostBlock(): TimelineBlock? {
+        if (isEditingClip) return null
+        externalClipSession?.hostBlockId
+            ?.let(::findClipBlockInCurrentTimelineContext)
+            ?.let { return it }
+        pendingClipCommitSession?.hostBlockId
+            ?.let(::findClipBlockInCurrentTimelineContext)
+            ?.let { return it }
+        activeExternalClipTransformBlockId
+            ?.let(::findClipBlockInCurrentTimelineContext)
+            ?.let { return it }
+        timelineInteractionBlockId
+            ?.let(::findClipBlockInCurrentTimelineContext)
+            ?.let { return it }
+        editingFocusedBlockId
+            ?.let(::findClipBlockInCurrentTimelineContext)
+            ?.let { return it }
+        currentBlockId
+            ?.let(::findClipBlockInCurrentTimelineContext)
+            ?.let { return it }
+        return null
+    }
+
     private fun clearExternalClipInteractionStateIfNeeded(block: TimelineBlock) {
         if (block.isClipBlock() && block.id == activeExternalClipTransformBlockId) {
             return // Same clip — keep session
         }
-        // When switching from one clip to another, save the old session
-        // so stampSelection can still commit the old clip's transform
-        if (block.isClipBlock() && externalClipSession != null) {
-            pendingClipCommitSession = externalClipSession
+        // Any navigation away from the active clip must preserve the previous session
+        // until the canvas stamps the live selection and commits its transform.
+        externalClipSession?.let { session ->
+            pendingClipCommitSession = session
         }
         currentClipInstanceSourceRect = null
         currentClipInstanceSourceBlockId = null
@@ -2532,12 +2573,12 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         findBlockInCurrentTimelineContext(timelineInteractionBlockId)?.let { interactionBlock ->
             return interactionBlock
         }
-        externalClipSession?.let { session ->
-            getBlocks().firstOrNull { it.id == session.hostBlockId && it.isClipBlock() }?.let { return it }
-        }
-        activeExternalClipTransformBlockId?.let { pinnedId ->
-            getBlocks().firstOrNull { it.id == pinnedId && it.isClipBlock() }?.let { return it }
-        }
+        externalClipSession?.hostBlockId
+            ?.let(::findActiveClipBlockById)
+            ?.let { return it }
+        activeExternalClipTransformBlockId
+            ?.let(::findActiveClipBlockById)
+            ?.let { return it }
         val selectedId = currentBlockId
         activeBlocks.firstOrNull { it.id == selectedId }?.let { return it }
         activeBlocks.firstOrNull()?.let { return it }
@@ -2921,30 +2962,20 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun getSelectedClipHostBlock(): TimelineBlock? {
         if (isEditingClip) return null
-        externalClipSession?.let { session ->
-            val sessionBlock = getBlocks().firstOrNull { it.id == session.hostBlockId && it.isClipBlock() }
-            if (sessionBlock != null) {
-                return sessionBlock
-            }
-            externalClipSession = null
-        }
-        activeExternalClipTransformBlockId?.let { pinnedId ->
-            val pinnedBlock = getBlocks().firstOrNull { it.id == pinnedId && it.isClipBlock() }
-            if (pinnedBlock != null) {
-                return pinnedBlock
-            }
-            activeExternalClipTransformBlockId = null
-            externalClipSession = null
-        }
+        externalClipSession?.hostBlockId
+            ?.let(::findActiveClipBlockById)
+            ?.let { return it }
+        activeExternalClipTransformBlockId
+            ?.let(::findActiveClipBlockById)
+            ?.let { return it }
         timelineInteractionBlockId
-            ?.let { interactionId -> getBlocks().firstOrNull { it.id == interactionId && it.isClipBlock() } }
+            ?.let(::findActiveClipBlockById)
             ?.let { return it }
         editingFocusedBlockId
-            ?.let { focusedId -> getBlocks().firstOrNull { it.id == focusedId && it.isClipBlock() } }
+            ?.let(::findActiveClipBlockById)
             ?.let { return it }
         return currentBlockId
-            ?.let { selectedId -> getBlocks().firstOrNull { it.id == selectedId && it.isClipBlock() } }
-            ?: getCurrentBlock()?.takeIf { it.isClipBlock() }
+            ?.let(::findActiveClipBlockById)
     }
 
     fun isCurrentBlockClipInstanceEditableOnCanvas(): Boolean {
@@ -3155,9 +3186,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val session = externalClipSession ?: pendingClipCommitSession
         val block = session
             ?.let { activeSession ->
-                getBlocks().firstOrNull { it.id == activeSession.hostBlockId && it.isClipBlock() }
+                findClipBlockInCurrentTimelineContext(activeSession.hostBlockId)
             }
-            ?: getSelectedClipHostBlock()
+            ?: getCommitableClipHostBlock()
             ?: run {
                 activeExternalClipTransformBlockId = null
                 externalClipSession = null

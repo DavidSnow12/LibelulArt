@@ -446,6 +446,461 @@ class EditorTimelineCanvasFlowsTest {
     }
 
     @Test
+    fun lassoMoveThenPlayheadScrub_preservesArtworkAndClearsSelection() {
+        createProject("Lasso Scrub QA")
+
+        composeRule.runOnIdle { viewModel().addFrame() }
+        composeRule.waitUntil(5_000) { viewModel().getFrameCount() == 2 && viewModel().currentFrameIndex == 1 }
+        composeRule.onNodeWithContentDescription("Ruler Frame 1").performClick()
+        composeRule.waitUntil(5_000) { viewModel().currentFrameIndex == 0 }
+
+        drawStrokeOnCanvas(280f, 300f, 500f, 300f)
+        waitUntilCurrentRasterIsNotEmpty()
+        val originalSignature = captureCurrentRasterSignature()
+
+        composeRule.runOnIdle { viewModel().selectTool(DrawingTool.LASSO) }
+        composeRule.waitUntil(5_000) {
+            findDrawingView()?.getCurrentToolForTesting() == DrawingTool.LASSO
+        }
+        drawLassoOnCanvas(
+            listOf(
+                OffsetFromBitmap(240f, 250f),
+                OffsetFromBitmap(540f, 250f),
+                OffsetFromBitmap(540f, 350f),
+                OffsetFromBitmap(240f, 350f)
+            )
+        )
+
+        lateinit var originalBounds: android.graphics.RectF
+        composeRule.runOnIdle {
+            originalBounds = requireNotNull(findDrawingView()?.getSelectionBoundsForTesting())
+        }
+
+        dragSelectionHandle(
+            handleIndex = 0,
+            delta = mapBitmapDeltaToCanvasOffset(deltaX = 420f, deltaY = 40f)
+        )
+
+        composeRule.waitUntil(5_000) {
+            val drawingView = findDrawingView() ?: return@waitUntil false
+            val updatedBounds = drawingView.getSelectionBoundsForTesting() ?: return@waitUntil false
+            updatedBounds.left > originalBounds.left + 120f
+        }
+
+        composeRule.runOnIdle {
+            assertTrue(viewModel().beginPlayheadScrub(1f))
+            viewModel().updatePlayheadScrub(1f)
+            viewModel().endPlayheadScrub()
+        }
+        composeRule.waitUntil(5_000) {
+            viewModel().currentFrameIndex == 1 &&
+                findDrawingView()?.hasSelectionForTesting() == false
+        }
+
+        assertTrue(currentRasterSignature() == RasterSignature.EMPTY)
+
+        composeRule.onNodeWithContentDescription("Ruler Frame 1").performClick()
+        composeRule.waitUntil(5_000) {
+            viewModel().currentFrameIndex == 0 &&
+                findDrawingView()?.hasSelectionForTesting() == false
+        }
+
+        val transformedSignature = captureCurrentRasterSignature()
+        assertFalse(transformedSignature == RasterSignature.EMPTY)
+        assertFalse(transformedSignature == originalSignature)
+    }
+
+    @Test
+    fun clipCanvasTransform_scrubCommitsChanges_andAddFrameFocusesNewFrame() {
+        createProject("Clip Canvas Scrub QA")
+
+        drawStrokeOnCanvas(280f, 300f, 520f, 300f)
+        waitUntilCurrentRasterIsNotEmpty()
+        composeRule.runOnIdle { viewModel().addFrame() }
+        composeRule.waitUntil(5_000) { viewModel().getFrameCount() == 2 && viewModel().currentFrameIndex == 1 }
+        composeRule.onNodeWithContentDescription("Ruler Frame 1").performClick()
+        composeRule.waitUntil(5_000) { viewModel().currentFrameIndex == 0 }
+
+        var clipHostId = -1L
+        composeRule.runOnIdle {
+            val viewModel = viewModel()
+            val blockIds = viewModel.getBlocks()
+                .sortedBy { it.timeIndex }
+                .map { it.id }
+            assertEquals(2, blockIds.size)
+            viewModel.enterTimelineSelectionMode()
+            viewModel.toggleBlockSelection(blockIds[1])
+            assertTrue(viewModel.convertSelectionToClip())
+            viewModel.selectTool(DrawingTool.LASSO)
+            clipHostId = requireNotNull(viewModel.getCurrentBlock()).id
+        }
+        composeRule.waitUntil(5_000) {
+            clipHostId > 0L &&
+                viewModel().getBlocks().any { it.id == clipHostId && it.clip != null } &&
+                viewModel().isCurrentBlockClipInstanceEditableOnCanvas() &&
+                findDrawingView()?.hasExternalSelection() == true
+        }
+
+        lateinit var originalBounds: android.graphics.RectF
+        composeRule.runOnIdle {
+            originalBounds = requireNotNull(findDrawingView()?.getSelectionBoundsForTesting())
+        }
+
+        dragSelectionHandle(
+            handleIndex = 0,
+            delta = mapBitmapDeltaToCanvasOffset(deltaX = 220f, deltaY = 80f)
+        )
+
+        composeRule.waitUntil(5_000) {
+            val drawingView = findDrawingView() ?: return@waitUntil false
+            val movedBounds = drawingView.getSelectionBoundsForTesting() ?: return@waitUntil false
+            movedBounds.left > originalBounds.left + 60f
+        }
+
+        composeRule.runOnIdle {
+            assertTrue(viewModel().beginPlayheadScrub(1f))
+            viewModel().updatePlayheadScrub(1f)
+            viewModel().endPlayheadScrub()
+        }
+        composeRule.waitUntil(5_000) {
+            viewModel().currentFrameIndex == 1 &&
+                findDrawingView()?.hasSelectionForTesting() == false
+        }
+
+        composeRule.runOnIdle {
+            val clipBlock = requireNotNull(viewModel().getBlocks().firstOrNull { it.id == clipHostId })
+            assertFalse(clipBlock.instanceTransform.isIdentity)
+        }
+
+        composeRule.runOnIdle { viewModel().addFrame() }
+        composeRule.waitUntil(5_000) {
+            val viewModel = viewModel()
+            viewModel.currentFrameIndex == 2 &&
+                viewModel.getCurrentBlock()?.clip == null &&
+                viewModel.getCurrentBlock()?.id == viewModel.getTimelineFocusedBlockId()
+        }
+    }
+
+    @Test
+    fun clipCanvasTransform_switchWithinClipAndBack_rehydratesMovedSelection() {
+        createProject("Clip Canvas Frame Switch QA")
+
+        drawStrokeOnCanvas(280f, 300f, 520f, 300f)
+        waitUntilCurrentRasterIsNotEmpty()
+        composeRule.runOnIdle { viewModel().addFrame() }
+        composeRule.waitUntil(5_000) {
+            viewModel().getFrameCount() == 2 && viewModel().currentFrameIndex == 1
+        }
+        drawStrokeOnCanvas(280f, 300f, 520f, 300f)
+        waitUntilCurrentRasterIsNotEmpty()
+        composeRule.onNodeWithContentDescription("Ruler Frame 1").performClick()
+        composeRule.waitUntil(5_000) { viewModel().currentFrameIndex == 0 }
+
+        var clipHostId = -1L
+        composeRule.runOnIdle {
+            val viewModel = viewModel()
+            val blockIds = viewModel.getBlocks()
+                .sortedBy { it.timeIndex }
+                .map { it.id }
+            assertEquals(2, blockIds.size)
+            viewModel.enterTimelineSelectionMode()
+            viewModel.toggleBlockSelection(blockIds[1])
+            assertTrue(viewModel.convertSelectionToClip())
+            viewModel.selectTool(DrawingTool.LASSO)
+            clipHostId = requireNotNull(viewModel.getCurrentBlock()).id
+        }
+        composeRule.waitUntil(5_000) {
+            clipHostId > 0L &&
+                viewModel().getBlocks().any { it.id == clipHostId && it.clip != null } &&
+                viewModel().isCurrentBlockClipInstanceEditableOnCanvas() &&
+                findDrawingView()?.hasExternalSelection() == true
+        }
+
+        lateinit var originalBounds: android.graphics.RectF
+        composeRule.runOnIdle {
+            originalBounds = requireNotNull(findDrawingView()?.getSelectionBoundsForTesting())
+        }
+
+        dragSelectionHandle(
+            handleIndex = 0,
+            delta = mapBitmapDeltaToCanvasOffset(deltaX = 220f, deltaY = 80f)
+        )
+
+        composeRule.waitUntil(5_000) {
+            val drawingView = findDrawingView() ?: return@waitUntil false
+            val movedBounds = drawingView.getSelectionBoundsForTesting() ?: return@waitUntil false
+            movedBounds.left > originalBounds.left + 60f
+        }
+
+        composeRule.onNodeWithContentDescription("Ruler Frame 2").performClick()
+        composeRule.waitUntil(5_000) {
+            viewModel().currentFrameIndex == 1 &&
+                viewModel().isCurrentBlockClipInstanceEditableOnCanvas() &&
+                findDrawingView()?.hasExternalSelection() == true
+        }
+        composeRule.runOnIdle {
+            val movedBounds = requireNotNull(findDrawingView()?.getSelectionBoundsForTesting())
+            assertTrue(movedBounds.left > originalBounds.left + 60f)
+        }
+
+        composeRule.onNodeWithContentDescription("Ruler Frame 1").performClick()
+        composeRule.waitUntil(5_000) {
+            viewModel().currentFrameIndex == 0 &&
+                viewModel().isCurrentBlockClipInstanceEditableOnCanvas() &&
+                findDrawingView()?.hasExternalSelection() == true
+        }
+        composeRule.runOnIdle {
+            val reloadedBounds = requireNotNull(findDrawingView()?.getSelectionBoundsForTesting())
+            assertTrue(reloadedBounds.left > originalBounds.left + 60f)
+            val clipBlock = requireNotNull(viewModel().getBlocks().firstOrNull { it.id == clipHostId })
+            assertFalse(clipBlock.instanceTransform.isIdentity)
+        }
+    }
+
+    @Test
+    fun clipCanvasTransform_switchToEmptyFrameAndBack_keepsMovedSelection() {
+        createProject("Clip Canvas Empty Frame QA")
+
+        drawStrokeOnCanvas(280f, 300f, 520f, 300f)
+        waitUntilCurrentRasterIsNotEmpty()
+        composeRule.runOnIdle { viewModel().addFrame() }
+        composeRule.waitUntil(5_000) {
+            viewModel().getFrameCount() == 2 && viewModel().currentFrameIndex == 1
+        }
+        SystemClock.sleep(350L)
+        composeRule.runOnIdle { viewModel().addFrame() }
+        composeRule.waitUntil(5_000) {
+            viewModel().getFrameCount() == 3 && viewModel().currentFrameIndex == 2
+        }
+        composeRule.onNodeWithContentDescription("Ruler Frame 1").performClick()
+        composeRule.waitUntil(5_000) { viewModel().currentFrameIndex == 0 }
+
+        var clipHostId = -1L
+        composeRule.runOnIdle {
+            val viewModel = viewModel()
+            val blockIds = viewModel.getBlocks()
+                .sortedBy { it.timeIndex }
+                .map { it.id }
+            assertEquals(3, blockIds.size)
+            viewModel.enterTimelineSelectionMode()
+            viewModel.toggleBlockSelection(blockIds[1])
+            assertTrue(viewModel.convertSelectionToClip())
+            viewModel.selectTool(DrawingTool.LASSO)
+            clipHostId = requireNotNull(viewModel.getCurrentBlock()).id
+        }
+        composeRule.waitUntil(5_000) {
+            clipHostId > 0L &&
+                viewModel().getBlocks().any { it.id == clipHostId && it.clip != null } &&
+                viewModel().isCurrentBlockClipInstanceEditableOnCanvas() &&
+                findDrawingView()?.hasExternalSelection() == true
+        }
+
+        lateinit var originalBounds: android.graphics.RectF
+        composeRule.runOnIdle {
+            originalBounds = requireNotNull(findDrawingView()?.getSelectionBoundsForTesting())
+        }
+
+        dragSelectionHandle(
+            handleIndex = 0,
+            delta = mapBitmapDeltaToCanvasOffset(deltaX = 220f, deltaY = 80f)
+        )
+
+        composeRule.waitUntil(5_000) {
+            val drawingView = findDrawingView() ?: return@waitUntil false
+            val movedBounds = drawingView.getSelectionBoundsForTesting() ?: return@waitUntil false
+            movedBounds.left > originalBounds.left + 60f
+        }
+
+        composeRule.onNodeWithContentDescription("Ruler Frame 3").performClick()
+        composeRule.waitUntil(5_000) {
+            viewModel().currentFrameIndex == 2 &&
+                findDrawingView()?.hasSelectionForTesting() == false
+        }
+
+        composeRule.runOnIdle {
+            val clipBlock = requireNotNull(viewModel().getBlocks().firstOrNull { it.id == clipHostId })
+            assertFalse(clipBlock.instanceTransform.isIdentity)
+        }
+
+        composeRule.onNodeWithContentDescription("Ruler Frame 1").performClick()
+        composeRule.waitUntil(5_000) {
+            viewModel().currentFrameIndex == 0 &&
+                viewModel().isCurrentBlockClipInstanceEditableOnCanvas() &&
+                findDrawingView()?.hasExternalSelection() == true
+        }
+
+        composeRule.runOnIdle {
+            val reloadedBounds = requireNotNull(findDrawingView()?.getSelectionBoundsForTesting())
+            assertTrue(reloadedBounds.left > originalBounds.left + 60f)
+        }
+    }
+
+    @Test
+    fun clipCanvasTransform_selectFrameBlockAndBack_keepsMovedSelection() {
+        createProject("Clip Canvas Block Tap QA")
+
+        drawStrokeOnCanvas(280f, 300f, 520f, 300f)
+        waitUntilCurrentRasterIsNotEmpty()
+        composeRule.runOnIdle { viewModel().addFrame() }
+        composeRule.waitUntil(5_000) {
+            viewModel().getFrameCount() == 2 && viewModel().currentFrameIndex == 1
+        }
+        drawStrokeOnCanvas(280f, 300f, 520f, 300f)
+        waitUntilCurrentRasterIsNotEmpty()
+        SystemClock.sleep(350L)
+        composeRule.runOnIdle { viewModel().addFrame() }
+        composeRule.waitUntil(5_000) {
+            viewModel().getFrameCount() == 3 && viewModel().currentFrameIndex == 2
+        }
+        drawStrokeOnCanvas(280f, 300f, 520f, 300f)
+        waitUntilCurrentRasterIsNotEmpty()
+        composeRule.onNodeWithContentDescription("Ruler Frame 1").performClick()
+        composeRule.waitUntil(5_000) { viewModel().currentFrameIndex == 0 }
+
+        var clipHostId = -1L
+        var normalBlockId = -1L
+        composeRule.runOnIdle {
+            val viewModel = viewModel()
+            val blockIds = viewModel.getBlocks()
+                .sortedBy { it.timeIndex }
+                .map { it.id }
+            assertEquals(3, blockIds.size)
+            viewModel.enterTimelineSelectionMode()
+            viewModel.toggleBlockSelection(blockIds[1])
+            assertTrue(viewModel.convertSelectionToClip())
+            viewModel.selectTool(DrawingTool.LASSO)
+            clipHostId = requireNotNull(viewModel.getCurrentBlock()).id
+            normalBlockId = requireNotNull(
+                viewModel.getBlocks().firstOrNull { it.id != clipHostId && it.clip == null }?.id
+            )
+        }
+        composeRule.waitUntil(5_000) {
+            clipHostId > 0L &&
+                normalBlockId > 0L &&
+                viewModel().getBlocks().any { it.id == clipHostId && it.clip != null } &&
+                viewModel().getBlocks().any { it.id == normalBlockId && it.clip == null } &&
+                viewModel().isCurrentBlockClipInstanceEditableOnCanvas() &&
+                findDrawingView()?.hasExternalSelection() == true
+        }
+
+        lateinit var originalBounds: android.graphics.RectF
+        composeRule.runOnIdle {
+            originalBounds = requireNotNull(findDrawingView()?.getSelectionBoundsForTesting())
+        }
+
+        dragSelectionHandle(
+            handleIndex = 0,
+            delta = mapBitmapDeltaToCanvasOffset(deltaX = 220f, deltaY = 80f)
+        )
+
+        composeRule.waitUntil(5_000) {
+            val drawingView = findDrawingView() ?: return@waitUntil false
+            val movedBounds = drawingView.getSelectionBoundsForTesting() ?: return@waitUntil false
+            movedBounds.left > originalBounds.left + 60f
+        }
+
+        composeRule.runOnIdle { viewModel().selectBlock(normalBlockId) }
+        composeRule.waitUntil(5_000) {
+            viewModel().getCurrentBlock()?.id == normalBlockId &&
+                viewModel().getTimelineFocusedBlockId() == normalBlockId &&
+                !viewModel().isCurrentBlockClipInstanceEditableOnCanvas() &&
+                findDrawingView()?.hasSelectionForTesting() == false
+        }
+
+        composeRule.runOnIdle {
+            val clipBlock = requireNotNull(viewModel().getBlocks().firstOrNull { it.id == clipHostId })
+            assertFalse(clipBlock.instanceTransform.isIdentity)
+        }
+
+        composeRule.runOnIdle { viewModel().selectBlock(clipHostId) }
+        composeRule.waitUntil(5_000) {
+            viewModel().getCurrentBlock()?.id == clipHostId &&
+                viewModel().getTimelineFocusedBlockId() == clipHostId &&
+                viewModel().isCurrentBlockClipInstanceEditableOnCanvas() &&
+                findDrawingView()?.hasExternalSelection() == true
+        }
+
+        composeRule.runOnIdle {
+            val reloadedBounds = requireNotNull(findDrawingView()?.getSelectionBoundsForTesting())
+            assertTrue(reloadedBounds.left > originalBounds.left + 60f)
+        }
+    }
+
+    @Test
+    fun reloadedProject_clipCanvasTransform_scrubStillCommitsChanges() {
+        createProject("Clip Reload QA")
+
+        drawStrokeOnCanvas(280f, 300f, 520f, 300f)
+        waitUntilCurrentRasterIsNotEmpty()
+        composeRule.runOnIdle { viewModel().addFrame() }
+        composeRule.waitUntil(5_000) { viewModel().getFrameCount() == 2 && viewModel().currentFrameIndex == 1 }
+        composeRule.onNodeWithContentDescription("Ruler Frame 1").performClick()
+        composeRule.waitUntil(5_000) { viewModel().currentFrameIndex == 0 }
+
+        var clipHostId = -1L
+        var savedProjectId = ""
+        composeRule.runOnIdle {
+            val viewModel = viewModel()
+            val blockIds = viewModel.getBlocks()
+                .sortedBy { it.timeIndex }
+                .map { it.id }
+            assertEquals(2, blockIds.size)
+            viewModel.enterTimelineSelectionMode()
+            viewModel.toggleBlockSelection(blockIds[1])
+            assertTrue(viewModel.convertSelectionToClip())
+            clipHostId = requireNotNull(viewModel.getCurrentBlock()).id
+            assertTrue(viewModel.saveProjectNow())
+            savedProjectId = viewModel.currentProjectId
+        }
+
+        createProject("Clip Reload Switch QA")
+
+        composeRule.runOnIdle {
+            val viewModel = viewModel()
+            assertTrue(viewModel.loadProject(savedProjectId))
+            viewModel.selectOnlyBlock(clipHostId)
+            viewModel.selectTool(DrawingTool.LASSO)
+        }
+        composeRule.waitUntil(5_000) {
+            viewModel().currentProjectId == savedProjectId &&
+                viewModel().getCurrentBlock()?.id == clipHostId &&
+                viewModel().isCurrentBlockClipInstanceEditableOnCanvas() &&
+                findDrawingView()?.hasExternalSelection() == true
+        }
+
+        lateinit var originalBounds: android.graphics.RectF
+        composeRule.runOnIdle {
+            originalBounds = requireNotNull(findDrawingView()?.getSelectionBoundsForTesting())
+        }
+
+        dragSelectionHandle(
+            handleIndex = 0,
+            delta = mapBitmapDeltaToCanvasOffset(deltaX = 220f, deltaY = 80f)
+        )
+
+        composeRule.waitUntil(5_000) {
+            val drawingView = findDrawingView() ?: return@waitUntil false
+            val movedBounds = drawingView.getSelectionBoundsForTesting() ?: return@waitUntil false
+            movedBounds.left > originalBounds.left + 60f
+        }
+
+        composeRule.runOnIdle {
+            assertTrue(viewModel().beginPlayheadScrub(1f))
+            viewModel().updatePlayheadScrub(1f)
+            viewModel().endPlayheadScrub()
+        }
+        composeRule.waitUntil(5_000) {
+            viewModel().currentFrameIndex == 1 &&
+                findDrawingView()?.hasSelectionForTesting() == false
+        }
+
+        composeRule.runOnIdle {
+            val clipBlock = requireNotNull(viewModel().getBlocks().firstOrNull { it.id == clipHostId })
+            assertFalse(clipBlock.instanceTransform.isIdentity)
+        }
+    }
+
+    @Test
     fun lassoClassic_handlesExposePivotScaleRotate_andScaleStillWorks() {
         createProject("Lasso Classic Handle QA")
 

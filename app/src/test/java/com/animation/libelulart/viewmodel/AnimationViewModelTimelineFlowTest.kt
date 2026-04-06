@@ -276,10 +276,12 @@ class AnimationViewModelTimelineFlowTest {
             this[7] += 1f
         }
 
-        // Move playhead away before commit; the clip focus should stay pinned.
+        // Move playhead away before commit; the transform must still commit,
+        // but the visible root focus should follow the new frame.
         viewModel.selectFrame(5)
-        assertEquals(clipBlock.id, viewModel.getTimelineFocusedBlockId())
-        assertTrue(viewModel.getCurrentBlock()?.isClipBlock() == true)
+        assertEquals(tail.id, viewModel.getTimelineFocusedBlockId())
+        assertEquals(tail.id, viewModel.getCurrentBlock()?.id)
+        assertFalse(viewModel.isCurrentBlockClipInstanceEditableOnCanvas())
 
         viewModel.commitCurrentClipInstanceTransform(updatedCorners)
 
@@ -289,6 +291,95 @@ class AnimationViewModelTimelineFlowTest {
             expected = updatedCorners,
             actual = mapClipTransformToCorners(updatedBlock.instanceTransform, originalCorners)
         )
+    }
+
+    @Test
+    fun clipInstanceTransform_commitRemainsStableAfterSelectingDifferentFrameBlock() {
+        anchor.frame.layers.clear()
+        anchor.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.RED
+        )
+        companion.frame.layers.clear()
+        companion.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.BLUE
+        )
+        tail.frame.layers.clear()
+        tail.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.GREEN
+        )
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+        viewModel.selectTool(DrawingTool.TRANSFORM)
+
+        val clipboard = requireNotNull(viewModel.buildCurrentClipInstanceClipboard())
+        clipboard.bitmap.recycle()
+
+        val originalCorners = requireNotNull(viewModel.getCurrentClipInstanceInitialCorners())
+        val updatedCorners = originalCorners.copyOf().apply {
+            this[0] += 6f
+            this[1] += 3f
+            this[2] += 6f
+            this[3] += 3f
+            this[4] += 6f
+            this[5] += 3f
+            this[6] += 6f
+            this[7] += 3f
+        }
+
+        viewModel.selectBlock(tail.id)
+        assertEquals(tail.id, viewModel.getTimelineFocusedBlockId())
+        assertEquals(tail.id, viewModel.getCurrentBlock()?.id)
+        assertFalse(viewModel.isCurrentBlockClipInstanceEditableOnCanvas())
+
+        viewModel.commitCurrentClipInstanceTransform(updatedCorners)
+
+        val updatedBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.id == clipBlock.id })
+        assertTrue(updatedBlock.instanceTransform.deformQuad.isEmpty())
+        assertCornersClose(
+            expected = updatedCorners,
+            actual = mapClipTransformToCorners(updatedBlock.instanceTransform, originalCorners)
+        )
+    }
+
+    @Test
+    fun addFrame_whileClipIsSelected_movesPlayheadToNewFrameAndDropsClipCanvasFocus() {
+        anchor.frame.layers.clear()
+        anchor.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.RED
+        )
+        companion.frame.layers.clear()
+        companion.frame.layers += TestProjectFactory.solidStageLayer(
+            project = viewModel.project,
+            color = Color.BLUE
+        )
+        viewModel.enterTimelineSelectionMode()
+        viewModel.toggleBlockSelection(companion.id)
+        assertTrue(viewModel.convertSelectionToClip())
+
+        val clipBlock = requireNotNull(viewModel.getBlocks().firstOrNull { it.clip != null })
+        viewModel.selectBlock(clipBlock.id)
+        viewModel.selectTool(DrawingTool.TRANSFORM)
+
+        val clipboard = requireNotNull(viewModel.buildCurrentClipInstanceClipboard())
+        clipboard.bitmap.recycle()
+        assertTrue(viewModel.isCurrentBlockClipInstanceEditableOnCanvas())
+
+        viewModel.addFrame()
+
+        val insertedBlock = requireNotNull(viewModel.getCurrentBlock())
+        assertFalse(insertedBlock.isClipBlock())
+        assertEquals(clipBlock.timeIndex + clipBlock.durationUnits(), viewModel.currentFrameIndex)
+        assertEquals(insertedBlock.id, viewModel.currentBlockId)
+        assertEquals(insertedBlock.id, viewModel.getTimelineFocusedBlockId())
+        assertFalse(viewModel.isCurrentBlockClipInstanceEditableOnCanvas())
     }
 
     @Test
@@ -1417,6 +1508,7 @@ class AnimationViewModelTimelineFlowTest {
         assertEquals(2, movedNeighbor.timeIndex)
         assertEquals(2, untouchedCompanion.timeIndex)
         assertEquals(insertedBlock.id, viewModel.getCurrentBlock()?.id)
+        assertEquals(insertedBlock.id, viewModel.getTimelineFocusedBlockId())
         assertEquals(1, viewModel.currentFrameIndex)
     }
 
@@ -1436,6 +1528,7 @@ class AnimationViewModelTimelineFlowTest {
         assertEquals(2, movedCompanion.timeIndex)
         assertEquals(5, untouchedTail.timeIndex)
         assertEquals(insertedBlock.id, viewModel.currentBlockId)
+        assertEquals(insertedBlock.id, viewModel.getTimelineFocusedBlockId())
         assertEquals(4, viewModel.currentFrameIndex)
     }
 

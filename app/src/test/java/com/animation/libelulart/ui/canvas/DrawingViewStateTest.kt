@@ -155,4 +155,24 @@ class DrawingViewStateTest {
         assertTrue(clipboardBitmap.isRecycled.not())
         clipboardBitmap.recycle()
     }
+
+    @Test
+    fun rebindingRasterWithoutCommit_keepsExternalSelectionVisible() {
+        val clipboardBitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        assertTrue(
+            view.loadExternalSelectionSnapshot(
+                CanvasSelectionClipboard(
+                    bitmap = clipboardBitmap,
+                    originLeft = 5f,
+                    originTop = 5f
+                )
+            )
+        )
+
+        view.setCurrentLayerRaster(null, commitPendingSelection = false)
+
+        assertTrue(view.hasExternalSelection())
+        assertTrue(view.hasSelectionForTesting())
+        clipboardBitmap.recycle()
+    }
 }

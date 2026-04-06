@@ -101,15 +101,6 @@ fun DrawingCanvas(
         viewModel.project.stageLeft,
         viewModel.project.stageTop
     ) {
-        val contextKey = "${viewModel.currentFrameIndex}:${viewModel.currentBlockId}:${viewModel.currentLayerIndex}"
-        if (lastRasterContextKey != null &&
-            lastRasterContextKey != contextKey &&
-            (viewModel.currentTool == DrawingTool.LASSO || viewModel.currentTool == DrawingTool.TRANSFORM)
-        ) {
-            drawingView.stampSelection()
-        }
-        lastRasterContextKey = contextKey
-
         drawingView.setWorkspaceConfig(
             stageWidth = viewModel.canvasWidth,
             stageHeight = viewModel.canvasHeight,
@@ -123,6 +114,10 @@ fun DrawingCanvas(
     // New/opened projects should start centered horizontally and anchored near the top,
     // staying above the timeline grip instead of preserving the previous viewport.
     LaunchedEffect(viewModel.currentProjectId) {
+        lastRasterContextKey = null
+        lastExternalClipSelectionLoadKey = null
+        drawingView.clearTransientBitmapStateForDetach()
+        drawingView.setPlaybackCompositeBitmap(null)
         drawingView.setWorkspaceConfig(
             stageWidth = viewModel.canvasWidth,
             stageHeight = viewModel.canvasHeight,
@@ -136,6 +131,23 @@ fun DrawingCanvas(
 
     LaunchedEffect(viewModel.project.canvasColor) {
         drawingView.setCanvasBackgroundColor(viewModel.project.canvasColor)
+    }
+
+    LaunchedEffect(
+        viewModel.currentFrameIndex,
+        viewModel.currentBlockId,
+        viewModel.currentLayerIndex
+    ) {
+        val contextKey = "${viewModel.currentFrameIndex}:${viewModel.currentBlockId}:${viewModel.currentLayerIndex}"
+        if (
+            lastRasterContextKey != null &&
+            lastRasterContextKey != contextKey &&
+            !drawingView.hasExternalSelection() &&
+            (viewModel.currentTool == DrawingTool.LASSO || viewModel.currentTool == DrawingTool.TRANSFORM)
+        ) {
+            drawingView.stampSelection()
+        }
+        lastRasterContextKey = contextKey
     }
 
     // Keep selection alive while switching between Lazo and Transform.
@@ -160,6 +172,11 @@ fun DrawingCanvas(
             return@LaunchedEffect
         }
         if (!viewModel.isCurrentBlockClipInstanceEditableOnCanvas()) {
+            if (drawingView.hasExternalSelection()) {
+                // When the clip falls out of the editable canvas context, commit any pending
+                // instance transform instead of discarding it while the playhead moves away.
+                drawingView.stampSelection()
+            }
             lastExternalClipSelectionLoadKey = null
             return@LaunchedEffect
         }
@@ -175,20 +192,13 @@ fun DrawingCanvas(
             append(viewModel.currentFrameIndex)
         }
         if (drawingView.hasExternalSelection()) {
-            if (lastExternalClipSelectionLoadKey != null && lastExternalClipSelectionLoadKey != loadKey) {
-                val oldClipId = lastExternalClipSelectionLoadKey?.substringBefore(':')
-                val newClipId = loadKey.substringBefore(':')
-                if (oldClipId != newClipId) {
-                    // Different clip — commit old transform before loading the new one
-                    drawingView.stampSelection()
-                } else {
-                    // Same clip, different frame — just clear and reload (no transform change)
-                    drawingView.clearSelection()
-                }
-            } else {
+            if (lastExternalClipSelectionLoadKey == loadKey) {
                 lastExternalClipSelectionLoadKey = loadKey
                 return@LaunchedEffect
             }
+            // Any clip/frame transition first commits the live transform, then reloads if
+            // the new canvas context still exposes an editable clip host.
+            drawingView.stampSelection()
         }
         if (lastExternalClipSelectionLoadKey == loadKey) {
             return@LaunchedEffect
@@ -233,7 +243,10 @@ fun DrawingCanvas(
             stageTop = viewModel.project.stageTop
         )
         val isScrubbing = viewModel.timelineScrubSession != null
-        val usePlaybackComposite = viewModel.isPlaying || isScrubbing
+        val shouldBypassPlaybackComposite =
+            isScrubbing &&
+                (viewModel.hasCanvasSelection || viewModel.isCurrentBlockClipInstanceEditableOnCanvas())
+        val usePlaybackComposite = (viewModel.isPlaying || isScrubbing) && !shouldBypassPlaybackComposite
         if (usePlaybackComposite) {
             drawingView.setPlaybackCompositeBitmap(viewModel.getPlaybackCompositeBitmapForCurrentFrame())
             drawingView.setVisibleLayerRasters(

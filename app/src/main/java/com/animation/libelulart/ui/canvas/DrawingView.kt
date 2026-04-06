@@ -440,7 +440,10 @@ class DrawingView @JvmOverloads constructor(
         if (currentLayerRaster !== raster && hasSelection) {
             if (commitPendingSelection) {
                 stampSelection()
-            } else {
+            } else if (selectionCommitMode != SelectionCommitMode.EXTERNAL_INSTANCE) {
+                // External clip selections are rendered independently from the bound raster.
+                // Keeping them alive avoids a race where the clip host is hidden before the
+                // external selection snapshot is reloaded.
                 // Rebinding raster after undo/redo/frame sync must not restamp into stale content.
                 clearSelection()
             }
