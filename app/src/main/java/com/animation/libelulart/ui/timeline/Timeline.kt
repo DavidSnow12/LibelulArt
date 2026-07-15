@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -47,6 +49,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
@@ -54,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -74,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import com.animation.libelulart.ui.UiTestTags
 import androidx.compose.ui.zIndex
 import com.animation.libelulart.model.TimelineBlock
+import com.animation.libelulart.model.TimelineMarker
 import com.animation.libelulart.timeline.TimelineActiveInteraction
 import com.animation.libelulart.timeline.TimelineBoxSelectionSession
 import com.animation.libelulart.timeline.TimelineBlockPlacement
@@ -84,6 +90,8 @@ import com.animation.libelulart.timeline.TimelineRangeHandle
 import com.animation.libelulart.timeline.TimelineViewportState
 import com.animation.libelulart.ui.preview.PreviewBitmapCache
 import com.animation.libelulart.ui.theme.AccentPink
+import com.animation.libelulart.ui.theme.AudioTeal
+import com.animation.libelulart.ui.theme.AudioTealDim
 import com.animation.libelulart.ui.theme.DarkBackground
 import com.animation.libelulart.ui.theme.DarkPanel
 import com.animation.libelulart.ui.theme.DarkSurface
@@ -103,6 +111,8 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 private val RULER_HEIGHT = 34.dp
+private val MARKER_LANE_HEIGHT = 20.dp
+private val AUDIO_LANE_HEIGHT = 36.dp
 private val TIMELINE_ROW_HEIGHT = 64.dp
 private val TIMELINE_GRID_PADDING = 12.dp
 private val TIMELINE_VERTICAL_SPACING = 8.dp
@@ -137,12 +147,9 @@ private const val TIMELINE_PAN_Y_STEP_DEADZONE_PX = 0.18f
 private const val TIMELINE_ONE_FINGER_PAN_START_THRESHOLD_PX = 3f
 private const val TIMELINE_SCROLL_X_SMOOTHING = 0.72f
 private const val TIMELINE_SCROLL_Y_SMOOTHING = 0.42f
-private const val TIMELINE_FLING_SAMPLE_WINDOW_MS = 90L
-private const val TIMELINE_FLING_MIN_SPEED_PX_PER_SEC = 1050f
-private const val TIMELINE_FLING_MAX_SPEED_PX_PER_SEC = 2200f
-private const val TIMELINE_FLING_STOP_SPEED_PX_PER_SEC = 90f
-private const val TIMELINE_FLING_FRICTION_PER_FRAME = 0.72f
-private const val TIMELINE_FLING_MAX_DURATION_MS = 200L
+// 19.7: TIMELINE_FLING_* (SAMPLE_WINDOW / MIN_SPEED / MAX_SPEED / STOP_SPEED /
+// FRICTION / MAX_DURATION) moved to TimelineFlingController.kt as `internal`
+// const vals so both Timeline locals and the controller can read them.
 
 @Composable
 fun Timeline(
@@ -157,10 +164,22 @@ fun Timeline(
     val density = LocalDensity.current
     var fpsMenuExpanded by remember { mutableStateOf(false) }
     var onionMenuExpanded by remember { mutableStateOf(false) }
-    val coroutineScope = rememberCoroutineScope()
-    var gestureViewportOverride by remember { mutableStateOf<TimelineViewportState?>(null) }
-    var panFlingJob by remember { mutableStateOf<Job?>(null) }
-    val displayViewport = gestureViewportOverride ?: viewModel.timelineViewport
+    // 19.7: pan/scroll fling state + START_PAN_FLING lambda now encapsulated
+    // in TimelineFlingController. Previously the closures `stopPanFling`,
+    // `cancelPanFling`, `previewViewport`, `commitViewport`, `startPanFling`
+    // plus `panFlingJob` / `gestureViewportOverride` were ~150 inline lines
+    // inside this Composable.
+    val flingController = rememberTimelineFlingController(
+        currentModelViewport = { viewModel.timelineViewport },
+        commitViewportToModel = { nextViewport ->
+            viewModel.updateTimelineViewport(
+                nextViewport.scrollX,
+                nextViewport.scrollY,
+                nextViewport.zoom
+            )
+        }
+    )
+    val displayViewport = flingController.displayViewport
     val timelineStructureState = viewModel.getTimelineRenderState(viewport = displayViewport)
     val displayRenderOffsetX = 0f
     val overviewScaleX = viewModel.timelineOverviewScaleX.coerceIn(
@@ -177,36 +196,19 @@ fun Timeline(
     ) * overviewScaleX
     val rowHeight = TIMELINE_ROW_HEIGHT * overviewScaleY
     val rowSpacing = TIMELINE_VERTICAL_SPACING * overviewScaleY
-    val stopPanFling: (Boolean) -> Unit = { commitCurrent ->
-        val hadActiveFling = panFlingJob != null
-        panFlingJob?.cancel()
-        panFlingJob = null
-        if (commitCurrent && hadActiveFling) {
-            gestureViewportOverride?.let { flingViewport ->
-                viewModel.updateTimelineViewport(
-                    flingViewport.scrollX,
-                    flingViewport.scrollY,
-                    flingViewport.zoom
-                )
-            }
-            gestureViewportOverride = null
-        }
-    }
-    val cancelPanFling = { stopPanFling(true) }
     DisposableEffect(Unit) {
         onDispose {
-            stopPanFling(false)
+            flingController.stopPanFling(false)
         }
     }
     val previewViewport: (TimelineViewportState) -> Unit = { nextViewport ->
-        gestureViewportOverride = nextViewport
+        flingController.previewViewport(nextViewport)
     }
     val previewRenderOffsetX: (Float) -> Unit = { _ -> }
     val commitViewport: (TimelineViewportState) -> Unit = { nextViewport ->
-        stopPanFling(false)
-        gestureViewportOverride = null
-        viewModel.updateTimelineViewport(nextViewport.scrollX, nextViewport.scrollY, nextViewport.zoom)
+        flingController.commitViewport(nextViewport)
     }
+    val cancelPanFling = { flingController.cancelPanFling() }
     val startPanFling: (
         TimelineViewportState,
         Float,
@@ -215,52 +217,17 @@ fun Timeline(
         Float,
         Float
     ) -> Unit = { startViewport, initialVelocityPxPerSec, flingContentWidthPx, flingContentHeightPx, flingViewportWidthPx, flingViewportHeightPx ->
-        stopPanFling(false)
-        val initialVelocity = initialVelocityPxPerSec
-            .coerceIn(-TIMELINE_FLING_MAX_SPEED_PX_PER_SEC, TIMELINE_FLING_MAX_SPEED_PX_PER_SEC)
-        if (abs(initialVelocity) < TIMELINE_FLING_MIN_SPEED_PX_PER_SEC) {
-            commitViewport(startViewport)
-        } else {
-            panFlingJob = coroutineScope.launch {
-                var animatedViewport = startViewport
-                var velocityPxPerSec = initialVelocity
-                val startFrameNanos = withFrameNanos { it }
-                var previousFrameNanos = startFrameNanos
-                gestureViewportOverride = animatedViewport
-
-                while (isActive) {
-                    val frameNanos = withFrameNanos { it }
-                    val elapsedMs = (frameNanos - startFrameNanos) / 1_000_000L
-                    if (elapsedMs >= TIMELINE_FLING_MAX_DURATION_MS) break
-
-                    val deltaMs = ((frameNanos - previousFrameNanos) / 1_000_000f).coerceAtLeast(1f)
-                    previousFrameNanos = frameNanos
-                    if (abs(velocityPxPerSec) < TIMELINE_FLING_STOP_SPEED_PX_PER_SEC) break
-
-                    val nextViewport = TimelineLayoutEngine.clampViewport(
-                        viewport = animatedViewport.copy(
-                            scrollX = animatedViewport.scrollX - (velocityPxPerSec * (deltaMs / 1000f))
-                        ),
-                        contentWidthPx = flingContentWidthPx,
-                        contentHeightPx = flingContentHeightPx,
-                        viewportWidthPx = flingViewportWidthPx,
-                        viewportHeightPx = flingViewportHeightPx
-                    )
-                    if (abs(nextViewport.scrollX - animatedViewport.scrollX) < 0.1f) break
-
-                    animatedViewport = nextViewport
-                    gestureViewportOverride = animatedViewport
-                    val decay = TIMELINE_FLING_FRICTION_PER_FRAME.pow(deltaMs / 16.6667f)
-                    velocityPxPerSec *= decay
-                }
-
-                panFlingJob = null
-                commitViewport(animatedViewport)
-            }
-        }
+        flingController.startPanFling(
+            startViewport = startViewport,
+            initialVelocityPxPerSec = initialVelocityPxPerSec,
+            flingContentWidthPx = flingContentWidthPx,
+            flingContentHeightPx = flingContentHeightPx,
+            flingViewportWidthPx = flingViewportWidthPx,
+            flingViewportHeightPx = flingViewportHeightPx
+        )
     }
     val currentViewportProvider = {
-        gestureViewportOverride ?: viewModel.timelineViewport
+        flingController.displayViewport
     }
     val currentRenderOffsetXProvider = {
         0f
@@ -294,7 +261,9 @@ fun Timeline(
             val bodyViewportWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
             val bodyViewportHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
             val rulerHeightPx = with(density) { RULER_HEIGHT.toPx() }
-            val surfaceViewportHeightPx = (bodyViewportHeightPx - rulerHeightPx).coerceAtLeast(1f)
+            val markerLaneHeightPx = with(density) { MARKER_LANE_HEIGHT.toPx() }
+            val audioLaneHeightPx = with(density) { AUDIO_LANE_HEIGHT.toPx() }
+            val surfaceViewportHeightPx = (bodyViewportHeightPx - rulerHeightPx - markerLaneHeightPx - audioLaneHeightPx).coerceAtLeast(1f)
             val renderState = viewModel.getTimelineRenderState(
                 viewport = displayViewport,
                 slotWidthPx = with(density) { frameSlotWidth.toPx() },
@@ -303,7 +272,7 @@ fun Timeline(
                 viewportWidthPx = bodyViewportWidthPx,
                 viewportHeightPx = surfaceViewportHeightPx
             )
-            val displayViewport = gestureViewportOverride ?: renderState.viewport
+            val displayViewport = flingController.displayViewport
             val placements = renderState.visiblePlacements
             val blocksById = renderState.blocksById
             val totalColumns = renderState.totalColumns
@@ -337,6 +306,24 @@ fun Timeline(
                     onCancelPanFling = cancelPanFling,
                     modifier = Modifier.fillMaxWidth().height(RULER_HEIGHT).background(DarkBackground)
                 )
+                TimelineMarkerLane(
+                    viewModel = viewModel,
+                    frameSlotWidth = frameSlotWidth,
+                    viewport = displayViewport,
+                    renderOffsetX = displayRenderOffsetX,
+                    firstVisibleColumn = renderState.firstVisibleColumn,
+                    lastVisibleColumn = renderState.lastVisibleColumn,
+                    modifier = Modifier.fillMaxWidth().height(MARKER_LANE_HEIGHT).background(DarkBackground.copy(alpha = 0.7f))
+                )
+                TimelineAudioLane(
+                    viewModel = viewModel,
+                    frameSlotWidth = frameSlotWidth,
+                    viewport = displayViewport,
+                    renderOffsetX = displayRenderOffsetX,
+                    firstVisibleColumn = renderState.firstVisibleColumn,
+                    lastVisibleColumn = renderState.lastVisibleColumn,
+                    modifier = Modifier.fillMaxWidth().height(AUDIO_LANE_HEIGHT).background(DarkBackground.copy(alpha = 0.5f))
+                )
                 TimelineSurface(
                     viewModel = viewModel,
                     blocksById = blocksById,
@@ -365,7 +352,7 @@ fun Timeline(
                     onCommitViewport = commitViewport,
                     onStartPanFling = startPanFling,
                     onCancelPanFling = cancelPanFling,
-                    shouldCommitViewportClamp = gestureViewportOverride == null,
+                    shouldCommitViewportClamp = !flingController.isFlinging,
                     modifier = Modifier.fillMaxWidth().weight(1f).background(DarkPanel)
                 )
             }
@@ -1085,6 +1072,266 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TimelineMarkerLane(
+    viewModel: AnimationViewModel,
+    frameSlotWidth: Dp,
+    viewport: TimelineViewportState,
+    renderOffsetX: Float,
+    firstVisibleColumn: Int,
+    lastVisibleColumn: Int,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val paddingPx = with(density) { TIMELINE_GRID_PADDING.toPx() }
+    val slotWidthPx = with(density) { frameSlotWidth.toPx() }
+    val effectiveScrollX = viewport.scrollX - renderOffsetX
+
+    val markers = viewModel.getMarkersForCurrentScene()
+    val markersBySlot = remember(markers, viewModel.timelineVersion) {
+        markers.associateBy { it.timeSlot }
+    }
+
+    Box(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELINE_MARKER_LANE)) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            // Draw subtle lane divider at top
+            drawLine(
+                color = DividerColor.copy(alpha = 0.25f),
+                start = Offset(0f, 0f),
+                end = Offset(size.width, 0f),
+                strokeWidth = 1f
+            )
+        }
+
+        // Draw markers for visible columns only
+        for (column in firstVisibleColumn..lastVisibleColumn) {
+            val marker = markersBySlot[column] ?: continue
+            val screenX = paddingPx + (column * slotWidthPx) - effectiveScrollX
+
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(screenX.roundToInt(), 0) }
+                    .width(frameSlotWidth)
+                    .height(MARKER_LANE_HEIGHT)
+                    .testTag(UiTestTags.timelineMarker(marker.id))
+                    .combinedClickable(
+                        onClick = { /* tap on existing marker — could open edit popup */ },
+                        onLongClick = { viewModel.removeMarker(marker.id) }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.size(10.dp)) {
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val r = size.width / 2f
+                    val path = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(cx, cy - r)      // top
+                        lineTo(cx + r, cy)       // right
+                        lineTo(cx, cy + r)       // bottom
+                        lineTo(cx - r, cy)       // left
+                        close()
+                    }
+                    drawPath(path, Color(marker.color))
+                }
+            }
+        }
+
+        // Tap on empty slot to add a marker
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(-1f)
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) { /* handled by pointerInput below */ }
+                .pointerInput(slotWidthPx, paddingPx, effectiveScrollX) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val up = waitForUpOrCancellation()
+                        if (up != null) {
+                            val tapContentX = effectiveScrollX + up.position.x
+                            val slot = ((tapContentX - paddingPx) / slotWidthPx).toInt()
+                                .coerceAtLeast(0)
+                            if (markersBySlot[slot] == null) {
+                                viewModel.addMarker(timeSlot = slot)
+                            }
+                        }
+                    }
+                }
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TimelineAudioLane(
+    viewModel: AnimationViewModel,
+    frameSlotWidth: Dp,
+    viewport: TimelineViewportState,
+    renderOffsetX: Float,
+    firstVisibleColumn: Int,
+    lastVisibleColumn: Int,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val paddingPx = with(density) { TIMELINE_GRID_PADDING.toPx() }
+    val slotWidthPx = with(density) { frameSlotWidth.toPx() }
+    val fps = viewModel.project.fps.coerceAtLeast(1)
+    val effectiveScrollX = viewport.scrollX - renderOffsetX
+
+    val clips = viewModel.getAudioClipsForCurrentScene()
+    val clipsByVersion = remember(clips, viewModel.timelineVersion) { clips.toList() }
+
+    val laneHeightPx = with(density) { AUDIO_LANE_HEIGHT.toPx() }
+    val centerY = laneHeightPx / 2f
+
+    BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELINE_AUDIO_LANE)) {
+        val laneWidthPx = with(density) { maxWidth.toPx() }
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            // Subtle lane divider on top and bottom
+            drawLine(
+                color = DividerColor.copy(alpha = 0.25f),
+                start = Offset(0f, 0f),
+                end = Offset(size.width, 0f),
+                strokeWidth = 1f
+            )
+            drawLine(
+                color = DividerColor.copy(alpha = 0.18f),
+                start = Offset(0f, size.height),
+                end = Offset(size.width, size.height),
+                strokeWidth = 1f
+            )
+            // Center baseline for waveform
+            drawLine(
+                color = DividerColor.copy(alpha = 0.14f),
+                start = Offset(0f, centerY),
+                end = Offset(size.width, centerY),
+                strokeWidth = 1f
+            )
+        }
+
+        // Empty hint: when no audio clips exist, show a single subtle text indicating lane purpose
+        if (clipsByVersion.isEmpty()) {
+            Text(
+                text = "Audio",
+                color = TextDimmed.copy(alpha = 0.55f),
+                fontSize = 9.sp,
+                modifier = Modifier
+                    .padding(start = 8.dp, top = 4.dp)
+                    .testTag(UiTestTags.TIMELINE_AUDIO_LANE + ":empty")
+            )
+        }
+
+        // Render each visible clip's waveform bar
+        clipsByVersion.forEach { clip ->
+            val clipStartScreenX = paddingPx + (clip.startSlot * slotWidthPx) - effectiveScrollX
+            val msPerSlot = 1000f / fps
+            val durationSlots = if (clip.durationMs > 0) {
+                (clip.durationMs / msPerSlot).coerceAtLeast(1f)
+            } else {
+                1f
+            }
+            val clipWidthPx = (durationSlots * slotWidthPx).coerceAtLeast(slotWidthPx)
+
+            // Cull non-visible clips
+            if (clipStartScreenX + clipWidthPx < 0f) return@forEach
+            if (clipStartScreenX > laneWidthPx) return@forEach
+
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(clipStartScreenX.roundToInt(), 0) }
+                    .width(with(density) { clipWidthPx.toDp() })
+                    .height(AUDIO_LANE_HEIGHT)
+                    .testTag(UiTestTags.timelineAudioClip(clip.id))
+                    .clipToBounds()
+                    .background(
+                        color = if (clip.muted) AudioTealDim.copy(alpha = 0.45f) else AudioTealDim.copy(alpha = 0.30f),
+                        shape = RoundedCornerShape(4.dp)
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = if (clip.muted) DividerColor else AudioTeal.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(4.dp)
+                    )
+                    .combinedClickable(
+                        onClick = { /* could open edit popup */ },
+                        onLongClick = { viewModel.removeAudioClip(clip.id) }
+                    )
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp, vertical = 3.dp)) {
+                    val halfHeight = (size.height / 2f) * 0.9f
+                    val centerYLocal = size.height / 2f
+                    val barColor = if (clip.muted) TextDimmed else AudioTeal
+                    val peaksLow = clip.peakSamples
+                    val peaksHigh = clip.peakSamplesHigh
+                    if (peaksLow.isEmpty() && peaksHigh.isEmpty()) {
+                        drawLine(
+                            color = barColor.copy(alpha = 0.4f),
+                            start = Offset(0f, centerYLocal),
+                            end = Offset(size.width, centerYLocal),
+                            strokeWidth = 1.4f
+                        )
+                        return@Canvas
+                    }
+                    val widthPx = size.width
+                    val sourcePeaks = if (peaksHigh.isNotEmpty() && widthPx > peaksLow.size) {
+                        peaksHigh
+                    } else {
+                        peaksLow
+                    }
+                    if (sourcePeaks.isEmpty()) return@Canvas
+                    val pxPerPeak = widthPx / sourcePeaks.size
+                    if (pxPerPeak >= 1f) {
+                        sourcePeaks.forEachIndexed { index, peak ->
+                            val x = index * pxPerPeak
+                            val amplitude = (peak * halfHeight).coerceIn(0f, halfHeight)
+                            drawLine(
+                                color = barColor,
+                                start = Offset(x + pxPerPeak / 2f, centerYLocal - amplitude - 2f),
+                                end = Offset(x + pxPerPeak / 2f, centerYLocal + amplitude + 2f),
+                                strokeWidth = (pxPerPeak * 0.85f).coerceAtLeast(1f)
+                            )
+                        }
+                    } else {
+                        val peaksPerPx = (sourcePeaks.size / widthPx).coerceAtLeast(1f)
+                        val pxCount = widthPx.toInt().coerceAtLeast(1)
+                        for (px in 0 until pxCount) {
+                            val startIdx = (px * peaksPerPx).toInt()
+                            val endIdx = ((px + 1) * peaksPerPx).toInt().coerceAtMost(sourcePeaks.size)
+                            var maxPeak = 0f
+                            var j = startIdx
+                            while (j < endIdx) {
+                                val v = abs(sourcePeaks[j])
+                                if (v > maxPeak) maxPeak = v
+                                j++
+                            }
+                            val amplitude = (maxPeak * halfHeight).coerceIn(0f, halfHeight)
+                            drawLine(
+                                color = barColor,
+                                start = Offset(px + 0.5f, centerYLocal - amplitude - 2f),
+                                end = Offset(px + 0.5f, centerYLocal + amplitude + 2f),
+                                strokeWidth = 1f
+                            )
+                        }
+                    }
+                }
+                // Clip name label (truncated) sitting at the left edge
+                Text(
+                    text = clip.name.ifBlank { "Audio" },
+                    color = TextPrimary.copy(alpha = if (clip.muted) 0.4f else 0.85f),
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .padding(start = 4.dp, top = 1.dp)
+                        .align(Alignment.TopStart)
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun TimelineSurface(
     viewModel: AnimationViewModel,
@@ -1118,6 +1365,7 @@ private fun TimelineSurface(
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val paddingPx = with(density) { TIMELINE_GRID_PADDING.toPx() }
     val slotWidthPx = with(density) { frameSlotWidth.toPx() }
     val rowHeightPx = with(density) { rowHeight.toPx() }
@@ -1127,6 +1375,9 @@ private fun TimelineSurface(
     val geometry = TimelineGeometry(slotWidthPx, rowHeightPx, rowSpacingPx, paddingPx)
     val latestPlacements by rememberUpdatedState(placements)
     val latestBlocksById by rememberUpdatedState(blocksById)
+    val audioClipsByBlockId = remember(viewModel.timelineVersion) {
+        viewModel.getAudioClipsForCurrentScene().associateBy { it.id }
+    }
     val latestTotalColumns by rememberUpdatedState(totalColumns)
     val autoScrollEdgePx = with(density) { TIMELINE_AUTO_SCROLL_EDGE.toPx() }
     val autoScrollStepPx = with(density) { TIMELINE_AUTO_SCROLL_STEP.toPx() }
@@ -1556,6 +1807,7 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                             viewModel.cancelMultiBlockDrag()
                                         }
                                     } else if (!dragStarted) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         viewModel.toggleBlockSelection(downHit.blockId)
                                         if (viewModel.isBlockSelected(downHit.blockId)) {
                                             viewModel.selectBlock(downHit.blockId)
@@ -1935,11 +2187,88 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                         if (showResizeHandle) resizeHitWidthPx else 0f
                     val previewBottomPx = blockTopPx + rowHeightPx - previewContentInsetPx
                     drawRect(
-                        color = if (isActive) Color(0xFF3A3A3C) else Color(0xFF2C2C2E),
+                        color = if (block.isAudio) {
+                            if (isActive) AudioTealDim.copy(alpha = 0.85f) else AudioTealDim.copy(alpha = 0.55f)
+                        } else if (isActive) Color(0xFF3A3A3C) else Color(0xFF2C2C2E),
                         topLeft = Offset(blockLeftPx, blockTopPx),
                         size = Size(blockWidthPx, rowHeightPx)
                     )
-                    if (detailMode != TimelineDetailMode.MINIMAL) {
+                    if (block.isAudio) {
+                        val audioClipId = block.audioClipId
+                        val clip = audioClipsByBlockId.values.firstOrNull { it.id == audioClipId }
+                        if (clip != null) {
+                            val wfLeftPx = blockLeftPx + previewContentInsetPx
+                            val wfTopPx = blockTopPx + previewContentInsetPx
+                            val wfRightPx = (blockLeftPx + blockWidthPx - previewContentInsetPx)
+                                .coerceAtLeast(wfLeftPx + 1f)
+                            val wfBottomPx = blockTopPx + rowHeightPx - previewContentInsetPx
+                            val wfWidthPx = (wfRightPx - wfLeftPx).coerceAtLeast(1f)
+                            val wfHeightPx = (wfBottomPx - wfTopPx).coerceAtLeast(1f)
+                            val wfCenterY = wfTopPx + (wfHeightPx * 0.5f)
+                            val halfHeight = (wfHeightPx * 0.45f).coerceAtLeast(1f)
+                            val peaksLow = clip.peakSamples
+                            val peaksHigh = clip.peakSamplesHigh
+                            val sourcePeaks = if (peaksHigh.isNotEmpty() && wfWidthPx > peaksLow.size) {
+                                peaksHigh
+                            } else {
+                                peaksLow
+                            }
+                            val barColor = if (clip.muted) TextDimmed else AudioTeal
+                            if (sourcePeaks.isEmpty()) {
+                                drawLine(
+                                    color = barColor.copy(alpha = 0.4f),
+                                    start = Offset(wfLeftPx, wfCenterY),
+                                    end = Offset(wfRightPx, wfCenterY),
+                                    strokeWidth = 1.4f
+                                )
+                            } else {
+                                val pxPerPeak = wfWidthPx / sourcePeaks.size
+                                if (pxPerPeak >= 1f) {
+                                    sourcePeaks.forEachIndexed { index, peak ->
+                                        val x = wfLeftPx + index * pxPerPeak
+                                        val amplitude = (peak * halfHeight).coerceIn(0f, halfHeight)
+                                        drawLine(
+                                            color = barColor,
+                                            start = Offset(x + pxPerPeak * 0.5f, wfCenterY - amplitude),
+                                            end = Offset(x + pxPerPeak * 0.5f, wfCenterY + amplitude),
+                                            strokeWidth = (pxPerPeak * 0.85f).coerceAtLeast(1f)
+                                        )
+                                    }
+                                } else {
+                                    val peaksPerPx = (sourcePeaks.size / wfWidthPx).coerceAtLeast(1f)
+                                    val pxCount = wfWidthPx.toInt().coerceAtLeast(1)
+                                    for (px in 0 until pxCount) {
+                                        val startIdx = (px * peaksPerPx).toInt()
+                                        val endIdx = ((px + 1) * peaksPerPx).toInt().coerceAtMost(sourcePeaks.size)
+                                        var maxPeak = 0f
+                                        var j = startIdx
+                                        while (j < endIdx) {
+                                            val v = abs(sourcePeaks[j])
+                                            if (v > maxPeak) maxPeak = v
+                                            j++
+                                        }
+                                        val amplitude = (maxPeak * halfHeight).coerceIn(0f, halfHeight)
+                                        drawLine(
+                                            color = barColor,
+                                            start = Offset(wfLeftPx + px + 0.5f, wfCenterY - amplitude),
+                                            end = Offset(wfLeftPx + px + 0.5f, wfCenterY + amplitude),
+                                            strokeWidth = 1f
+                                        )
+                                    }
+                                }
+                            }
+                            drawContext.canvas.nativeCanvas.drawText(
+                                clip.name.ifBlank { "Audio" },
+                                wfLeftPx + 4f,
+                                wfTopPx + 12f,
+                                android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = (if (clip.muted) TextDimmed else TextPrimary).toArgb()
+                                    textSize = with(density) { 9.sp.toPx() }
+                                    isFakeBoldText = true
+                                }
+                            )
+                        }
+                    } else if (detailMode != TimelineDetailMode.MINIMAL) {
                         val previewLayout = computeTimelinePreviewCardLayout(
                             clipLeftPx = previewLeftPx,
                             clipTopPx = previewTopPx,
@@ -2000,7 +2329,9 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                         )
                     }
                     drawRect(
-                        color = if (isActive) Color(0xFFFF2D55) else Color(0xFF48484A),
+                        color = if (block.isAudio) {
+                            if (isActive) AudioTeal else AudioTeal.copy(alpha = 0.45f)
+                        } else if (isActive) Color(0xFFFF2D55) else Color(0xFF48484A),
                         topLeft = Offset(blockLeftPx, blockTopPx),
                         size = Size(blockWidthPx, rowHeightPx),
                         style = Stroke(width = if (isActive) 3f else 2f)

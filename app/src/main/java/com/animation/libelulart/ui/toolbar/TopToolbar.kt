@@ -2654,6 +2654,7 @@ private fun ToolButton(
                             if (suppressNextClick) {
                                 suppressNextClick = false
                             } else {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onClick()
                             }
                         }
@@ -2718,32 +2719,43 @@ private fun BrushPresetRow(
     }
 }
 
+/**
+ * Maps each toolbar emoji to a human-readable accessibility label for
+ * TalkBack. The emojis are intentionally the same invisible-surrogate
+ * pictographs used in [ToolButton]s (𖥅 Pen, ꗃ Fill, 𖣸 Lasso, ☚ Undo,
+ * ☛ Redo, 𖠿 Home, 𖣓 Settings) so screen readers announce the
+ * semantic role instead of the visual character.
+ *
+ * Fase 20.5: previously the lookup table was UTF-8 mojibake (`"âœŽ"`,
+ * `"ð– œ"`, `"ê—ƒ"`, …) so none of the cases ever matched and the
+ * `else -> emoji` fallback leaked the raw pictograph to TalkBack.
+ */
 private fun toolButtonDescription(emoji: String): String {
     return when (emoji) {
-        "âœŽ" -> "Pen Tool"
-        "ð– œ" -> "Brush Tool"
-        "ð–¥…" -> "Eraser Tool"
-        "ê—ƒ" -> "Fill Tool"
-        "ð–£¸" -> "Lasso Tool"
-        "â˜š" -> "Undo"
-        "â˜›" -> "Redo"
-        "ð– ¿" -> "Home"
-        "ð–£“" -> "Settings"
+        "𖥅" -> "Pen Tool"
+        "𖠚" -> "Brush Tool"
+        "𖥋" -> "Eraser Tool"
+        "ꗃ" -> "Fill Tool"
+        "𖣸" -> "Lasso Tool"
+        "☚" -> "Undo"
+        "☛" -> "Redo"
+        "𖠿" -> "Home"
+        "𖣓" -> "Settings"
         else -> emoji
     }
 }
 
 private fun stableToolButtonDescription(emoji: String): String {
     return when (emoji) {
-        "âœŽ" -> "Pen Tool"
-        "ð– œ" -> "Brush Tool"
-        "ð–¥…" -> "Eraser Tool"
-        "ê—ƒ" -> "Fill Tool"
-        "ð–£¸" -> "Lasso Tool"
-        "â˜š" -> "Undo"
-        "â˜›" -> "Redo"
-        "ð– ¿" -> "Home"
-        "ð–£“" -> "Settings"
+        "𖥅" -> "Pen Tool"
+        "𖠚" -> "Brush Tool"
+        "𖥋" -> "Eraser Tool"
+        "ꗃ" -> "Fill Tool"
+        "𖣸" -> "Lasso Tool"
+        "☚" -> "Undo"
+        "☛" -> "Redo"
+        "𖠿" -> "Home"
+        "𖣓" -> "Settings"
         else -> toolButtonDescription(emoji)
     }
 }

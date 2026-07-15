@@ -31,6 +31,32 @@ object TimelineIcons {
         }.build()
     }
 
+    val MusicNote: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "TimelineMusicNote",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                fill = SolidColor(Color.White),
+                pathFillType = PathFillType.NonZero
+            ) {
+                moveTo(12f, 3f)
+                lineTo(12f, 16f)
+                curveTo(11.4f, 15.6f, 10.7f, 15.4f, 10f, 15.4f)
+                curveTo(8.3f, 15.4f, 7f, 16.7f, 7f, 18.4f)
+                curveTo(7f, 20f, 8.3f, 21f, 10f, 21f)
+                curveTo(11.7f, 21f, 13f, 19.7f, 13f, 18f)
+                lineTo(13f, 7f)
+                lineTo(18f, 8.6f)
+                lineTo(18f, 5.6f)
+                close()
+            }
+        }.build()
+    }
+
     val Pause: ImageVector by lazy {
         ImageVector.Builder(
             name = "TimelinePause",

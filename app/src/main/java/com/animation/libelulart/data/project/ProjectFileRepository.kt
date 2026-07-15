@@ -8,6 +8,7 @@ import android.graphics.Paint
 import androidx.compose.ui.graphics.ImageBitmap
 import com.animation.libelulart.export.WorkspaceCompositor
 import com.animation.libelulart.model.AnimationProject
+import com.animation.libelulart.model.AudioClip
 import com.animation.libelulart.model.BrushSettings
 import com.animation.libelulart.model.BrushShape
 import com.animation.libelulart.model.DEFAULT_CANVAS_COLOR
@@ -15,6 +16,7 @@ import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.Frame
 import com.animation.libelulart.model.Layer
 import com.animation.libelulart.model.LayerBitmapSource
+import com.animation.libelulart.model.LayerBlendMode
 import com.animation.libelulart.model.LayerSourceRef
 import com.animation.libelulart.model.LayerTileSource
 import com.animation.libelulart.model.LayerTileSourceEntry
@@ -22,12 +24,16 @@ import com.animation.libelulart.model.Scene
 import com.animation.libelulart.model.SceneSelectionResolver
 import com.animation.libelulart.model.TiledLayerRaster
 import com.animation.libelulart.model.TimelineBlock
+import com.animation.libelulart.model.TimelineMarker
 import com.animation.libelulart.export.ExportBackgroundMode
 import com.animation.libelulart.ui.preview.PreviewBitmapCache
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.io.FileOutputStream
+import android.util.Log
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -42,6 +48,20 @@ data class ProjectSummary(
     val canvasWidth: Int,
     val canvasHeight: Int,
     val updatedAt: Long
+)
+
+/**
+ * Summary of a project whose `project.json` could not be parsed.
+ * BUG-18.20: previously these projects were silently dropped from
+ * the list with no log and no recovery path; the repository now
+ * exposes them via [ProjectFileRepository.corruptedProjects] so the
+ * UI / diagnostics can surface a "this project is corrupted" message
+ * and the user can delete or restore from autosave.
+ */
+data class ProjectCorruptionSummary(
+    val id: String,
+    val reason: String,
+    val lastModified: Long
 )
 
 class ProjectFileRepository(private val context: Context) {
@@ -66,6 +86,13 @@ class ProjectFileRepository(private val context: Context) {
     private val prefs = context.getSharedPreferences("libelulart_prefs", Context.MODE_PRIVATE)
     private val projectsRoot = File(context.filesDir, "projects")
 
+    /**
+     * BUG-18.20: list of projects detected as corrupted during the
+     * last [listProjects] call. Reset on every [listProjects] invocation.
+     */
+    var corruptedProjects: List<ProjectCorruptionSummary> = emptyList()
+        private set
+
     init {
         if (!projectsRoot.exists()) projectsRoot.mkdirs()
     }
@@ -81,7 +108,8 @@ class ProjectFileRepository(private val context: Context) {
     fun listProjects(): List<ProjectSummary> {
         return withProjectIoLock {
             val dirs = projectsRoot.listFiles()?.filter { it.isDirectory } ?: emptyList()
-            dirs.mapNotNull { dir ->
+            val corrupted = mutableListOf<ProjectCorruptionSummary>()
+            val ok = dirs.mapNotNull { dir ->
                 val jsonFile = File(dir, PROJECT_JSON)
                 if (!jsonFile.exists()) return@mapNotNull null
                 try {
@@ -106,10 +134,22 @@ class ProjectFileRepository(private val context: Context) {
                         canvasHeight = obj.optInt("canvasHeight", 1080),
                         updatedAt = jsonFile.lastModified()
                     )
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    // BUG-18.20: surface the corruption instead of
+                    // silently swallowing it so the user can recover.
+                    Log.w(TAG, "Project '${dir.name}' failed to listProjects: ${e.message}")
+                    corrupted.add(
+                        ProjectCorruptionSummary(
+                            id = dir.name,
+                            reason = e.message ?: e.javaClass.simpleName,
+                            lastModified = jsonFile.lastModified()
+                        )
+                    )
                     null
                 }
             }.sortedByDescending { it.updatedAt }
+            corruptedProjects = corrupted
+            ok
         }
     }
 
@@ -144,6 +184,52 @@ class ProjectFileRepository(private val context: Context) {
 
             PreviewBitmapCache.putBitmap(cacheKey, scaled)
         }.getOrNull()
+    }
+
+    fun loadProjectFrames(
+        projectId: String,
+        updatedAt: Long,
+        maxWidth: Int = 480,
+        maxHeight: Int = 270
+    ): List<ImageBitmap> {
+        return runCatching {
+            val project = loadProject(projectId) ?: return emptyList()
+            val scene = SceneSelectionResolver.resolveActiveScene(project) ?: return emptyList()
+            val timeIndices = scene.blocks.map { it.timeIndex }.distinct().sorted()
+
+            timeIndices.mapNotNull { timeIndex ->
+                val cacheKey = "project_frame_${projectId}_${updatedAt}_$timeIndex"
+                PreviewBitmapCache.get(cacheKey)?.let { return@mapNotNull it }
+
+                runCatching {
+                    val composed = WorkspaceCompositor.renderSceneFrameStageBitmap(
+                        scene = scene,
+                        frameIndex = timeIndex,
+                        project = project,
+                        backgroundMode = ExportBackgroundMode.SOLID_COLOR,
+                        backgroundColor = project.canvasColor
+                    ) ?: return@mapNotNull null
+
+                    val targetWidth = maxWidth.coerceAtLeast(1)
+                    val targetHeight = maxHeight.coerceAtLeast(1)
+                    val scale = min(
+                        targetWidth.toFloat() / composed.width.toFloat(),
+                        targetHeight.toFloat() / composed.height.toFloat()
+                    )
+                    val previewWidth = maxOf(1, (composed.width * scale).roundToInt())
+                    val previewHeight = maxOf(1, (composed.height * scale).roundToInt())
+                    val scaled = if (composed.width == previewWidth && composed.height == previewHeight) {
+                        composed
+                    } else {
+                        Bitmap.createScaledBitmap(composed, previewWidth, previewHeight, true).also {
+                            if (!composed.isRecycled) composed.recycle()
+                        }
+                    }
+
+                    PreviewBitmapCache.putBitmap(cacheKey, scaled)
+                }.getOrNull()
+            }
+        }.getOrDefault(emptyList())
     }
 
     fun loadLastOpenedProject(): Pair<String, AnimationProject>? {
@@ -183,8 +269,13 @@ class ProjectFileRepository(private val context: Context) {
                 }
 
                 if (!projectDir.exists()) projectDir.mkdirs()
-                File(projectDir, PROJECT_JSON).writeText(projectJson.toString())
-                true
+                val json = projectJson.toString()
+                val written = writeJsonAtomic(File(projectDir, PROJECT_JSON), json)
+                // BUG-18.5: sweep orphan tiles only after the JSON has been
+                // atomically written, so we never delete a tile that the
+                // (failed/partial) manifest still references.
+                if (written) sweepOrphanTiles(projectDir, framesDir, projectJson)
+                written
             }.getOrDefault(false)
         }
     }
@@ -204,6 +295,9 @@ class ProjectFileRepository(private val context: Context) {
                     val sceneObj = scenesArray.getJSONObject(i)
                     scenes.add(sceneFromJson(sceneObj, projectDir, geometry))
                 }
+
+                val fps = obj.optInt("fps", 8).coerceAtLeast(1)
+                scenes.forEach { migrateLegacyAudioBlocks(it, fps) }
 
                 val legacyBrushSettings = brushSettingsFromJson(obj.optJSONObject("brushSettings"))
                 val penToolSettings = brushSettingsFromJson(
@@ -261,7 +355,7 @@ class ProjectFileRepository(private val context: Context) {
                 if (!jsonFile.exists()) return@withProjectIoLock false
                 val obj = JSONObject(jsonFile.readText())
                 obj.put("name", newName)
-                jsonFile.writeText(obj.toString())
+                writeJsonAtomic(jsonFile, obj.toString())
                 true
             }.getOrDefault(false)
         }
@@ -275,7 +369,7 @@ class ProjectFileRepository(private val context: Context) {
                 if (!jsonFile.exists()) return@withProjectIoLock false
                 val obj = JSONObject(jsonFile.readText())
                 obj.put("fps", fps)
-                jsonFile.writeText(obj.toString())
+                writeJsonAtomic(jsonFile, obj.toString())
                 true
             }.getOrDefault(false)
         }
@@ -296,7 +390,7 @@ class ProjectFileRepository(private val context: Context) {
                 obj.put("name", name)
                 obj.put("fps", fps)
                 obj.put("canvasColor", canvasColor)
-                jsonFile.writeText(obj.toString())
+                writeJsonAtomic(jsonFile, obj.toString())
                 true
             }.getOrDefault(false)
         }
@@ -324,6 +418,31 @@ class ProjectFileRepository(private val context: Context) {
                     put(blockToJson(block, sceneIndex, blockIndex, framesDir, project))
                 }
             })
+            put("markers", JSONArray().apply {
+                scene.markers.forEach { marker ->
+                    put(JSONObject().apply {
+                        put("id", marker.id)
+                        put("name", marker.name)
+                        put("timeSlot", marker.timeSlot)
+                        put("color", marker.color)
+                    })
+                }
+            })
+            put("audioClips", JSONArray().apply {
+                scene.audioClips.forEach { clip ->
+                    put(JSONObject().apply {
+                        put("id", clip.id)
+                        put("name", clip.name)
+                        put("fileName", clip.fileName)
+                        put("startSlot", clip.startSlot)
+                        put("startOffsetMs", clip.startOffsetMs)
+                        put("volume", clip.volume.toDouble())
+                        put("muted", clip.muted)
+                        put("loop", clip.loop)
+                        put("durationMs", clip.durationMs)
+                    })
+                }
+            })
         }
     }
 
@@ -341,6 +460,8 @@ class ProjectFileRepository(private val context: Context) {
             put("laneIndex", block.laneIndex)
             put("zOrder", block.zOrder)
             put("frame", frameToJson(block.frame, sceneIndex, blockIndex, framesDir, project))
+            put("isAudio", block.isAudio)
+            block.audioClipId?.let { put("audioClipId", it) }
         }
     }
 
@@ -391,6 +512,7 @@ class ProjectFileRepository(private val context: Context) {
             put("opacity", layer.opacity)
             put("isVisible", layer.isVisible)
             put("isLocked", layer.isLocked)
+            put("blendMode", layer.blendMode.name)
             when {
                 sourceRef is LayerBitmapSource -> {
                     put("bitmapPath", sourceRef.relativePath)
@@ -414,8 +536,14 @@ class ProjectFileRepository(private val context: Context) {
                     put("bitmapPath", JSONObject.NULL)
                     put("tiles", JSONArray().apply {
                         raster.forEachTile { coord, bitmap ->
+                            // BUG-18.6: include a short hash of the layer id
+                            // so two layers that share (sceneIndex, blockIndex,
+                            // layerIndex) after undo/redo or reordering can't
+                            // collide on disk. The legacy format is preserved
+                            // for the index-only reader migration path.
+                            val layerHash = layerIdHash(layer.id)
                             val relativePath =
-                                "frames/s${sceneIndex}_b${blockIndex}_l${layerIndex}_t${coord.column}_${coord.row}.png"
+                                "${framesDir.name}/s${sceneIndex}_b${blockIndex}_l${layerIndex}_h${layerHash}_t${coord.column}_${coord.row}.png"
                             val outFile = File(framesDir.parentFile, relativePath)
                             outFile.parentFile?.mkdirs()
                             saveBitmapPng(bitmap, outFile)
@@ -437,9 +565,47 @@ class ProjectFileRepository(private val context: Context) {
     }
 
     private fun sceneFromJson(obj: JSONObject, projectDir: File, geometry: ProjectGeometry): Scene {
+        val markers = mutableListOf<TimelineMarker>()
+        val markersArray = obj.optJSONArray("markers")
+        if (markersArray != null) {
+            for (i in 0 until markersArray.length()) {
+                val markerObj = markersArray.getJSONObject(i)
+                markers.add(
+                    TimelineMarker(
+                        id = markerObj.optLong("id", System.nanoTime()),
+                        name = markerObj.optString("name", ""),
+                        timeSlot = markerObj.optInt("timeSlot", 0),
+                        color = markerObj.optInt("color", 0xFFFFD700.toInt())
+                    )
+                )
+            }
+        }
+
+        val audioClips = mutableListOf<AudioClip>()
+        val audioArray = obj.optJSONArray("audioClips")
+        if (audioArray != null) {
+            for (i in 0 until audioArray.length()) {
+                val clipObj = audioArray.getJSONObject(i)
+                audioClips.add(
+                    AudioClip(
+                        id = clipObj.optLong("id", System.nanoTime()),
+                        name = clipObj.optString("name", "Audio"),
+                        fileName = clipObj.optString("fileName", ""),
+                        startSlot = clipObj.optInt("startSlot", 0),
+                        startOffsetMs = clipObj.optLong("startOffsetMs", 0L),
+                        volume = clipObj.optDouble("volume", 1.0).toFloat(),
+                        muted = clipObj.optBoolean("muted", false),
+                        loop = clipObj.optBoolean("loop", false),
+                        durationMs = clipObj.optLong("durationMs", 0L)
+                    )
+                )
+            }
+        }
+
         val legacyLayersArray = obj.optJSONArray("layers")
         if (legacyLayersArray != null && legacyLayersArray.length() > 0) {
             return legacySceneFromJson(obj, legacyLayersArray, projectDir, geometry)
+                .copy(markers = markers, audioClips = audioClips)
         }
 
         val blocksArray = obj.optJSONArray("blocks")
@@ -451,7 +617,9 @@ class ProjectFileRepository(private val context: Context) {
             return Scene(
                 id = obj.optLong("id", System.nanoTime()),
                 name = obj.optString("name", "Scene"),
-                blocks = if (blocks.isEmpty()) mutableListOf(TimelineBlock()) else blocks
+                blocks = if (blocks.isEmpty()) mutableListOf(TimelineBlock()) else blocks,
+                markers = markers,
+                audioClips = audioClips
             )
         }
 
@@ -464,7 +632,9 @@ class ProjectFileRepository(private val context: Context) {
             return Scene(
                 id = obj.optLong("id", System.nanoTime()),
                 name = obj.optString("name", "Scene"),
-                blocks = if (blocks.isEmpty()) mutableListOf(TimelineBlock()) else blocks
+                blocks = if (blocks.isEmpty()) mutableListOf(TimelineBlock()) else blocks,
+                markers = markers,
+                audioClips = audioClips
             )
         }
 
@@ -484,7 +654,9 @@ class ProjectFileRepository(private val context: Context) {
         return Scene(
             id = obj.optLong("id", System.nanoTime()),
             name = obj.optString("name", "Scene"),
-            blocks = if (blocks.isEmpty()) mutableListOf(TimelineBlock()) else blocks
+            blocks = if (blocks.isEmpty()) mutableListOf(TimelineBlock()) else blocks,
+            markers = markers,
+            audioClips = audioClips
         )
     }
 
@@ -495,8 +667,62 @@ class ProjectFileRepository(private val context: Context) {
             timeIndex = obj.optInt("timeIndex", 0).coerceAtLeast(0),
             laneIndex = obj.optInt("laneIndex", 0).coerceAtLeast(0),
             zOrder = obj.optInt("zOrder", obj.optInt("laneIndex", 0)),
-            frame = frameFromJson(obj.optJSONObject("frame") ?: JSONObject(), projectDir, geometry)
+            frame = frameFromJson(obj.optJSONObject("frame") ?: JSONObject(), projectDir, geometry),
+            isAudio = obj.optBoolean("isAudio", false),
+            audioClipId = if (obj.has("audioClipId")) obj.getLong("audioClipId") else null
         )
+    }
+
+    /**
+     * Legacy-safe migration: ensures every [AudioClip] in [scene] has a
+     * matching [TimelineBlock] with `isAudio=true`. Projects saved before
+     * the audio-as-block refactor (Fase 8c) stored audio clips only in
+     * `scene.audioClips` without an associated block — this rebuilds those
+     * blocks on load without touching existing drawing blocks.
+     *
+     * Idempotent: scenes that already have matching audio blocks (e.g.
+     * projects saved by a newer app version) are left untouched.
+     */
+    private fun migrateLegacyAudioBlocks(scene: Scene, fps: Int) {
+        val safeFps = fps.coerceAtLeast(1)
+        val existingAudioClipIds = scene.blocks
+            .filter { it.isAudio }
+            .mapNotNull { it.audioClipId }
+            .toSet()
+        val drawingLanes = scene.blocks
+            .filter { !it.isAudio }
+            .map { it.laneIndex }
+        val audioLanes = scene.blocks
+            .filter { it.isAudio }
+            .map { it.laneIndex }
+        val targetLane = when {
+            audioLanes.isNotEmpty() -> audioLanes.max()
+            drawingLanes.isEmpty() -> 0
+            else -> drawingLanes.max() + 1
+        }
+        scene.audioClips.forEach { clip ->
+            if (clip.id in existingAudioClipIds) return@forEach
+            val durationSlots = ((clip.durationMs * safeFps) / 1000L)
+                .toInt()
+                .coerceAtLeast(1)
+                .coerceAtMost(86_400)
+            scene.blocks.add(
+                TimelineBlock(
+                    name = clip.name,
+                    timeIndex = clip.startSlot.coerceAtLeast(0),
+                    laneIndex = targetLane,
+                    zOrder = targetLane,
+                    frame = Frame(
+                        layers = mutableListOf(),
+                        activeLayerId = null,
+                        durationMs = (1000L / safeFps).coerceAtLeast(1L),
+                        durationMultiplier = durationSlots.toFloat()
+                    ),
+                    isAudio = true,
+                    audioClipId = clip.id
+                )
+            )
+        }
     }
 
     private fun blocksFromTrackJson(
@@ -628,20 +854,28 @@ class ProjectFileRepository(private val context: Context) {
         val sourceRef = tileSourceFromJson(projectDir, tilesArray)
             ?: bitmapSourceFromPath(projectDir, path)
 
+        val blendModeStr = obj.optString("blendMode", LayerBlendMode.NORMAL.name)
+        val blendMode = try {
+            LayerBlendMode.valueOf(blendModeStr)
+        } catch (e: Exception) {
+            LayerBlendMode.NORMAL
+        }
+
         return Layer(
             id = obj.optLong("id", System.nanoTime()),
             name = obj.optString("name", "Drawing"),
             opacity = obj.optDouble("opacity", 1.0).toFloat().coerceIn(0f, 1f),
             isVisible = obj.optBoolean("isVisible", true),
             isLocked = obj.optBoolean("isLocked", false),
-            sourceRef = sourceRef
+            sourceRef = sourceRef,
+            blendMode = blendMode
         )
     }
 
     private fun bitmapSourceFromPath(projectDir: File, relativePath: String): LayerBitmapSource? {
-        if (relativePath.isBlank() || relativePath == "null") return null
+        val safeFile = resolveSafeChild(projectDir, relativePath) ?: return null
         return LayerBitmapSource(
-            file = File(projectDir, relativePath),
+            file = safeFile,
             relativePath = relativePath
         )
     }
@@ -651,14 +885,14 @@ class ProjectFileRepository(private val context: Context) {
         val tiles = buildList {
             for (index in 0 until tilesArray.length()) {
                 val tileObj = tilesArray.optJSONObject(index) ?: continue
-                val relativePath = tileObj.optString("path", "")
-                if (relativePath.isBlank()) continue
+                val tileRelativePath = tileObj.optString("path", "")
+                val safeFile = resolveSafeChild(projectDir, tileRelativePath) ?: continue
                 add(
                     LayerTileSourceEntry(
                         column = tileObj.optInt("x", 0),
                         row = tileObj.optInt("y", 0),
-                        file = File(projectDir, relativePath),
-                        relativePath = relativePath
+                        file = safeFile,
+                        relativePath = tileRelativePath
                     )
                 )
             }
@@ -686,6 +920,8 @@ class ProjectFileRepository(private val context: Context) {
             put("shape", settings.shape.name)
             put("spacing", settings.spacing)
             put("customTexturePath", settings.customTexturePath)
+            put("pressureCurveX", settings.pressureCurveX)
+            put("pressureCurveY", settings.pressureCurveY)
         }
     }
 
@@ -709,17 +945,323 @@ class ProjectFileRepository(private val context: Context) {
             smoothing = obj.optDouble("smoothing", fallback.smoothing.toDouble()).toFloat(),
             shape = shape,
             spacing = obj.optDouble("spacing", fallback.spacing.toDouble()).toFloat(),
-            customTexturePath = obj.optString("customTexturePath").takeIf { it.isNotBlank() } ?: fallback.customTexturePath
+            customTexturePath = obj.optString("customTexturePath").takeIf { it.isNotBlank() } ?: fallback.customTexturePath,
+            pressureCurveX = obj.optDouble("pressureCurveX", fallback.pressureCurveX.toDouble()).toFloat(),
+            pressureCurveY = obj.optDouble("pressureCurveY", fallback.pressureCurveY.toDouble()).toFloat()
         )
+    }
+
+    fun exportProject(projectId: String, outputStream: OutputStream): Boolean {
+        return withProjectIoLock {
+            runCatching {
+                val projectDir = File(projectsRoot, projectId)
+                if (!projectDir.exists()) return@withProjectIoLock false
+                ProjectPackager.zipProjectDir(projectDir, outputStream)
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    fun importProject(inputStream: InputStream): ProjectSummary? {
+        return withProjectIoLock {
+            runCatching {
+                val newProjectId = generateProjectId()
+                val tempDir = File(context.cacheDir, "temp_import_${System.nanoTime()}")
+                tempDir.mkdirs()
+
+                ProjectPackager.unzipProject(inputStream, tempDir)
+
+                val jsonFile = File(tempDir, PROJECT_JSON)
+                if (!jsonFile.exists()) {
+                    tempDir.deleteRecursively()
+                    return@withProjectIoLock null
+                }
+
+                val projectJson = JSONObject(jsonFile.readText())
+                val originalName = projectJson.optString("name", "Imported Project")
+
+                val currentNames = listProjects().map { it.name }
+                var finalName = originalName
+                var suffixIndex = 1
+                while (currentNames.contains(finalName)) {
+                    finalName = "$originalName (Importado $suffixIndex)"
+                    suffixIndex++
+                }
+
+                projectJson.put("name", finalName)
+                val newLongId = System.nanoTime()
+                projectJson.put("id", newLongId)
+                writeJsonAtomic(jsonFile, projectJson.toString())
+
+                val finalProjectDir = File(projectsRoot, newProjectId)
+                if (finalProjectDir.exists()) {
+                    finalProjectDir.deleteRecursively()
+                }
+                tempDir.renameTo(finalProjectDir)
+
+                ProjectSummary(
+                    id = newProjectId,
+                    name = finalName,
+                    fps = projectJson.optInt("fps", 8),
+                    canvasColor = projectJson.optInt("canvasColor", DEFAULT_CANVAS_COLOR),
+                    activeSceneId = projectJson.optLong("activeSceneId").takeIf { it != 0L },
+                    activeSceneName = "",
+                    sceneCount = projectJson.optJSONArray("scenes")?.length() ?: 1,
+                    canvasWidth = projectJson.optInt("canvasWidth", 1920),
+                    canvasHeight = projectJson.optInt("canvasHeight", 1080),
+                    updatedAt = jsonFile.lastModified()
+                )
+            }.getOrNull()
+        }
+    }
+
+    fun setProjectDirty(projectId: String, dirty: Boolean) {
+        prefs.edit().putBoolean("dirty_$projectId", dirty).apply()
+    }
+
+    fun isProjectDirty(projectId: String): Boolean {
+        return prefs.getBoolean("dirty_$projectId", false)
+    }
+
+    fun hasAutosaveBackup(projectId: String): Boolean {
+        val projectDir = File(projectsRoot, projectId)
+        return File(projectDir, "project_autosave.json").exists()
+    }
+
+    fun deleteAutosaveBackup(projectId: String) {
+        withProjectIoLock {
+            runCatching {
+                val projectDir = File(projectsRoot, projectId)
+                File(projectDir, "project_autosave.json").delete()
+                File(projectDir, "autosave_frames").deleteRecursively()
+            }
+        }
+    }
+
+    fun saveProjectAutosave(projectId: String, project: AnimationProject): Boolean {
+        return withProjectIoLock {
+            runCatching {
+                val projectDir = File(projectsRoot, projectId)
+                val autosaveFramesDir = File(projectDir, "autosave_frames")
+                autosaveFramesDir.mkdirs()
+
+                val projectJson = JSONObject().apply {
+                    put("id", project.id)
+                    put("name", project.name)
+                    put("activeSceneId", project.activeSceneId)
+                    put("fps", project.fps)
+                    put("canvasColor", project.canvasColor)
+                    put("canvasWidth", project.canvasWidth)
+                    put("canvasHeight", project.canvasHeight)
+                    put("workspaceWidth", project.workspaceWidth)
+                    put("workspaceHeight", project.workspaceHeight)
+                    put("stageLeft", project.stageLeft)
+                    put("stageTop", project.stageTop)
+                    put("brushSettings", brushSettingsToJson(project.brushSettings))
+                    put("penToolSettings", brushSettingsToJson(project.penToolSettings))
+                    put("brushToolSettings", brushSettingsToJson(project.brushToolSettings))
+                    put("eraserToolSettings", brushSettingsToJson(project.eraserToolSettings))
+                    put("scenes", JSONArray().apply {
+                        project.scenes.forEachIndexed { sceneIndex, scene ->
+                            put(sceneToJson(scene, sceneIndex, autosaveFramesDir, project))
+                        }
+                    })
+                }
+
+                if (!projectDir.exists()) projectDir.mkdirs()
+                writeJsonAtomic(File(projectDir, "project_autosave.json"), projectJson.toString())
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    fun loadProjectAutosave(projectId: String): AnimationProject? {
+        return withProjectIoLock {
+            runCatching {
+                val projectDir = File(projectsRoot, projectId)
+                val jsonFile = File(projectDir, "project_autosave.json")
+                if (!jsonFile.exists()) return@withProjectIoLock null
+
+                val obj = JSONObject(jsonFile.readText())
+                val geometry = geometryFromJson(obj)
+                val scenesArray = obj.optJSONArray("scenes") ?: JSONArray()
+                val scenes = mutableListOf<Scene>()
+                for (i in 0 until scenesArray.length()) {
+                    val sceneObj = scenesArray.getJSONObject(i)
+                    scenes.add(sceneFromJson(sceneObj, projectDir, geometry))
+                }
+
+                val fps = obj.optInt("fps", 8).coerceAtLeast(1)
+                scenes.forEach { migrateLegacyAudioBlocks(it, fps) }
+
+                val legacyBrushSettings = brushSettingsFromJson(obj.optJSONObject("brushSettings"))
+                val penToolSettings = brushSettingsFromJson(
+                    obj = obj.optJSONObject("penToolSettings"),
+                    fallback = legacyBrushSettings.copy(tool = DrawingTool.PEN)
+                )
+                val brushToolSettings = brushSettingsFromJson(
+                    obj = obj.optJSONObject("brushToolSettings"),
+                    fallback = legacyBrushSettings.copy(tool = DrawingTool.BRUSH)
+                )
+                val eraserToolSettings = brushSettingsFromJson(
+                    obj = obj.optJSONObject("eraserToolSettings"),
+                    fallback = legacyBrushSettings.copy(tool = DrawingTool.ERASER)
+                )
+
+                AnimationProject(
+                    id = obj.optLong("id", System.nanoTime()),
+                    name = obj.optString("name", "Proyecto"),
+                    scenes = if (scenes.isEmpty()) mutableListOf(Scene()) else scenes,
+                    activeSceneId = obj.optLong("activeSceneId").takeIf { it != 0L },
+                    fps = obj.optInt("fps", 8),
+                    canvasColor = obj.optInt("canvasColor", DEFAULT_CANVAS_COLOR),
+                    canvasWidth = geometry.canvasWidth,
+                    canvasHeight = geometry.canvasHeight,
+                    workspaceWidth = geometry.workspaceWidth,
+                    workspaceHeight = geometry.workspaceHeight,
+                    stageLeft = geometry.stageLeft,
+                    stageTop = geometry.stageTop,
+                    brushSettings = legacyBrushSettings,
+                    penToolSettings = penToolSettings,
+                    brushToolSettings = brushToolSettings,
+                    eraserToolSettings = eraserToolSettings
+                )
+            }.getOrNull()
+        }
     }
 
     private companion object {
         const val KEY_LAST_PROJECT_ID = "last_project_id"
         const val PROJECT_JSON = "project.json"
+        const val PROJECT_JSON_BAK = "project.json.bak"
+        const val PROJECT_JSON_TMP = "project.json.tmp"
+        private const val TAG = "ProjectFileRepository"
         private val sharedProjectIoLock = Any()
     }
 
     private inline fun <T> withProjectIoLock(action: () -> T): T = synchronized(sharedProjectIoLock, action)
+
+    /**
+     * Writes [text] to [target] via a temp file + atomic rename so that
+     * a crash / process kill mid-write never leaves [target] truncated
+     * or partially written. Pre-existing [target] is backed up to
+     * [PROJECT_JSON_BAK] before being overwritten.
+     *
+     * BUG-18.4 fix: the six `jsonFile.writeText(...)` sites that
+     * previously wrote directly to `project.json` (or
+     * `project_autosave.json`) all route through this helper so a power
+     * loss or ANR-kill mid-write can never corrupt the project's manifest.
+     */
+    private fun writeJsonAtomic(target: File, text: String): Boolean {
+        val parent = target.parentFile ?: return false
+        parent.mkdirs()
+        val tmp = File(parent, target.name + ".tmp")
+        return try {
+            FileOutputStream(tmp).use { fos ->
+                fos.write(text.toByteArray())
+                // fsync the temp file before the rename so the bytes hit disk.
+                runCatching { fos.fd.sync() }
+            }
+            // Back up the previous version (best-effort) for recovery.
+            if (target.exists()) {
+                val bak = File(parent, target.name + ".bak")
+                if (bak.exists()) bak.delete()
+                target.renameTo(bak)
+            }
+            // POSIX rename guarantees atomicity within the same filesystem.
+            if (!tmp.renameTo(target)) {
+                // Fall back to copy + delete on filesystems where rename fails.
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "writeJsonAtomic failed for ${target.name}: ${e.message}")
+            tmp.delete()
+            false
+        }
+    }
+
+    /**
+     * Resolves [relativePath] to a [File] under [projectDir], rejecting
+     * any path that escapes [projectDir] via `../`, absolute paths, or
+     * symlinks. BUG-18.13 fix: prevents a malicious or corrupt
+     * `project.json` / `.libelulart` package from reading or writing
+     * arbitrary files outside the project directory.
+     *
+     * Returns null for unsafe paths (caller treats as missing tile/layer).
+     */
+    private fun resolveSafeChild(projectDir: File, relativePath: String): File? {
+        if (relativePath.isBlank() || relativePath == "null") return null
+        if (relativePath.startsWith("/")) return null
+        val target = File(projectDir, relativePath)
+        val canonicalProject = projectDir.canonicalPath
+        val canonicalTarget = target.canonicalPath
+        if (!canonicalTarget.startsWith(canonicalProject + File.separator) &&
+            canonicalTarget != canonicalProject
+        ) {
+            Log.w(TAG, "Rejected path traversal: '$relativePath' resolves outside project dir")
+            return null
+        }
+        return target
+    }
+
+    /**
+     * Compact hex string (4 chars) of the [layerId] used in the tile
+     * filename to disambiguate layers that share the same
+     * (sceneIndex, blockIndex, layerIndex) triple after reordering /
+     * undo / redo. BUG-18.6 fix.
+     */
+    private fun layerIdHash(layerId: Long): String {
+        val bits = layerId.xor(layerId.ushr(32))
+        return "%04x".format(bits.toInt() and 0xFFFF)
+    }
+
+    /**
+     * Walks every `path` field in the project's `project.json` and
+     * deletes any tile PNG files in [framesDir] that aren't referenced.
+     * BUG-18.5 fix: drops orphan tiles left behind by previous saves
+     * (e.g. after reordering layers, deleting blocks, or shrinking
+     * rasters). Idempotent — runs as the final step of `saveProject`,
+     * so a crash between the JSON write and this sweep still leaves a
+     * loadable project (extra orphan files don't break loading).
+     *
+     * Only deletes files matching the project-specific tile-naming
+     * pattern (`s${x}_b${y}_l${z}_*_t${col}_${row}.png`) so unrelated
+     * files (e.g. exported snapshots, audio clips) are untouched.
+     */
+    private fun sweepOrphanTiles(projectDir: File, framesDir: File, projectJson: JSONObject) {
+        if (!framesDir.exists()) return
+        val referenced = HashSet<String>()
+        val scenesArray = projectJson.optJSONArray("scenes") ?: return
+        for (sceneIdx in 0 until scenesArray.length()) {
+            val sceneObj = scenesArray.optJSONObject(sceneIdx) ?: continue
+            val blocksArray = sceneObj.optJSONArray("blocks") ?: continue
+            for (blockIdx in 0 until blocksArray.length()) {
+                val blockObj = blocksArray.optJSONObject(blockIdx) ?: continue
+                val frameObj = blockObj.optJSONObject("frame") ?: continue
+                val layersArray = frameObj.optJSONArray("layers") ?: continue
+                for (layerIdx in 0 until layersArray.length()) {
+                    val layerObj = layersArray.optJSONObject(layerIdx) ?: continue
+                    val tilesArray = layerObj.optJSONArray("tiles") ?: continue
+                    for (tileIdx in 0 until tilesArray.length()) {
+                        val tileObj = tilesArray.optJSONObject(tileIdx) ?: continue
+                        val tilePath = tileObj.optString("path", "")
+                        if (tilePath.isNotBlank()) referenced.add(File(tilePath).name)
+                    }
+                }
+            }
+        }
+        val tileNameRegex = Regex("^s\\d+_b\\d+_l\\d+_h[0-9a-fA-F]{4}_t\\d+_\\d+\\.png$")
+        val legacyTileNameRegex = Regex("^s\\d+_b\\d+_l\\d+_t\\d+_\\d+\\.png$")
+        framesDir.listFiles { f -> f.isFile && f.name.endsWith(".png") }?.forEach { f ->
+            val name = f.name
+            val isTile = tileNameRegex.matches(name) || legacyTileNameRegex.matches(name)
+            if (isTile && name !in referenced) {
+                runCatching { f.delete() }
+            }
+        }
+    }
 
     private fun resolveActiveSceneName(
         scenesArray: JSONArray?,

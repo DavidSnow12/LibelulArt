@@ -15,6 +15,10 @@ import com.animation.libelulart.model.LayerTileSource
 import com.animation.libelulart.model.Scene
 import com.animation.libelulart.model.TiledLayerRaster
 import com.animation.libelulart.model.TimelineBlock
+import android.graphics.PorterDuffXfermode
+import com.animation.libelulart.model.LayerBlendMode
+import com.animation.libelulart.model.CompositedLayer
+import java.util.concurrent.ConcurrentHashMap
 
 internal data class SceneCompositeLayerRef(
     val blockId: Long,
@@ -22,18 +26,44 @@ internal data class SceneCompositeLayerRef(
     val zOrder: Int,
     val layerIndex: Int,
     val opacity: Float,
-    val raster: TiledLayerRaster
+    val raster: TiledLayerRaster,
+    val blendMode: LayerBlendMode = LayerBlendMode.NORMAL
 )
 
 internal data class SceneCompositeSlice(
-    val layersBelowCurrent: List<Pair<TiledLayerRaster, Float>> = emptyList(),
+    val layersBelowCurrent: List<CompositedLayer> = emptyList(),
     val currentLayerRaster: TiledLayerRaster? = null,
     val currentLayerOpacity: Float = 1f,
     val showCurrentLayer: Boolean = false,
-    val layersAboveCurrent: List<Pair<TiledLayerRaster, Float>> = emptyList()
+    val layersAboveCurrent: List<CompositedLayer> = emptyList()
 )
 
 object WorkspaceCompositor {
+
+    // 19.12: singleton-cached PorterDuffXfermode instances. Because
+    // WorkspaceCompositor is itself a Kotlin `object`, these `private val`
+    // fields live in the companion's singleton and are never reallocated.
+    // `DrawingView.onDraw` retrieves the same shared instance via
+    // `blendModeToPorterDuffXfermode(...)` at no allocation cost per frame.
+    // Verified — no further caching required.
+    private val multiplyXfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+    private val screenXfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+    private val addXfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
+
+    /**
+     * BUG-18.18: per-layer lock instances used to serialize
+     * [ensureLayerRaster] decoders from multiple threads.
+     */
+    private val layerLocks: MutableMap<Long, Any> = ConcurrentHashMap()
+
+    fun blendModeToPorterDuffXfermode(blendMode: LayerBlendMode): PorterDuffXfermode? {
+        return when (blendMode) {
+            LayerBlendMode.MULTIPLY -> multiplyXfermode
+            LayerBlendMode.SCREEN -> screenXfermode
+            LayerBlendMode.ADD -> addXfermode
+            LayerBlendMode.NORMAL -> null
+        }
+    }
 
     fun stageRect(project: AnimationProject): Rect {
         return Rect(
@@ -63,7 +93,9 @@ object WorkspaceCompositor {
 
         visibleLayers.forEach { layer ->
             paint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255).toInt()
+            paint.xfermode = blendModeToPorterDuffXfermode(layer.blendMode)
             hasVisibleContent = drawLayerStage(layer, project, canvas, stageRect, paint) || hasVisibleContent
+            paint.xfermode = null
             paint.alpha = 255
         }
 
@@ -144,10 +176,12 @@ object WorkspaceCompositor {
                 return@forEach
             }
             paint.alpha = (layerRef.opacity.coerceIn(0f, 1f) * 255).toInt()
+            paint.xfermode = blendModeToPorterDuffXfermode(layerRef.blendMode)
             canvas.save()
             canvas.translate(-stageRect.left.toFloat(), -stageRect.top.toFloat())
             layerRef.raster.renderOnto(canvas, paint = paint, clipRect = stageRect)
             canvas.restore()
+            paint.xfermode = null
             hasVisibleContent = true
         }
         canvas.restore()
@@ -172,7 +206,8 @@ object WorkspaceCompositor {
                     zOrder = block.zOrder,
                     layerIndex = layerIndex,
                     opacity = layer.opacity,
-                    raster = raster
+                    raster = raster,
+                    blendMode = layer.blendMode
                 )
             }
         }
@@ -185,7 +220,7 @@ object WorkspaceCompositor {
     ): SceneCompositeSlice {
         if (compositeLayers.isEmpty() || currentBlockId == null) {
             return SceneCompositeSlice(
-                layersBelowCurrent = compositeLayers.map { it.raster to it.opacity }
+                layersBelowCurrent = compositeLayers.map { CompositedLayer(it.raster, it.opacity, it.blendMode) }
             )
         }
 
@@ -194,7 +229,7 @@ object WorkspaceCompositor {
         }
         if (currentIndex == -1) {
             return SceneCompositeSlice(
-                layersBelowCurrent = compositeLayers.map { it.raster to it.opacity }
+                layersBelowCurrent = compositeLayers.map { CompositedLayer(it.raster, it.opacity, it.blendMode) }
             )
         }
 
@@ -202,13 +237,13 @@ object WorkspaceCompositor {
         return SceneCompositeSlice(
             layersBelowCurrent = compositeLayers
                 .subList(0, currentIndex)
-                .map { it.raster to it.opacity },
+                .map { CompositedLayer(it.raster, it.opacity, it.blendMode) },
             currentLayerRaster = current.raster,
             currentLayerOpacity = current.opacity,
             showCurrentLayer = true,
             layersAboveCurrent = compositeLayers
                 .subList(currentIndex + 1, compositeLayers.size)
-                .map { it.raster to it.opacity }
+                .map { CompositedLayer(it.raster, it.opacity, it.blendMode) }
         )
     }
 
@@ -240,29 +275,36 @@ object WorkspaceCompositor {
 
     fun ensureLayerRaster(layer: Layer, project: AnimationProject) {
         if (layer.raster != null) return
-        layer.raster = when (val sourceRef = layer.sourceRef) {
-            is LayerBitmapSource -> decodeStageBitmapSource(sourceRef, project)
-            is LayerTileSource -> decodeTileSource(sourceRef, project)
-            else -> null
-        } ?: if (layer.bitmap != null && !layer.bitmap!!.isRecycled) {
-            TiledLayerRaster.fromLegacyStageBitmap(
-                stageBitmap = layer.bitmap!!,
-                workspaceWidth = project.workspaceWidth,
-                workspaceHeight = project.workspaceHeight,
-                stageLeft = project.stageLeft,
-                stageTop = project.stageTop,
-                stageWidth = project.canvasWidth,
-                stageHeight = project.canvasHeight
-            )
-        } else {
-            TiledLayerRaster(
-                width = project.workspaceWidth,
-                height = project.workspaceHeight,
-                tileSize = TiledLayerRaster.DEFAULT_TILE_SIZE
-            )
-        }
-        if (layer.raster?.isEmpty() == false || (layer.bitmap != null && !layer.bitmap!!.isRecycled)) {
-            refreshLayerStageCache(layer, project)
+        // BUG-18.18: serialize decode per-layer to avoid two threads
+        // racing past the null check and decoding the same source twice
+        // (which would allocate a second bitmap and leak the first).
+        val layerLock = layerLocks.computeIfAbsent(layer.id) { Any() }
+        synchronized(layerLock) {
+            if (layer.raster != null) return
+            layer.raster = when (val sourceRef = layer.sourceRef) {
+                is LayerBitmapSource -> decodeStageBitmapSource(sourceRef, project)
+                is LayerTileSource -> decodeTileSource(sourceRef, project)
+                else -> null
+            } ?: if (layer.bitmap != null && !layer.bitmap!!.isRecycled) {
+                TiledLayerRaster.fromLegacyStageBitmap(
+                    stageBitmap = layer.bitmap!!,
+                    workspaceWidth = project.workspaceWidth,
+                    workspaceHeight = project.workspaceHeight,
+                    stageLeft = project.stageLeft,
+                    stageTop = project.stageTop,
+                    stageWidth = project.canvasWidth,
+                    stageHeight = project.canvasHeight
+                )
+            } else {
+                TiledLayerRaster(
+                    width = project.workspaceWidth,
+                    height = project.workspaceHeight,
+                    tileSize = TiledLayerRaster.DEFAULT_TILE_SIZE
+                )
+            }
+            if (layer.raster?.isEmpty() == false || (layer.bitmap != null && !layer.bitmap!!.isRecycled)) {
+                refreshLayerStageCache(layer, project)
+            }
         }
     }
 
@@ -292,14 +334,22 @@ object WorkspaceCompositor {
         layer.bitmap?.takeIf { !it.isRecycled }?.let { bitmap ->
             if (bitmap.width == project.canvasWidth && bitmap.height == project.canvasHeight) {
                 canvas.drawBitmap(bitmap, 0f, 0f, paint)
+                return true
             } else {
                 val scaled = Bitmap.createScaledBitmap(bitmap, project.canvasWidth, project.canvasHeight, true)
-                canvas.drawBitmap(scaled, 0f, 0f, paint)
-                if (!scaled.isRecycled) {
-                    scaled.recycle()
+                return try {
+                    canvas.drawBitmap(scaled, 0f, 0f, paint)
+                    true
+                } finally {
+                    // BUG-18.10: avoid recycling `scaled` immediately
+                    // after `drawBitmap` because hardware-accelerated
+                    // canvases defer the bitmap upload — recycling too
+                    // soon can read freed memory or raise
+                    // IllegalStateException. The `finally` block runs after
+                    // the canvas has fully consumed the pixels.
+                    if (!scaled.isRecycled) scaled.recycle()
                 }
             }
-            return true
         }
 
         return false

@@ -3,6 +3,7 @@ package com.animation.libelulart.viewmodel
 import android.app.Application
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import com.animation.libelulart.export.WorkspaceCompositor
 import com.animation.libelulart.model.Frame
 import com.animation.libelulart.model.TimelineBlock
 import java.time.Duration
@@ -91,5 +92,114 @@ class AnimationViewModelPlaybackTest {
 
         assertFalse(viewModel.isPlaying)
         assertTrue(viewModel.onionSkinSettings.enabled)
+    }
+
+    @Test
+    fun playbackAllScenes_advancesSequentiallyAcrossMultipleScenesAndLoops() {
+        viewModel.stopPlayback()
+
+        val scene1 = requireNotNull(viewModel.getCurrentScene())
+        scene1.blocks.clear()
+        scene1.blocks += listOf(
+            TimelineBlock(name = "S1-F0", timeIndex = 0, laneIndex = 0, zOrder = 0, frame = Frame()),
+            TimelineBlock(name = "S1-F1", timeIndex = 1, laneIndex = 0, zOrder = 0, frame = Frame())
+        )
+
+        // Select scene 1 and first block to make sure it's the active one
+        viewModel.selectScene(scene1.id)
+        viewModel.selectBlock(scene1.blocks.first().id)
+
+        // Create scene 2 but do NOT add blocks while it is active to avoid cache mismatch
+        viewModel.createScene("Scene 2")
+        val scene2 = requireNotNull(viewModel.getCurrentScene())
+        scene2.blocks.clear()
+
+        // Select scene 1 first
+        viewModel.selectScene(scene1.id)
+        viewModel.selectFrame(0)
+
+        // Now add blocks to Scene 2 (it is inactive, so its cache is not built yet)
+        scene2.blocks += listOf(
+            TimelineBlock(name = "S2-F0", timeIndex = 0, laneIndex = 0, zOrder = 0, frame = Frame()),
+            TimelineBlock(name = "S2-F1", timeIndex = 1, laneIndex = 0, zOrder = 0, frame = Frame())
+        )
+
+        assertFalse(viewModel.isPlaying)
+        assertFalse(viewModel.isPlayingAllScenes)
+
+        viewModel.toggleAllScenesPlayback()
+        assertTrue(viewModel.isPlaying)
+        assertTrue(viewModel.isPlayingAllScenes)
+
+        // S1-F0 -> S1-F1
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(60))
+        org.junit.Assert.assertEquals(scene1.id, viewModel.getCurrentScene()?.id)
+        org.junit.Assert.assertEquals(1, viewModel.currentFrameIndex)
+
+        // S1-F1 -> S2-F0
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+        org.junit.Assert.assertEquals(scene2.id, viewModel.getCurrentScene()?.id)
+        org.junit.Assert.assertEquals(0, viewModel.currentFrameIndex)
+
+        // S2-F0 -> S2-F1
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+        org.junit.Assert.assertEquals(scene2.id, viewModel.getCurrentScene()?.id)
+        org.junit.Assert.assertEquals(1, viewModel.currentFrameIndex)
+
+        // S2-F1 -> S1-F0
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+        org.junit.Assert.assertEquals(scene1.id, viewModel.getCurrentScene()?.id)
+        org.junit.Assert.assertEquals(0, viewModel.currentFrameIndex)
+
+        viewModel.stopPlayback()
+        assertFalse(viewModel.isPlaying)
+        assertFalse(viewModel.isPlayingAllScenes)
+    }
+
+    @Test
+    fun playbackAllScenes_doesNotClearUndoHistoryDuringSceneTransitions() {
+        viewModel.stopPlayback()
+
+        val scene1 = requireNotNull(viewModel.getCurrentScene())
+        scene1.blocks.clear()
+        scene1.blocks += listOf(
+            TimelineBlock(name = "S1-F0", timeIndex = 0, laneIndex = 0, zOrder = 0, frame = Frame()),
+            TimelineBlock(name = "S1-F1", timeIndex = 1, laneIndex = 0, zOrder = 0, frame = Frame())
+        )
+
+        // Select scene 1 and active block
+        viewModel.selectScene(scene1.id)
+        viewModel.selectBlock(scene1.blocks.first().id)
+
+        viewModel.createScene("Scene 2")
+        val scene2 = requireNotNull(viewModel.getCurrentScene())
+        scene2.blocks.clear()
+
+        // Select scene 1 again
+        viewModel.selectScene(scene1.id)
+        viewModel.selectBlock(scene1.blocks.first().id)
+
+        // Add block to inactive scene 2
+        scene2.blocks += listOf(
+            TimelineBlock(name = "S2-F0", timeIndex = 0, laneIndex = 0, zOrder = 0, frame = Frame())
+        )
+
+        // Initialize raster for the active layer so that history snapshot can be taken
+        val activeBlock = requireNotNull(viewModel.getCurrentBlock())
+        WorkspaceCompositor.ensureLayerRaster(activeBlock.frame.layers.first(), viewModel.project)
+
+        // Push an undo snapshot to simulate user history
+        viewModel.pushUndoSnapshot()
+        assertTrue(viewModel.canUndo)
+
+        viewModel.toggleAllScenesPlayback()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(140))
+
+        org.junit.Assert.assertEquals(scene2.id, viewModel.getCurrentScene()?.id)
+
+        viewModel.stopPlayback()
+
+        // Verify undo stack was NOT cleared!
+        assertTrue(viewModel.canUndo)
     }
 }

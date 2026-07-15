@@ -7,6 +7,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.animation.libelulart.model.BrushShape
 import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.TiledLayerRaster
+import com.animation.libelulart.model.CompositedLayer
+import com.animation.libelulart.model.LayerBlendMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -77,8 +79,8 @@ class DrawingViewStateTest {
             nextColor = Color.GREEN
         )
         view.setVisibleLayerRasters(
-            layersBelowCurrent = listOf(TiledLayerRaster(12, 12) to 0.5f),
-            layersAboveCurrent = listOf(TiledLayerRaster(12, 12) to 1f),
+            layersBelowCurrent = listOf(CompositedLayer(TiledLayerRaster(12, 12), 0.5f, LayerBlendMode.NORMAL)),
+            layersAboveCurrent = listOf(CompositedLayer(TiledLayerRaster(12, 12), 1f, LayerBlendMode.NORMAL)),
             showCurrentLayer = false
         )
         view.setCurrentLayerOpacity(0.42f)

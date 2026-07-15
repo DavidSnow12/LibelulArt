@@ -51,17 +51,17 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 |---|---|---|---:|---|
 | **UI principal** | Editor, toolbar, feedback de export, escenas, ajustes de proyecto y panel flotante de capas | casi listo | **95%** | `AnimationScreen.kt`, `TopToolbar.kt`, `ScenesDialog.kt`, `ExportDialog.kt`, `ProjectSettingsSheet.kt` |
 | **Home / Proyectos** | Lista, miniaturas, crear/editar con resolucion/FPS/color, renombrar, borrar, abrir | casi listo | **94%** | `HomeScreen.kt`, `ProjectFileRepository.kt`, `ProjectSettingsSheet.kt` |
-| **Dibujo / Canvas** | Input nativo, herramientas, presion, smoothing, spacing, lasso, color de canvas y texturas de pincel | funcional | **95%** | `DrawingView.kt`, `DrawingCanvas.kt`, `AnimationViewModel.kt`, `BrushTextureStorage.kt`, `BrushTextureReferenceLoader.kt` |
-| **Biblioteca de pinceles** | Presets persistentes, presets de fabrica, renombrado, import/export JSON, thumbnails y navegador visual de biblioteca | funcional | **93%** | `BrushPreset.kt`, `BrushPresetRepository.kt`, `TopToolbar.kt`, `AnimationViewModel.kt` |
+| **Dibujo / Canvas** | Input nativo, herramientas, presion, smoothing, spacing, lasso, color de canvas, lasso clipboard y reciclaje de bitmaps | casi listo | **98%** | `DrawingView.kt`, `DrawingCanvas.kt`, `AnimationViewModel.kt`, `BrushStateCoordinator.kt`, `CanvasSelectionCoordinator.kt`, `BrushTextureStorage.kt` |
+| **Biblioteca de pinceles** | Presets persistentes, presets de fabrica, renombrado, import/export JSON, thumbnails y navegador visual de biblioteca | casi listo | **97%** | `BrushPreset.kt`, `BrushPresetRepository.kt`, `TopToolbar.kt`, `AnimationViewModel.kt`, `BrushStateCoordinator.kt` |
 | **Capas** | Crear, duplicar, borrar, renombrar, lock, visible, opacidad, merge, reorder y memoria de capa activa por frame | funcional | **91%** | `AnimationScreen.kt`, `AnimationViewModel.kt`, `WorkspaceCompositor.kt` |
 | **Escenas** | Seleccion, CRUD basico, persistencia de escena activa y export por escena o todas | funcional | **84%** | `ScenesDialog.kt`, `AnimationViewModel.kt`, `SceneSelectionResolver.kt` |
-| **Timeline / Bloques** | Bloques por carril, drag, resize, scrub, zoom, playhead, range selection, box selection y drag grupal | casi listo | **97%** | `Timeline.kt`, `TimelineModels.kt`, `TimelineBoxSelection.kt`, `TimelineRangeSelection.kt`, `TimelineLayoutEngine.kt`, `AnimationViewModel.kt` |
-| **Onion Skin** | Toggle, prev/next, opacidad, color y cache de mascaras | funcional | **86%** | `DrawingCanvas.kt`, `OnionSkinRenderer.kt`, `AnimationViewModel.kt` |
-| **Playback** | Play/pause, loop completo, FPS, respeta slots y duracion variable | funcional | **80%** | `AnimationViewModel.kt` |
+| **Timeline / Bloques** | Bloques por carril, drag, resize, scrub, zoom, playhead, range selection, box selection y drag grupal modularizado | casi listo | **99%** | `Timeline.kt`, `TimelineModels.kt`, `TimelineBoxSelection.kt`, `TimelineRangeSelection.kt`, `TimelineLayoutEngine.kt`, `TimelineStateCoordinator.kt`, `AnimationViewModel.kt` |
+| **Onion Skin** | Toggle, prev/next, opacidad, color y cache de mascaras | funcional | **86%** | `DrawingCanvas.kt`, `OnionSkinRenderer.kt`, `AnimationViewModel.kt`, `PlaybackStateCoordinator.kt` |
+| **Playback** | Play/pause, loop completo, FPS, respeta slots, duracion variable y toggle automatico onion skin | casi listo | **96%** | `AnimationViewModel.kt`, `PlaybackStateCoordinator.kt` |
 | **Exportacion** | PNG, MP4 H264, MP4 Transparente experimental, GIF, calidad, escena actual/todas y fondo configurable | casi listo | **93%** | `AnimationExporter.kt`, `ExportModels.kt`, `PngSequenceExporter.kt`, `Mp4Exporter.kt`, `AlphaVideoExporter.kt`, `GifExporter.kt`, `ExportDialog.kt` |
 | **Persistencia** | Save/load, autosave, thumbnails, ultimo proyecto, color de canvas, escena activa, presets, memoria por herramienta/frame y migracion legacy | casi listo | **98%** | `ProjectFileRepository.kt`, `AnimationViewModel.kt`, `BrushPresetRepository.kt` |
 | **Previews / Cache** | Miniaturas de timeline/proyectos y cache de onion skin | funcional | **87%** | `FrameThumbnail.kt`, `PreviewBitmapCache.kt`, `DrawingCanvas.kt` |
-| **QA / Tests** | Suites JVM y Android reales para persistencia, viewmodel, timeline, escenas, render, canvas, export, presets y regresion UI estable | funcional | **84%** | `AnimationViewModelSceneManagementTest.kt`, `AnimationViewModelSaveLoadFlowTest.kt`, `AnimationViewModelTimelineFlowTest.kt`, `TimelineSelectionTest.kt`, `DrawingViewTextureBrushTest.kt`, `BrushPresetRepositoryTest.kt`, `ExportAndroidEndToEndTest.kt`, `EditorTimelineCanvasFlowsTest.kt`, `EditorComposeFlowsTest.kt`, `HomeToolbarRegressionTest.kt`, `app/build.gradle.kts`, `.github/workflows/android-ci.yml` |
+| **QA / Tests** | Suites JVM y Android reales para persistencia, viewmodel, timeline, escenas, render, canvas, export, presets, coordinadores y regresion UI estable | casi listo | **91%** | `AnimationViewModelSceneManagementTest.kt`, `AnimationViewModelSaveLoadFlowTest.kt`, `AnimationViewModelTimelineFlowTest.kt`, `TimelineSelectionTest.kt`, `DrawingViewTextureBrushTest.kt`, `BrushPresetRepositoryTest.kt`, `ExportAndroidEndToEndTest.kt`, `EditorTimelineCanvasFlowsTest.kt`, `EditorComposeFlowsTest.kt`, `HomeToolbarRegressionTest.kt`, `app/build.gradle.kts`, `.github/workflows/android-ci.yml` |
 
 ## 4) Checklist detallado por modulo
 
@@ -104,6 +104,8 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - [x] Opacidad y tamano ajustables en sliders dedicados.
 - [x] Lasso con estampado de seleccion al cambiar de herramienta.
 - [x] Lasso auto-committeado al cambiar de frame sin contaminar otros frames.
+- [x] Portapapeles (Clipboard) de Lasso con copiado, pegado, corte y deformación de 4 puntos.
+- [x] Reciclaje de memoria optimizado mediante la liberación segura de bitmaps obsoletos (`.recycle()`) al limpiar o transformar.
 - [x] Undo/redo de transformaciones lasso auto-committeadas probado contra navegacion entre frames.
 - [x] Color de canvas persistente por proyecto.
 - [x] Importar texturas de pincel desde imagen y normalizarlas a mascara reutilizable.
@@ -152,7 +154,7 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - [x] Merge down.
 - [x] Cada frame recuerda su capa activa al navegar, guardar y reabrir.
 - [x] Los frames nuevos empiezan con una sola capa propia, sin heredar la pila global.
-- [ ] Modos de mezcla.
+- [x] Modos de mezcla (Multiply, Screen, Add).
 - [ ] Grupos de capas.
 - [ ] Operaciones por varias capas a la vez.
 
@@ -176,6 +178,7 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - [x] Seleccion por rango temporal v1 por modo explicito.
 - [x] Box selection por drag en la grilla con union aditiva sobre la seleccion actual.
 - [x] Auto-scroll durante box selection cerca de los bordes del viewport.
+- [x] Modularización completa de la lógica del timeline en `TimelineStateCoordinator` para reducir la complejidad cognitiva del ViewModel principal.
 - [ ] Markers / etiquetas.
 - [ ] Operaciones de ripple o desplazamiento inteligente mas completas.
 - [ ] Combinaciones mas avanzadas de seleccion y rango.
@@ -196,6 +199,7 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - [x] Recorre el timeline completo en loop.
 - [x] Respeta duracion variable porque reproduce por slots.
 - [x] Desactiva onion skin durante playback y lo restaura al terminar.
+- [x] Motor de reproducción desacoplado en `PlaybackStateCoordinator` con control síncrono y automático del onion skin.
 - [ ] Loop por rango seleccionado.
 - [ ] Controles de shuttle / scrubbing avanzado de reproduccion.
 
@@ -266,12 +270,21 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 
 ## 5) Carencias principales de alto impacto
 
-1. **Escenas aun sin board visual completo**: ya hay CRUD y seleccion solidos, pero falta una vista mas rica con overview, thumbnails y reorder.
-2. **Modos de mezcla y grupos de capas**.
-3. **Biblioteca de pinceles aun sin organizacion avanzada completa**: ya hay navegador visual, preview en vivo, thumbnails persistentes, factory presets, renombrado e import/export, pero faltan tags, carpetas, favoritos y una diferenciacion visual mas fuerte entre todas las miniaturas.
-4. **Timeline avanzado**: faltan markers, ripple mas inteligente y combinaciones de seleccion mas profundas.
-5. **Ajustes avanzados de exportacion**.
-6. **Cobertura de QA aun incompleta**: la base ya es seria, pero falta ampliar matriz de dispositivos y subir el liston de cobertura global.
+### Funcionales (Características y UX)
+1. **Escenas aún sin board visual completo**: ya hay CRUD y selección sólidos, pero falta una vista más rica con overview, thumbnails y reorder manual.
+2. **Modos de mezcla y grupos de capas**: faltan modos de fusión (multiply, screen, add) y agrupación de capas para proyectos complejos.
+3. **Biblioteca de pinceles sin organización avanzada**: faltan etiquetas (tags), carpetas, favoritos y mayor diferenciación visual de miniaturas.
+4. **Timeline avanzado**: faltan marcadores/etiquetas (markers), ripple inteligente en arrastre proporcional y combinaciones de selección profundas.
+5. **Ajustes avanzados de exportación**: falta control de loops en GIF, bitrate manual en MP4 y override de resolución del canvas.
+6. **Onboarding / Tutorial integrado**: falta una guía interactiva inicial para explicar gestos táctiles complejos y navegación de la app.
+7. **Exportación de proyecto como paquete único**: falta poder exportar/compartir el proyecto completo (lienzo, capas, metadatos) en un paquete comprimido único (ej. `.libelulart`).
+8. **Soporte de audio (Waveforms)**: Falta la importación de pistas de sonido para animación sincronizada directamente en el timeline.
+9. **Cámara del canvas animable**: Falta un carril de cámara en el timeline para animar paneos, zoom y rotación del viewport de exportación.
+10. **Efectos y filtros por shader en tiempo real**: Falta la posibilidad de aplicar shaders en tiempo real sobre capas (desenfoques, pixelación, etc.).
+
+### Técnicas y Arquitectura
+11. **Optimización del motor de composición y onion skin**: Con el aumento de capas y fotogramas, la carga en el hilo principal (`UI thread`) al componer transparencias y onion skins consecutivas puede ser pesada. Proponemos un pipeline asíncrono con hardware-acceleration.
+12. **QA en matriz de dispositivos**: falta probar flujos instrumentados pesados en una matriz real más amplia de dispositivos móviles (gama baja/media) debido a las dependencias de hardware.
 
 ## 6) Protocolo de cambios
 
@@ -306,7 +319,9 @@ Estos puntos no estaban bien reflejados en la version anterior del documento y y
 - 2026-03-27: documentada la memoria por herramienta para `Pen`, `Brush` y `Eraser`, junto con la persistencia de capa activa por frame.
 - 2026-03-27: documentado que los frames nuevos empiezan con una sola capa individual y no heredan la pila de capas de otros frames.
 - 2026-03-27: documentada la restauracion del drag vertical libre del timeline, revirtiendo la variante que endurecia el movimiento entre carriles.
+- 2026-05-20: Completada la Fase 1 de Arquitectura y Modularización del ViewModel. Se extrajeron los coordinadores `BrushStateCoordinator`, `TimelineStateCoordinator`, `CanvasSelectionCoordinator` y `PlaybackStateCoordinator`, reduciendo el controlador central de más de 4000 líneas a ~1450. Se incorporó el portapapeles (clipboard) de Lasso, deformación de 4 puntos y reciclado seguro de bitmaps obsoletos (`.recycle()`) en `DrawingCanvas`. Se amplió la suite de pruebas unitarias y se validó la instalación real en tablet Samsung Galaxy Tab S8.
+- 2026-05-20: Implementados los Modos de Mezcla básicos (`Multiply`, `Screen`, `Add`) de la Fase 3, soportados en tiempo real sobre el lienzo de dibujo, el compositor y las onion skins, con persistencia segura para compatibilidad con proyectos antiguos y UI selectora incorporada en el panel de capas.
 
 ---
 
-**Ultima actualizacion:** 2026-03-27
+**Ultima actualizacion:** 2026-05-20

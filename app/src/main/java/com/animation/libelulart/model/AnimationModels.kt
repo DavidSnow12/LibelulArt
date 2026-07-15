@@ -33,6 +33,19 @@ data class LayerTileSource(
     val tiles: List<LayerTileSourceEntry>
 ) : LayerSourceRef
 
+enum class LayerBlendMode {
+    NORMAL,
+    MULTIPLY,
+    SCREEN,
+    ADD
+}
+
+data class CompositedLayer(
+    val raster: TiledLayerRaster,
+    val opacity: Float,
+    val blendMode: LayerBlendMode
+)
+
 /**
  * Represents a layer inside a specific frame.
  * Layers are frame-local, so names/count/order can differ per frame.
@@ -46,8 +59,10 @@ data class Layer(
     var opacity: Float = 1f,
     var isVisible: Boolean = true,
     var isLocked: Boolean = false,
-    var sourceRef: LayerSourceRef? = null
+    var sourceRef: LayerSourceRef? = null,
+    var blendMode: LayerBlendMode = LayerBlendMode.NORMAL
 )
+
 
 /**
  * Represents a single frame in the animation.
@@ -73,6 +88,14 @@ data class Track(
 
 /**
  * Represents a single free block/cel in the timeline.
+ *
+ * When [isAudio] is true, this block references an audio clip (by
+ * [audioClipId]) instead of a drawing frame. The [frame] still exists
+ * (legacy structural requirement and export pipeline) but is treated as
+ * a silent placeholder: it carries no visible layer raster at runtime
+ * and its [Frame.durationMultiplier] dictates how many slots the audio
+ * block occupies in the timeline grid (so existing resize/drag logic
+ * works unchanged).
  */
 data class TimelineBlock(
     val id: Long = System.nanoTime(),
@@ -80,7 +103,9 @@ data class TimelineBlock(
     var timeIndex: Int = 0,
     var laneIndex: Int = 0,
     var zOrder: Int = 0,
-    var frame: Frame = Frame()
+    var frame: Frame = Frame(),
+    var isAudio: Boolean = false,
+    var audioClipId: Long? = null
 )
 
 /**
@@ -89,8 +114,78 @@ data class TimelineBlock(
 data class Scene(
     val id: Long = System.nanoTime(),
     val name: String = "Scene 1",
-    val blocks: MutableList<TimelineBlock> = mutableListOf(TimelineBlock())
+    val blocks: MutableList<TimelineBlock> = mutableListOf(TimelineBlock()),
+    val markers: MutableList<TimelineMarker> = mutableListOf(),
+    val audioClips: MutableList<AudioClip> = mutableListOf()
 )
+
+data class TimelineMarker(
+    val id: Long = System.nanoTime(),
+    var name: String = "",
+    var timeSlot: Int = 0,
+    var color: Int = 0xFFFFD700.toInt()
+)
+
+/**
+ * Represents an audio clip attached to a scene's timeline.
+ *
+ * The audio file is stored on disk under the project's `audio/` directory
+ * using [fileName] as its relative path. The [startSlot] is the timeline
+ * slot (column) where playback should begin, mirroring [TimelineMarker.timeSlot]
+ * semantics so the waveform lane aligns with the existing ruler grid.
+ *
+ * [peakSamples] is an optional pre-computed list of normalized amplitude
+ * peaks (in `[-1f, 1f]`) used to render the waveform without re-decoding
+ * the audio on every render pass. May be empty until first decoded.
+ *
+ * [peakSamplesHigh] is a higher-resolution variant (more buckets) used by
+ * the timeline lane when zoomed in so the waveform stays sharp at any
+ * viewport scale. May be empty until first decoded.
+ */
+data class AudioClip(
+    val id: Long = System.nanoTime(),
+    var name: String = "Audio",
+    var fileName: String = "",
+    var startSlot: Int = 0,
+    var startOffsetMs: Long = 0L,
+    var volume: Float = 1f,
+    var muted: Boolean = false,
+    var loop: Boolean = false,
+    var durationMs: Long = 0L,
+    var peakSamples: FloatArray = FloatArray(0),
+    var peakSamplesHigh: FloatArray = FloatArray(0)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is AudioClip) return false
+        return id == other.id &&
+            name == other.name &&
+            fileName == other.fileName &&
+            startSlot == other.startSlot &&
+            startOffsetMs == other.startOffsetMs &&
+            volume == other.volume &&
+            muted == other.muted &&
+            loop == other.loop &&
+            durationMs == other.durationMs &&
+            peakSamples.contentEquals(other.peakSamples) &&
+            peakSamplesHigh.contentEquals(other.peakSamplesHigh)
+    }
+
+    override fun hashCode(): Int {
+        var result = id.hashCode()
+        result = 31 * result + name.hashCode()
+        result = 31 * result + fileName.hashCode()
+        result = 31 * result + startSlot
+        result = 31 * result + startOffsetMs.hashCode()
+        result = 31 * result + volume.hashCode()
+        result = 31 * result + muted.hashCode()
+        result = 31 * result + loop.hashCode()
+        result = 31 * result + durationMs.hashCode()
+        result = 31 * result + peakSamples.contentHashCode()
+        result = 31 * result + peakSamplesHigh.contentHashCode()
+        return result
+    }
+}
 
 /**
  * Represents the entire animation project.
@@ -149,7 +244,9 @@ data class BrushSettings(
     var smoothing: Float = 0f,
     var shape: BrushShape = BrushShape.ROUND,
     var spacing: Float = 0f,
-    var customTexturePath: String? = null
+    var customTexturePath: String? = null,
+    var pressureCurveX: Float = 0.5f,
+    var pressureCurveY: Float = 0.5f
 )
 
 /**
@@ -166,3 +263,29 @@ data class OnionSkinSettings(
 )
 
 const val DEFAULT_CANVAS_COLOR: Int = 0xFFFFFFFF.toInt()
+
+// --- Immutable copy helpers for safe state updates ---
+
+/**
+ * Returns a copy of the project with the targeted scene transformed.
+ * Other scenes are left unmodified.
+ */
+fun AnimationProject.withScene(sceneId: Long, transform: (Scene) -> Scene): AnimationProject {
+    return copy(scenes = scenes.map { if (it.id == sceneId) transform(it) else it }.toMutableList())
+}
+
+/**
+ * Returns a copy of the scene with the targeted block transformed.
+ * Other blocks are left unmodified.
+ */
+fun Scene.withBlock(blockId: Long, transform: (TimelineBlock) -> TimelineBlock): Scene {
+    return copy(blocks = blocks.map { if (it.id == blockId) transform(it) else it }.toMutableList())
+}
+
+/**
+ * Returns a copy of the project with ALL scenes transformed.
+ */
+fun AnimationProject.mapScenes(transform: (Scene) -> Scene): AnimationProject {
+    return copy(scenes = scenes.map(transform).toMutableList())
+}
+

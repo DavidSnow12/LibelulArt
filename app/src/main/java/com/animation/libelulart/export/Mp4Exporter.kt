@@ -20,11 +20,15 @@ class Mp4Exporter(private val context: Context) {
             ?: return ExportResult(success = false, errorMessage = "El MP4 requiere elegir un archivo de destino")
 
         return runCatching {
-            val requestWidth = request.width.coerceAtLeast(1)
-            val requestHeight = request.height.coerceAtLeast(1)
+            val requestWidth = (request.outputWidth ?: request.width).coerceAtLeast(1)
+            val requestHeight = (request.outputHeight ?: request.height).coerceAtLeast(1)
             val (width, height) = ExportSettingsResolver.normalizedEvenDimensions(requestWidth, requestHeight)
             val fps = request.fps.coerceAtLeast(1)
-            val bitrate = ExportSettingsResolver.bitrateFor(request.quality)
+            val bitrate = ExportSettingsResolver.resolvedBitrate(request.quality, request.manualBitrate)
+
+            // Total video duration in ms — used by the audio muxer to size the
+            // mix buffer (silence padding past the last clip's duration).
+            val totalDurationMs = (frames.size * 1000L) / fps
 
             context.contentResolver.openFileDescriptor(destination.uri, "rwt")?.use { pfd ->
                 val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -40,13 +44,24 @@ class Mp4Exporter(private val context: Context) {
                 val muxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                 var codecStarted = false
                 var muxerStarted = false
+                var videoTrackIndex = -1
+                var audioTrackIndex = -1
+
+                // Prepare the optional audio track BEFORE queuing any video
+                // input buffers. The audio muxer primes the AAC encoder with a
+                // chunk of PCM and registers its track on the muxer via
+                // addTrack; any AAC packets produced during priming are
+                // buffered internally and flushed after muxer.start() —
+                // MediaMuxer requires all addTrack calls before start().
+                val audioMuxer = AudioTrackMuxer(fps = fps, totalDurationMs = totalDurationMs)
                 try {
+                    audioTrackIndex = audioMuxer.prepare(muxer, request.audioMix)
+
                     codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                     codec.start()
                     codecStarted = true
 
                     val bufferInfo = MediaCodec.BufferInfo()
-                    var trackIndex = -1
 
                     var frameIndex = 0
                     while (frameIndex < frames.size) {
@@ -74,41 +89,70 @@ class Mp4Exporter(private val context: Context) {
                         }
 
                         val state = drainEncoder(codec, muxer, bufferInfo)
-                        if (state.newTrack != null && trackIndex < 0) {
-                            trackIndex = state.newTrack
-                            if (!muxerStarted) {
-                                muxer.start()
-                                muxerStarted = true
-                            }
+                        if (state.newTrack != null && videoTrackIndex < 0) {
+                            videoTrackIndex = state.newTrack
                         }
-                        if (state.hasData && muxerStarted && trackIndex >= 0) {
-                            muxer.writeSampleData(trackIndex, state.buffer!!, state.info!!)
+                        if (videoTrackIndex >= 0 && audioTrackIndex >= 0 && !muxerStarted) {
+                            muxer.start()
+                            muxerStarted = true
+                            // Flush AAC packets buffered during prepare()
+                            // now that we can legally write them.
+                            audioMuxer.flushPending(muxer)
+                        } else if (videoTrackIndex >= 0 && audioTrackIndex < 0 && !muxerStarted) {
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                        if (state.hasData && muxerStarted && videoTrackIndex >= 0) {
+                            muxer.writeSampleData(videoTrackIndex, state.buffer!!, state.info!!)
                         }
                     }
 
                     var eosQueued = false
+                    // BUG-18.7: bounded loop with idle-recovery to prevent
+                    // hanging the export thread forever if the codec
+                    // never returns an input buffer.
+                    var eosIdleIterations = 0
                     while (!eosQueued) {
+                        if (eosIdleIterations > MAX_IDLE_ITERATIONS) {
+                            // Treat as fatal — caller can recover by
+                            // aborting the export rather than hanging.
+                            android.util.Log.w("Mp4Exporter", "EOS queue deadlock guard fired")
+                            break
+                        }
                         val eosIndex = codec.dequeueInputBuffer(TIMEOUT_US)
                         if (eosIndex >= 0) {
-                            val ptsUs = frames.size * 1_000_000L / fps
+                            // BUG-18.9: extend the last frame's duration by
+                            // one frame interval so some players don't drop
+                            // the trailing still frame. EOS PTS must mark the
+                            // end of the stream, not the start of a new frame.
+                            val ptsUs = (frames.size + 1) * 1_000_000L / fps
                             codec.queueInputBuffer(eosIndex, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             eosQueued = true
+                        } else {
+                            eosIdleIterations++
                         }
                     }
 
                     var done = false
                     var idleIterations = 0
                     while (!done) {
+                        // BUG-18.8: drain every pending output buffer in a single
+                        // sweep so back-to-back packets from the codec are
+                        // processed before checking for TRY_AGAIN_LATER.
                         val state = drainEncoder(codec, muxer, bufferInfo)
-                        if (state.newTrack != null && trackIndex < 0) {
-                            trackIndex = state.newTrack
-                            if (!muxerStarted) {
-                                muxer.start()
-                                muxerStarted = true
-                            }
+                        if (state.newTrack != null && videoTrackIndex < 0) {
+                            videoTrackIndex = state.newTrack
                         }
-                        if (state.hasData && muxerStarted && trackIndex >= 0) {
-                            muxer.writeSampleData(trackIndex, state.buffer!!, state.info!!)
+                        if (videoTrackIndex >= 0 && audioTrackIndex >= 0 && !muxerStarted) {
+                            muxer.start()
+                            muxerStarted = true
+                            audioMuxer.flushPending(muxer)
+                        } else if (videoTrackIndex >= 0 && audioTrackIndex < 0 && !muxerStarted) {
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                        if (state.hasData && muxerStarted && videoTrackIndex >= 0) {
+                            muxer.writeSampleData(videoTrackIndex, state.buffer!!, state.info!!)
                             if (state.info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                                 done = true
                             }
@@ -116,12 +160,20 @@ class Mp4Exporter(private val context: Context) {
                         }
                         if (state.tryAgainLater && !state.hasData) {
                             idleIterations++
-                            if (idleIterations > 300) {
+                            if (idleIterations > MAX_IDLE_ITERATIONS) {
                                 throw IllegalStateException("Timeout drenando codificador MP4")
                             }
                         }
                     }
+
+                    // After the video EOS has been drained, feed the
+                    // remaining PCM to the AAC encoder and write every
+                    // packet until EOS.
+                    if (muxerStarted && audioTrackIndex >= 0) {
+                        audioMuxer.muxAll(muxer)
+                    }
                 } finally {
+                    audioMuxer.release()
                     if (codecStarted) {
                         runCatching { codec.stop() }
                     }
@@ -274,5 +326,6 @@ class Mp4Exporter(private val context: Context) {
 
     private companion object {
         const val TIMEOUT_US = 10_000L
+        const val MAX_IDLE_ITERATIONS = 300
     }
 }

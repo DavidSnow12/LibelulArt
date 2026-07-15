@@ -47,7 +47,10 @@ class MainActivity : ComponentActivity() {
                 } else {
                     AnimationScreen(
                         viewModel = viewModel,
-                        onHomeClick = { showHome = true },
+                        onHomeClick = {
+                            viewModel.exitProjectCleanlyAsync()
+                            showHome = true
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 }

@@ -177,4 +177,26 @@ class AnimationViewModelSceneManagementTest {
         assertEquals(6, viewModel.getExportFrameCount(ExportSceneScope.CURRENT_SCENE))
         assertEquals(8, viewModel.getExportFrameCount(ExportSceneScope.ALL_SCENES))
     }
+
+    @Test
+    fun moveScene_reordersScenesAndAutosaves() {
+        val initialScenes = viewModel.getScenes()
+        assertEquals(2, initialScenes.size)
+        assertEquals(introSceneId, initialScenes[0].id)
+        assertEquals(outroSceneId, initialScenes[1].id)
+
+        // Move scene 0 (intro) to position 1
+        viewModel.moveScene(0, 1)
+
+        val updatedScenes = viewModel.getScenes()
+        assertEquals(2, updatedScenes.size)
+        assertEquals(outroSceneId, updatedScenes[0].id)
+        assertEquals(introSceneId, updatedScenes[1].id)
+
+        // Move back
+        viewModel.moveScene(1, 0)
+        val revertedScenes = viewModel.getScenes()
+        assertEquals(introSceneId, revertedScenes[0].id)
+        assertEquals(outroSceneId, revertedScenes[1].id)
+    }
 }

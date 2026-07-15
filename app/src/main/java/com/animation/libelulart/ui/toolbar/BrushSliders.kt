@@ -55,7 +55,7 @@ fun BrushSliders(
         VerticalSliderControl(
             value = viewModel.brushOpacity,
             onValueChange = { viewModel.updateBrushOpacity(it) },
-            label = "Op",
+            label = "${(viewModel.brushOpacity * 100).coerceIn(0f, 100f).toInt()}%",
             modifier = Modifier.weight(1f)
         )
 
@@ -65,7 +65,7 @@ fun BrushSliders(
         VerticalSliderControl(
             value = viewModel.brushSize / 50f, // Normalize 0-50 to 0-1
             onValueChange = { viewModel.updateBrushSize(it * 50f) },
-            label = "Sz",
+            label = "${viewModel.brushSize.coerceIn(1f, 50f).toInt()}px",
             modifier = Modifier.weight(1f)
         )
     }

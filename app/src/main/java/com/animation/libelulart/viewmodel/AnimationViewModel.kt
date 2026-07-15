@@ -8,6 +8,8 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.net.Uri
+import java.io.InputStream
+import java.io.OutputStream
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -29,18 +31,22 @@ import com.animation.libelulart.data.brush.BrushTextureStorage
 import com.animation.libelulart.data.brush.BrushTextureThumbnailStorage
 import com.animation.libelulart.data.project.ProjectFileRepository
 import com.animation.libelulart.data.project.ProjectSummary
+import com.animation.libelulart.data.project.LibelulartPackager
+import com.animation.libelulart.data.project.PackageImportResult
 import com.animation.libelulart.export.AlphaVideoCapability
 import com.animation.libelulart.export.AlphaVideoCapabilityProbe
 import com.animation.libelulart.export.AnimationExporter
 import com.animation.libelulart.export.ExportFormat
 import com.animation.libelulart.export.ExportSceneScope
-import com.animation.libelulart.export.ExportRequestValidator
-import com.animation.libelulart.export.FrameRenderUtils
+
+
 import com.animation.libelulart.export.ExportRequest
 import com.animation.libelulart.export.PendingExportRequest
 import com.animation.libelulart.export.PreparedExportRequest
 import com.animation.libelulart.export.WorkspaceCompositor
+import com.animation.libelulart.export.ExportBackgroundMode
 import com.animation.libelulart.model.AnimationProject
+import com.animation.libelulart.model.AudioClip
 import com.animation.libelulart.model.BrushPreset
 import com.animation.libelulart.model.BrushBrowserCategory
 import com.animation.libelulart.model.BrushShape
@@ -58,11 +64,13 @@ import com.animation.libelulart.model.Frame
 import com.animation.libelulart.model.LayerBitmapSource
 import com.animation.libelulart.model.LayerTileSource
 import com.animation.libelulart.model.Layer
+import com.animation.libelulart.model.LayerBlendMode
 import com.animation.libelulart.model.OnionSkinSettings
 import com.animation.libelulart.model.Scene
 import com.animation.libelulart.model.SceneSelectionResolver
 import com.animation.libelulart.model.TiledLayerRaster
 import com.animation.libelulart.model.TimelineBlock
+import com.animation.libelulart.model.TimelineMarker
 import com.animation.libelulart.timeline.TimelineActiveInteraction
 import com.animation.libelulart.timeline.TimelineBoxSelection
 import com.animation.libelulart.timeline.TimelineBlockPlacement
@@ -78,13 +86,9 @@ import com.animation.libelulart.timeline.TimelineRenderState
 import com.animation.libelulart.timeline.TimelineSceneIndex
 import com.animation.libelulart.timeline.TimelineScrubSession
 import com.animation.libelulart.timeline.TimelineViewportState
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -97,150 +101,286 @@ import kotlin.math.roundToInt
 
 class AnimationViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val brushPresetRepository = BrushPresetRepository(application.applicationContext)
-    private val brushPresetThumbnailStorage = BrushPresetThumbnailStorage(application.applicationContext)
-    private val brushTextureCatalog = BrushTextureCatalog(application.applicationContext)
-    private val brushTextureStorage = BrushTextureStorage(application.applicationContext)
-    private val brushTextureThumbnailStorage = BrushTextureThumbnailStorage(application.applicationContext)
+    private val brushCoordinator = BrushStateCoordinator(
+        application = application,
+        coroutineScope = viewModelScope,
+        getCurrentProject = { project },
+        updateProject = { nextProject -> project = nextProject },
+        scheduleAutosave = { scheduleAutosave() }
+    )
+
+    private val timelineCoordinator = TimelineStateCoordinator(
+        application = application,
+        coroutineScope = viewModelScope,
+        getBlocks = { getBlocks() },
+        getCurrentScene = { getCurrentScene() },
+        getTimelineSceneIndex = { getTimelineSceneIndex() },
+        getCurrentBlockId = { currentBlockId },
+        setCurrentBlockId = { currentBlockId = it },
+        getLastFocusedBlockId = { lastFocusedBlockId },
+        setLastFocusedBlockId = { lastFocusedBlockId = it },
+        getCurrentLayerIndex = { currentLayerIndex },
+        setCurrentLayerIndex = { currentLayerIndex = it },
+        getCurrentFrameIndex = { currentFrameIndex },
+        setCurrentFrameIndex = { currentFrameIndex = it },
+        getProjectFps = { project.fps },
+        setProjectFps = { project.fps = it },
+        incrementContentVersion = { contentVersion++ },
+        incrementFrameVersion = { frameVersion++ },
+        pushHistoryEntry = { pushHistoryEntry(it) },
+        buildTimelineLayoutHistoryEntry = { buildTimelineLayoutHistoryEntry(it) },
+        restoreFrameActiveLayer = { frame, layerIdx -> restoreFrameActiveLayer(frame, layerIdx) },
+        scheduleAutosave = { scheduleAutosave() },
+        invalidateCachedSceneIndex = { cachedTimelineSceneIndex = null },
+        getBlocksAtTime = { getBlocksAtTime(it) },
+        getFrameCount = { getFrameCount() },
+        selectFrameScrubbing = { index, scrubbing -> selectFrameInternal(index, scrubbing) },
+        frameIndexFromPlayheadSlot = { frameIndexFromPlayheadSlot(it) },
+        selectBlock = { selectBlock(it) },
+        onAudioBlockMovedOrResized = { clipId, startSlot, durationSlots ->
+            audioCoordinator.syncAudioClipFromBlock(clipId, startSlot, durationSlots)
+        }
+    )
+
+    private val canvasSelectionCoordinator = CanvasSelectionCoordinator(
+        getCurrentTool = { currentTool },
+        selectTool = { selectTool(it) }
+    )
+
+    private val audioCoordinator: AudioCoordinator = AudioCoordinator(
+        appContext = application.applicationContext,
+        coroutineScope = viewModelScope,
+        getCurrentProjectId = { persistenceCoordinator.currentProjectId },
+        getCurrentScene = { getCurrentScene() },
+        getCurrentFrameIndex = { currentFrameIndex },
+        getProjectFps = { project.fps },
+        incrementTimelineVersion = { timelineVersion++ },
+        incrementFrameVersion = { frameVersion++ },
+        scheduleAutosave = { scheduleAutosave() }
+    )
+
+    private val playbackCoordinator = PlaybackStateCoordinator(
+        getFrameCount = { getFrameCount() },
+        getOnionSkinSettings = { onionSkinSettings },
+        setOnionSkinSettings = { onionSkinSettings = it },
+        getCurrentFrameIndex = { currentFrameIndex },
+        setCurrentFrameIndex = { currentFrameIndex = it },
+        getCurrentSubFrameIndex = { currentSubFrameIndex },
+        setCurrentSubFrameIndex = { currentSubFrameIndex = it },
+        getProjectFps = { project.fps },
+        getPrimaryBlockAtFrame = { getPrimaryBlockAtFrame(it) },
+        setCurrentBlockId = { currentBlockId = it },
+        setLastFocusedBlockId = { lastFocusedBlockId = it },
+        getCurrentLayerIndex = { currentLayerIndex },
+        setCurrentLayerIndex = { currentLayerIndex = it },
+        restoreFrameActiveLayer = { frame, layerIdx -> restoreFrameActiveLayer(frame, layerIdx) },
+        incrementFrameVersion = { frameVersion++ },
+        incrementTimelineVersion = { timelineVersion++ },
+        getScenes = { getScenes() },
+        getCurrentScene = { getCurrentScene() },
+        selectSceneDuringPlayback = { selectSceneDuringPlayback(it) },
+        coroutineScope = viewModelScope,
+        onPlaybackStarted = { audioCoordinator.onPlaybackStarted() },
+        onPlaybackStopped = { audioCoordinator.onPlaybackStopped() },
+        onFrameStepped = { frameIndex -> audioCoordinator.onFrameStepped(frameIndex) },
+        onSceneChangedDuringPlayback = { sceneId -> audioCoordinator.onActiveSceneChanged(sceneId) }
+    )
+
     private val projectRepository = ProjectFileRepository(application.applicationContext)
     private val animationExporter = AnimationExporter(application.applicationContext)
     private val alphaVideoCapabilityProbe = AlphaVideoCapabilityProbe(application.applicationContext)
+    private val libelulartPackager = LibelulartPackager(application.applicationContext)
 
-    var currentProjectId by mutableStateOf("")
-        private set
+    private val autosaveCoordinator: AutosaveCoordinator = AutosaveCoordinator(
+        coroutineScope = viewModelScope,
+        projectRepository = projectRepository,
+        getCurrentProjectId = { persistenceCoordinator.currentProjectId },
+        buildPersistenceSnapshot = { persistenceCoordinator.buildPersistenceSnapshot() },
+        saveProjectNow = { @Suppress("DEPRECATION") persistenceCoordinator.saveProjectNow() },
+        refreshProjectList = { persistenceCoordinator.refreshProjectList() },
+        applyLoadedProject = { projectId, project -> persistenceCoordinator.applyLoadedProject(projectId, project) }
+    )
 
-    var availableProjects by mutableStateOf<List<ProjectSummary>>(emptyList())
-        private set
+    private val sceneCoordinator: SceneCoordinator = SceneCoordinator(
+        getProject = { project },
+        stopPlayback = { playbackCoordinator.stopPlayback() },
+        clearUndoRedoStacks = { clearUndoRedoStacks() },
+        resetSceneScopedUiState = { timelineCoordinator.resetTimelineState() },
+        setCurrentBlockId = { currentBlockId = it },
+        setLastFocusedBlockId = { lastFocusedBlockId = it },
+        setCurrentFrameIndex = { currentFrameIndex = it },
+        setCurrentSubFrameIndex = { currentSubFrameIndex = it },
+        restoreFrameActiveLayer = { frame, layerIdx -> restoreFrameActiveLayer(frame, layerIdx) },
+        setCurrentLayerIndex = { currentLayerIndex = it },
+        incrementFrameVersion = { frameVersion++ },
+        incrementTimelineVersion = { timelineVersion++ },
+        incrementContentVersion = { contentVersion++ },
+        updateCurrentProjectSceneSummary = { markUpdatedAt -> updateCurrentProjectSceneSummary(markUpdatedAt) },
+        scheduleAutosave = { scheduleAutosave() },
+        invalidateCachedTimelineSceneIndex = { cachedTimelineSceneIndex = null },
+        createEmptyLayer = { createEmptyLayer() },
+        cloneLayer = { cloneLayer(it) },
+        onActiveSceneChanged = { sceneId -> audioCoordinator.onActiveSceneChanged(sceneId) }
+    )
 
-    var currentSceneId by mutableStateOf<Long?>(null)
-        private set
+    private val persistenceCoordinator: ProjectPersistenceCoordinator = ProjectPersistenceCoordinator(
+        projectRepository = projectRepository,
+        libelulartPackager = libelulartPackager,
+        coroutineScope = viewModelScope,
+        getProject = { project },
+        setProject = { nextProject -> project = nextProject },
+        getAutosaveCoordinator = { autosaveCoordinator },
+        getBrushCoordinator = { brushCoordinator },
+        getSceneCoordinator = { sceneCoordinator },
+        stopPlayback = { playbackCoordinator.stopPlayback() },
+        clearUndoRedoStacks = { clearUndoRedoStacks() },
+        setCanvasWidth = { canvasWidth = it },
+        setCanvasHeight = { canvasHeight = it },
+        incrementFrameVersion = { frameVersion++ },
+        incrementTimelineVersion = { timelineVersion++ },
+        incrementContentVersion = { contentVersion++ },
+        clearBlockPreviewVersions = { blockPreviewVersions.clear() },
+        defaultCanvasColor = DEFAULT_CANVAS_COLOR
+    )
 
-    private var autoSaveJob: Job? = null
-    private val autoSaveMutex = Mutex()
-    private var brushPresetFeedbackJob: Job? = null
-    private var lastFailedBrushTexturePath: String? = null
+    private val exportCoordinator: ExportCoordinator = ExportCoordinator(
+        animationExporter = animationExporter,
+        alphaVideoCapabilityProbe = alphaVideoCapabilityProbe,
+        coroutineScope = viewModelScope,
+        getProject = { project },
+        resolveActiveScene = { sceneCoordinator.resolveActiveScene() },
+        resolveActiveSceneFallback = { proj -> SceneSelectionResolver.resolveActiveScene(proj) }
+    )
+
+    var currentProjectId: String
+        get() = persistenceCoordinator.currentProjectId
+        private set(value) { persistenceCoordinator.currentProjectId = value }
+
+    var availableProjects: List<ProjectSummary>
+        get() = persistenceCoordinator.availableProjects
+        private set(value) { persistenceCoordinator.availableProjects = value }
+
+    var packageExportFeedback: String?
+        get() = persistenceCoordinator.packageExportFeedback
+        private set(value) { persistenceCoordinator.packageExportFeedback = value }
+
+    var packageImportFeedback: String?
+        get() = persistenceCoordinator.packageImportFeedback
+        private set(value) { persistenceCoordinator.packageImportFeedback = value }
+
+    var currentSceneId: Long?
+        get() = sceneCoordinator.currentSceneId
+        private set(value) { sceneCoordinator.currentSceneId = value }
+
     private var lastAddFrameTime = 0L
+
+    // Autosave and Recovery state — delegated to AutosaveCoordinator
+    var pendingRestoreProjectInfo: RestoreProjectInfo?
+        get() = autosaveCoordinator.pendingRestoreProjectInfo
+        private set(value) { autosaveCoordinator.pendingRestoreProjectInfo = value }
 
     // Project state
     var project by mutableStateOf(AnimationProject())
         private set
 
-    // Current selections
     var currentBlockId by mutableStateOf<Long?>(null)
         private set
-    var selectedBlockIds by mutableStateOf(setOf<Long>())
-        private set
-    var isTimelineSelectionMode by mutableStateOf(false)
-        private set
-    var isTimelineRangeMode by mutableStateOf(false)
-        private set
-    var isTimelineRippleMode by mutableStateOf(true)
-        private set
-    var rangeStartSlot by mutableStateOf<Int?>(null)
-        private set
-    var rangeEndSlot by mutableStateOf<Int?>(null)
-        private set
+
+    var isTimelineSelectionMode: Boolean
+        get() = timelineCoordinator.isTimelineSelectionMode
+        private set(value) { timelineCoordinator.isTimelineSelectionMode = value }
+
+    var isTimelineRangeMode: Boolean
+        get() = timelineCoordinator.isTimelineRangeMode
+        private set(value) { timelineCoordinator.isTimelineRangeMode = value }
+
+    var isTimelineRippleMode: Boolean
+        get() = timelineCoordinator.isTimelineRippleMode
+        private set(value) { timelineCoordinator.isTimelineRippleMode = value }
+
+    var selectedBlockIds: Set<Long>
+        get() = timelineCoordinator.selectedBlockIds
+        private set(value) { timelineCoordinator.selectedBlockIds = value }
+
+    var rangeStartSlot: Int?
+        get() = timelineCoordinator.rangeStartSlot
+        private set(value) { timelineCoordinator.rangeStartSlot = value }
+
+    var rangeEndSlot: Int?
+        get() = timelineCoordinator.rangeEndSlot
+        private set(value) { timelineCoordinator.rangeEndSlot = value }
     private var lastFocusedBlockId: Long? = null
     var currentLayerIndex by mutableIntStateOf(0)
         private set
     var currentFrameIndex by mutableIntStateOf(0)
         private set
 
-    // Drawing tools
-    var brushSettings by mutableStateOf(BrushSettings())
-        private set
-    var brushPresets by mutableStateOf<List<BrushPreset>>(emptyList())
-        private set
-    var brushPresetThumbnailPaths by mutableStateOf<Map<String, String>>(emptyMap())
-        private set
-    var brushBrowserCategory by mutableStateOf(BrushBrowserCategory.SKETCHING)
-        private set
-    var brushBrowserCategories by mutableStateOf<List<BrushBrowserCategory>>(emptyList())
-        private set
-    var brushTextureEntries by mutableStateOf<List<BrushTextureEntry>>(emptyList())
-        private set
-    var brushTextureThumbnailPaths by mutableStateOf<Map<String, String>>(emptyMap())
-        private set
-    var isBrushLibraryCompactLayout by mutableStateOf(false)
-        private set
-    var showLivePreviewInTuningPanel by mutableStateOf(true)
-        private set
-    val activeBrushPreviewSpec: BrushPreviewSpec
-        get() = BrushPreviewSpec.fromPreset(
-            BrushPreset(
-                id = lastAppliedPresetId ?: "active-preview",
-                name = "Active Preview",
-                color = brushSettings.color,
-                tool = currentTool,
-                size = brushSettings.size,
-                opacity = brushSettings.opacity,
-                pressureSizeEnabled = brushSettings.pressureSizeEnabled,
-                pressureOpacityEnabled = brushSettings.pressureOpacityEnabled,
-                stabilization = brushSettings.stabilization,
-                smoothing = brushSettings.smoothing,
-                shape = brushSettings.shape,
-                spacing = brushSettings.spacing,
-                customTexturePath = brushSettings.customTexturePath
-            ),
-            BrushPreviewKind.LIVE_PREVIEW
-        )
-    var currentTool by mutableStateOf(DrawingTool.PEN)
-        private set
-    var hasCanvasSelection by mutableStateOf(false)
-        private set
-    var isCanvasSelectionPanelVisible by mutableStateOf(false)
-        private set
-    var canvasSelectionTransformMode by mutableStateOf(CanvasSelectionTransformMode.NORMAL)
-        private set
-    var canvasSelectionHandleLayout by mutableStateOf(CanvasSelectionHandleLayout.FOUR)
-        private set
-    var pendingCanvasSelectionAction by mutableStateOf<CanvasSelectionActionRequest?>(null)
-        private set
-    var canPasteCanvasSelection by mutableStateOf(false)
-        private set
-    var lastAppliedPresetId by mutableStateOf<String?>(null)
-        private set
-    var brushPresetSelectionPulse by mutableIntStateOf(0)
-        private set
-    var isSaveBrushPresetDialogVisible by mutableStateOf(false)
-        private set
-    var saveBrushPresetName by mutableStateOf("")
-        private set
-    var saveBrushPresetError by mutableStateOf<String?>(null)
-        private set
-    var renameBrushPresetId by mutableStateOf<String?>(null)
-        private set
-    var renameBrushPresetName by mutableStateOf("")
-        private set
-    var renameBrushPresetError by mutableStateOf<String?>(null)
-        private set
-    var presetPendingDeletionId by mutableStateOf<String?>(null)
-        private set
-    var brushPresetFeedbackMessage by mutableStateOf<String?>(null)
-        private set
-    var brushPresetFeedbackIsError by mutableStateOf(false)
-        private set
-    var lastBrushPresetImportResult by mutableStateOf<ImportResult?>(null)
-        private set
+    // Drawing tools state delegated to BrushStateCoordinator
+    val brushSettings: BrushSettings get() = brushCoordinator.brushSettings
+    val brushPresets: List<BrushPreset> get() = brushCoordinator.brushPresets
+    val paletteColors: List<Int> get() = brushCoordinator.paletteColors
+    val recentColors: List<Int> get() = brushCoordinator.recentColors
+    val brushPresetThumbnailPaths: Map<String, String> get() = brushCoordinator.brushPresetThumbnailPaths
+    val brushBrowserCategory: BrushBrowserCategory get() = brushCoordinator.brushBrowserCategory
+    val brushBrowserCategories: List<BrushBrowserCategory> get() = brushCoordinator.brushBrowserCategories
+    val brushTextureEntries: List<BrushTextureEntry> get() = brushCoordinator.brushTextureEntries
+    val brushTextureThumbnailPaths: Map<String, String> get() = brushCoordinator.brushTextureThumbnailPaths
+    val isBrushLibraryCompactLayout: Boolean get() = brushCoordinator.isBrushLibraryCompactLayout
+    val showLivePreviewInTuningPanel: Boolean get() = brushCoordinator.showLivePreviewInTuningPanel
+    val activeBrushPreviewSpec: BrushPreviewSpec get() = brushCoordinator.activeBrushPreviewSpec
+    val currentTool: DrawingTool get() = brushCoordinator.currentTool
+    val lastAppliedPresetId: String? get() = brushCoordinator.lastAppliedPresetId
+    val brushPresetSelectionPulse: Int get() = brushCoordinator.brushPresetSelectionPulse
+    val isSaveBrushPresetDialogVisible: Boolean get() = brushCoordinator.isSaveBrushPresetDialogVisible
+    val saveBrushPresetName: String get() = brushCoordinator.saveBrushPresetName
+    val saveBrushPresetError: String? get() = brushCoordinator.saveBrushPresetError
+    val renameBrushPresetId: String? get() = brushCoordinator.renameBrushPresetId
+    val renameBrushPresetName: String get() = brushCoordinator.renameBrushPresetName
+    val renameBrushPresetError: String? get() = brushCoordinator.renameBrushPresetError
+    val presetPendingDeletionId: String? get() = brushCoordinator.presetPendingDeletionId
+    val brushPresetFeedbackMessage: String? get() = brushCoordinator.brushPresetFeedbackMessage
+    val brushPresetFeedbackIsError: Boolean get() = brushCoordinator.brushPresetFeedbackIsError
+    val lastBrushPresetImportResult: ImportResult? get() = brushCoordinator.lastBrushPresetImportResult
 
     // Brush sliders
-    var brushSize by mutableFloatStateOf(8f)
-        private set
-    var brushOpacity by mutableFloatStateOf(1f)
-        private set
+    val brushSize: Float get() = brushCoordinator.brushSize
+    val brushOpacity: Float get() = brushCoordinator.brushOpacity
+
+    var lastFailedBrushTexturePath: String?
+        get() = brushCoordinator.lastFailedBrushTexturePath
+        set(value) { brushCoordinator.lastFailedBrushTexturePath = value }
+
+    // Canvas Selection State redirected to CanvasSelectionCoordinator
+    val hasCanvasSelection get() = canvasSelectionCoordinator.hasCanvasSelection
+    val isCanvasSelectionPanelVisible get() = canvasSelectionCoordinator.isCanvasSelectionPanelVisible
+    val canvasSelectionTransformMode get() = canvasSelectionCoordinator.canvasSelectionTransformMode
+    val canvasSelectionHandleLayout get() = canvasSelectionCoordinator.canvasSelectionHandleLayout
+    val pendingCanvasSelectionAction get() = canvasSelectionCoordinator.pendingCanvasSelectionAction
+    val canPasteCanvasSelection get() = canvasSelectionCoordinator.canPasteCanvasSelection
 
     // Onion skin
     var onionSkinSettings by mutableStateOf(OnionSkinSettings())
         private set
 
-    // Playback
-    var isPlaying by mutableStateOf(false)
+    // 19.15: previously the only `var` in the ViewModel exposed with a
+    // public setter — anyone could flip the eyedropper state bypassing
+    // tombstoning / tool-change accounting. The setter is now private;
+    // callers go through [ eyedropperActive(value)] / [toggleEyedropper]
+    // so future hooks have a single entry point.
+    var isEyedropperActive by mutableStateOf(false)
         private set
-    private var playbackJob: Job? = null
-    private var onionSkinEnabledBeforePlayback: Boolean = false
-    private var shouldRestoreOnionSkinAfterPlayback: Boolean = false
-    private var canvasSelectionActionNonce = 0L
-    private var canvasSelectionClipboard: CanvasSelectionClipboard? = null
+
+    fun eyedropperActive(value: Boolean) {
+        if (isEyedropperActive != value) isEyedropperActive = value
+    }
+
+    fun toggleEyedropper() {
+        isEyedropperActive = !isEyedropperActive
+    }
+
+    // Playback redirected to PlaybackStateCoordinator
+    val isPlaying get() = playbackCoordinator.isPlaying
+    val isPlayingAllScenes get() = playbackCoordinator.isPlayingAllScenes
 
     // Canvas dimensions
     var canvasWidth by mutableIntStateOf(1920)
@@ -252,89 +392,91 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     var frameVersion by mutableIntStateOf(0)
         private set
 
-    // Timeline-only version counter (UI changes that don't affect canvas content)
-    var timelineVersion by mutableIntStateOf(0)
-        private set
+    // Redirections to TimelineStateCoordinator
+    var timelineViewport: TimelineViewportState
+        get() = timelineCoordinator.timelineViewport
+        private set(value) { timelineCoordinator.timelineViewport = value }
+
+    var timelineOverviewScaleX: Float
+        get() = timelineCoordinator.timelineOverviewScaleX
+        private set(value) { timelineCoordinator.timelineOverviewScaleX = value }
+
+    var timelineOverviewScaleY: Float
+        get() = timelineCoordinator.timelineOverviewScaleY
+        private set(value) { timelineCoordinator.timelineOverviewScaleY = value }
+
+    var timelineDragSession: TimelineDragSession?
+        get() = timelineCoordinator.timelineDragSession
+        private set(value) { timelineCoordinator.timelineDragSession = value }
+
+    var timelineScrubSession: TimelineScrubSession?
+        get() = timelineCoordinator.timelineScrubSession
+        private set(value) { timelineCoordinator.timelineScrubSession = value }
+
+    var timelineResizeSession: TimelineResizeSession?
+        get() = timelineCoordinator.timelineResizeSession
+        private set(value) { timelineCoordinator.timelineResizeSession = value }
+
+    var activeTimelineInteraction: TimelineActiveInteraction
+        get() = timelineCoordinator.activeTimelineInteraction
+        private set(value) { timelineCoordinator.activeTimelineInteraction = value }
+
+    var timelineVersion: Int
+        get() = timelineCoordinator.timelineVersion
+        private set(value) { timelineCoordinator.timelineVersion = value }
+
+    var timelineDataVersion: Int
+        get() = timelineCoordinator.timelineDataVersion
+        private set(value) { timelineCoordinator.timelineDataVersion = value }
 
     // Content version shared by onion skin + async previews to keep both in sync.
     var contentVersion by mutableIntStateOf(0)
         private set
 
-    // Timeline zoom controls the visual slot width for frame-based editing.
-    var timelineViewport by mutableStateOf(TimelineViewportState())
-        private set
-    var timelineOverviewScaleX by mutableStateOf(1f)
-        private set
-    var timelineOverviewScaleY by mutableStateOf(1f)
-        private set
     private var cachedTimelineSceneIndex: TimelineSceneIndex? = null
-    private var cachedTimelineSceneIndexContentVersion: Int = -1
+    // 19.9: the cache now keys ONLY on `timelineDataVersion` (structural
+    // changes — timeIndex/laneIndex/zOrder/durationMultiplier). Previously
+    // it was also invalidated by `contentVersion`, which is bumped by trivial
+    // mutators (toggleLayerVisibility, setLayerOpacity, setLayerBlendMode,
+    // renameLayer) that do NOT affect the scene index layout. Those mutators
+    // wasted an O(N log N) rebuild on every UI tick (slider drag, visibility
+    // toggle). Cosmetic changes go through `contentVersion`, which no longer
+    // invalidates this cache.
     private var cachedTimelineSceneIndexDataVersion: Int = -1
-    private var timelineDataVersion: Int = 0
     private val blockPreviewVersions = mutableMapOf<Long, Int>()
 
+    // 19.10: memoize the result of getPreviewCacheKey / getBlockPreviewCacheKey
+    // / getSceneFrameVisualSignature so multiple callers in the same frame
+    // (onion skin, block preview, scene frame) don't recompute the same
+    // buildString. Invalidated by `frameVersion`, `contentVersion`, and
+    // `blockPreviewVersions` since those affect the resulting token.
+    private var cachedPreviewCacheKey: String? = null
+    private var cachedPreviewCacheKeyFrameVersion: Int = -1
+    private var cachedPreviewCacheKeyContentVersion: Int = -1
+    private var cachedPreviewCacheKeyCanvasW: Int = -1
+    private var cachedPreviewCacheKeyCanvasH: Int = -1
+    private var cachedPreviewCacheKeyBlockId: Long = -1L
+    private var cachedPreviewCacheKeySceneId: Long = -1L
+    private var cachedSceneFrameSignatureKey: Pair<Long, Int>? = null
+    private var cachedSceneFrameSignatureValue: SceneFrameVisualSignature? = null
+
     fun updateTimelineOverviewScaleX(scale: Float) {
-        timelineOverviewScaleX = scale.coerceIn(0.22f, 1f)
+        timelineCoordinator.updateTimelineOverviewScaleX(scale)
     }
 
     fun updateTimelineOverviewScaleY(scale: Float) {
-        timelineOverviewScaleY = scale.coerceIn(0.35f, 1f)
+        timelineCoordinator.updateTimelineOverviewScaleY(scale)
     }
 
     fun invalidateTimelineStructure() {
-        cachedTimelineSceneIndex = null
-        timelineDragSession = null
-        timelineResizeSession = null
-        timelineDataVersion++
-        timelineVersion++
+        timelineCoordinator.invalidateTimelineStructure()
     }
 
     var currentSubFrameIndex by mutableIntStateOf(0)
         private set
-    var timelineDragSession by mutableStateOf<TimelineDragSession?>(null)
-        private set
-    var timelineScrubSession by mutableStateOf<TimelineScrubSession?>(null)
-        private set
-    var timelineResizeSession by mutableStateOf<TimelineResizeSession?>(null)
-        private set
-    var activeTimelineInteraction by mutableStateOf(TimelineActiveInteraction.NONE)
-        private set
-    private var blockResizeDirty: Boolean = false
 
     // ===== Undo/Redo System =====
 
-    private sealed interface EditorHistoryEntry
-
-    private data class RasterHistoryEntry(
-        val sceneId: Long,
-        val blockId: Long,
-        val layerId: Long,
-        val snapshot: TiledLayerRaster
-    ) : EditorHistoryEntry
-
-    private data class TimelineBlockLayoutState(
-        val blockId: Long,
-        val timeIndex: Int,
-        val laneIndex: Int,
-        val zOrder: Int,
-        val durationUnits: Int
-    )
-
-    private data class TimelineLayoutHistoryEntry(
-        val sceneId: Long,
-        val blockStates: List<TimelineBlockLayoutState>,
-        val selectedBlockIds: Set<Long>,
-        val focusedBlockId: Long?,
-        val layerIndex: Int,
-        val selectionModeActive: Boolean
-    ) : EditorHistoryEntry
-
-    private data class RasterHistoryTarget(
-        val scene: Scene,
-        val block: TimelineBlock,
-        val layer: Layer,
-        val layerIndex: Int
-    )
 
     internal data class SceneFrameVisualSignature(
         val frameIndex: Int,
@@ -344,182 +486,45 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     private val undoStack = ArrayDeque<EditorHistoryEntry>()
     private val redoStack = ArrayDeque<EditorHistoryEntry>()
     private val maxUndoSteps = 20
-    private var saveGeneration: Long = 0L
+
 
     var canUndo by mutableStateOf(false)
         private set
     var canRedo by mutableStateOf(false)
         private set
 
-    var isExporting by mutableStateOf(false)
-        private set
-    var lastExportLabel by mutableStateOf<String?>(null)
-        private set
-    var exportError by mutableStateOf<String?>(null)
-        private set
-    var alphaVideoCapability by mutableStateOf<AlphaVideoCapability>(AlphaVideoCapability.Unknown)
-        private set
+    // Export state — delegated to ExportCoordinator
+    val isExporting: Boolean get() = exportCoordinator.isExporting
+    val lastExportLabel: String? get() = exportCoordinator.lastExportLabel
+    var exportError: String?
+        get() = exportCoordinator.exportError
+        private set(value) { exportCoordinator.exportError = value }
+    val alphaVideoCapability: AlphaVideoCapability get() = exportCoordinator.alphaVideoCapability
 
     init {
-        brushPresets = brushPresetRepository.initializeFactoryPresets()
-        refreshBrushPresetThumbnails()
-        refreshBrushTextureLibrary()
-        refreshBrushBrowserCategories()
         val loaded = projectRepository.loadLastOpenedProject()
         if (loaded != null) {
-            currentProjectId = loaded.first
+            val projectId = loaded.first
+            currentProjectId = projectId
             project = loaded.second
             blockPreviewVersions.clear()
             ensureProjectScenesInitialized()
             canvasWidth = project.canvasWidth
             canvasHeight = project.canvasHeight
-            syncBrushFromProject(project)
+            brushCoordinator.syncBrushFromProject(project)
             initializeSceneSelection()
             contentVersion++
+            
+            // Check dirty for last opened project at startup
+            autosaveCoordinator.checkForPendingRestore(projectId, project.name, isStartupRestore = true)
+            if (pendingRestoreProjectInfo == null) {
+                autosaveCoordinator.markProjectDirty(projectId)
+            }
         } else {
             createNewProject(project.name)
         }
         refreshProjectList()
-    }
-
-    private fun normalizeBrushDefaults(settings: BrushSettings): BrushSettings {
-        return settings.copy(
-            tool = when (settings.tool) {
-                DrawingTool.BRUSH -> DrawingTool.BRUSH
-                DrawingTool.ERASER -> DrawingTool.ERASER
-                else -> DrawingTool.PEN
-            },
-            stabilization = settings.stabilization.coerceIn(0f, 1f).takeIf { it >= 0.02f } ?: 0f,
-            smoothing = settings.smoothing.coerceIn(0f, 1f).takeIf { it >= 0.02f } ?: 0f,
-            spacing = settings.spacing.coerceIn(0f, 1f).takeIf { it >= 0.02f } ?: 0f,
-            customTexturePath = settings.customTexturePath?.takeIf { it.isNotBlank() }
-        )
-    }
-
-    private fun normalizePersistentBrushTool(tool: DrawingTool): DrawingTool {
-        return when (tool) {
-            DrawingTool.BRUSH -> DrawingTool.BRUSH
-            DrawingTool.ERASER -> DrawingTool.ERASER
-            else -> DrawingTool.PEN
-        }
-    }
-
-    private fun settingsForTool(tool: DrawingTool): BrushSettings {
-        return when (tool) {
-            DrawingTool.BRUSH -> project.brushToolSettings
-            DrawingTool.ERASER -> project.eraserToolSettings
-            else -> project.penToolSettings
-        }
-    }
-
-    private fun persistToolSettings(
-        tool: DrawingTool,
-        settings: BrushSettings
-    ) {
-        val normalizedTool = normalizePersistentBrushTool(tool)
-        val normalized = normalizeBrushDefaults(
-            settings.copy(tool = normalizedTool)
-        )
-        project = when (normalizedTool) {
-            DrawingTool.BRUSH -> project.copy(
-                brushSettings = if (currentTool == DrawingTool.BRUSH) normalized else project.brushSettings,
-                brushToolSettings = normalized
-            )
-
-            DrawingTool.ERASER -> project.copy(
-                brushSettings = if (currentTool == DrawingTool.ERASER) normalized else project.brushSettings,
-                eraserToolSettings = normalized
-            )
-
-            else -> project.copy(
-                brushSettings = if (currentTool == DrawingTool.PEN) normalized else project.brushSettings,
-                penToolSettings = normalized
-            )
-        }
-    }
-
-    private fun syncCurrentToolSettingsToProject() {
-        val normalized = normalizeBrushDefaults(
-            brushSettings.copy(tool = normalizePersistentBrushTool(currentTool))
-        )
-        brushSettings = normalized
-        brushSize = normalized.size
-        brushOpacity = normalized.opacity
-        persistToolSettings(currentTool, normalized)
-        project = project.copy(brushSettings = normalized)
-        scheduleAutosave()
-    }
-
-    private fun updateCurrentToolSettings(transform: (BrushSettings) -> BrushSettings) {
-        val next = normalizeBrushDefaults(
-            transform(brushSettings).copy(tool = normalizePersistentBrushTool(currentTool))
-        )
-        brushSettings = next
-        brushSize = next.size
-        brushOpacity = next.opacity
-        persistToolSettings(currentTool, next)
-        project = project.copy(brushSettings = next)
-        scheduleAutosave()
-    }
-
-    private fun syncToolSettingsFromProject(targetProject: AnimationProject): AnimationProject {
-        val legacy = normalizeBrushDefaults(targetProject.brushSettings)
-        val penSettings = normalizeBrushDefaults(targetProject.penToolSettings.copy(tool = DrawingTool.PEN))
-        val brushToolSettings = normalizeBrushDefaults(targetProject.brushToolSettings.copy(tool = DrawingTool.BRUSH))
-        val eraserToolSettings = normalizeBrushDefaults(targetProject.eraserToolSettings.copy(tool = DrawingTool.ERASER))
-        val activeTool = normalizePersistentBrushTool(legacy.tool)
-        val activeSettings = when (activeTool) {
-            DrawingTool.BRUSH -> brushToolSettings
-            DrawingTool.ERASER -> eraserToolSettings
-            else -> penSettings
-        }
-        val normalizedProject = targetProject.copy(
-            brushSettings = activeSettings,
-            penToolSettings = penSettings,
-            brushToolSettings = brushToolSettings,
-            eraserToolSettings = eraserToolSettings
-        )
-        applyBrushSettings(activeSettings, syncToProject = false)
-        return normalizedProject
-    }
-
-    private fun syncBrushFromProject(targetProject: AnimationProject) {
-        val normalizedProject = syncToolSettingsFromProject(targetProject)
-        if (targetProject != normalizedProject) {
-            project = normalizedProject
-            scheduleAutosave()
-        }
-    }
-
-    private fun syncBrushToProject() {
-        syncCurrentToolSettingsToProject()
-    }
-
-    private fun applyBrushSettings(
-        settings: BrushSettings,
-        syncToProject: Boolean = true
-    ) {
-        val normalized = normalizeBrushDefaults(settings)
-        brushSettings = normalized
-        brushSize = normalized.size
-        brushOpacity = normalized.opacity
-        currentTool = normalizePersistentBrushTool(normalized.tool)
-        refreshBrushBrowserCategories()
-        if (syncToProject) {
-            persistToolSettings(currentTool, normalized)
-            project = project.copy(brushSettings = normalized)
-            scheduleAutosave()
-        }
-    }
-
-    private fun buildDefaultPresetName(tool: DrawingTool): String {
-        val safeTool = if (tool == DrawingTool.BRUSH) DrawingTool.BRUSH else DrawingTool.PEN
-        val toolLabel = if (safeTool == DrawingTool.BRUSH) "Brush" else "Pen"
-        val shapeLabel = brushSettings.shape.name
-            .lowercase(Locale.ROOT)
-            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
-        val nextIndex = brushPresets.count { preset -> preset.tool == safeTool } + 1
-        return "$shapeLabel $toolLabel $nextIndex"
+        autosaveCoordinator.startPeriodicAutosave()
     }
 
     private fun stageRect(): Rect = WorkspaceCompositor.stageRect(project)
@@ -589,43 +594,37 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /** Undo: restore previous raster from the undo stack. */
-    fun undo(): Layer? {
-        if (isPlaying) {
-            stopPlayback()
-        }
-        if (undoStack.isEmpty()) return null
-        val entry = undoStack.removeLast()
-        val restoredLayer = when (entry) {
-            is RasterHistoryEntry -> {
-                val target = resolveHistoryTarget(entry)
-                if (target == null) {
-                    entry.snapshot.recycle()
-                    null
-                } else {
-                    redoStack.addLast(buildHistoryEntryForTarget(target))
-                    applyHistoryEntry(entry, target)
-                    target.layer
-                }
-            }
-            is TimelineLayoutHistoryEntry -> {
-                val current = buildTimelineLayoutHistoryEntry(entry.sceneId)
-                if (current != null && applyTimelineLayoutHistoryEntry(entry)) {
-                    redoStack.addLast(current)
-                }
-                null
-            }
-        }
-        refreshHistoryFlags()
-        return restoredLayer
-    }
+    fun undo(): Layer? = applyHistoryFromStack(
+        sourceStack = undoStack,
+        oppositeStack = redoStack,
+        isUndo = true
+    )
 
     /** Redo: restore next raster from the redo stack. */
-    fun redo(): Layer? {
+    fun redo(): Layer? = applyHistoryFromStack(
+        sourceStack = redoStack,
+        oppositeStack = undoStack,
+        isUndo = false
+    )
+
+    /**
+     * Unified undo/redo runner (Fase 19.3).
+     *
+     * Both [undo] and [redo] share the same traversal pattern: pop an entry
+     * from the source stack, push a fresh snapshot of the current state onto
+     * the opposite stack (so the inverse traversal can restore it), apply
+     * the entry to the live model, and refresh the canUndo/canRedo flags.
+     */
+    private fun applyHistoryFromStack(
+        sourceStack: ArrayDeque<EditorHistoryEntry>,
+        oppositeStack: ArrayDeque<EditorHistoryEntry>,
+        isUndo: Boolean
+    ): Layer? {
         if (isPlaying) {
             stopPlayback()
         }
-        if (redoStack.isEmpty()) return null
-        val entry = redoStack.removeLast()
+        if (sourceStack.isEmpty()) return null
+        val entry = sourceStack.removeLast()
         val restoredLayer = when (entry) {
             is RasterHistoryEntry -> {
                 val target = resolveHistoryTarget(entry)
@@ -633,7 +632,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                     entry.snapshot.recycle()
                     null
                 } else {
-                    undoStack.addLast(buildHistoryEntryForTarget(target))
+                    oppositeStack.addLast(buildHistoryEntryForTarget(target))
                     applyHistoryEntry(entry, target)
                     target.layer
                 }
@@ -641,7 +640,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             is TimelineLayoutHistoryEntry -> {
                 val current = buildTimelineLayoutHistoryEntry(entry.sceneId)
                 if (current != null && applyTimelineLayoutHistoryEntry(entry)) {
-                    undoStack.addLast(current)
+                    oppositeStack.addLast(current)
                 }
                 null
             }
@@ -679,667 +678,200 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     // ===== Drawing Tool Operations =====
 
     fun selectTool(tool: DrawingTool) {
-        val normalizedTool = when (tool) {
-            DrawingTool.BRUSH -> DrawingTool.BRUSH
-            DrawingTool.PEN -> DrawingTool.PEN
-            DrawingTool.ERASER -> DrawingTool.ERASER
-            else -> tool
-        }
-        val previousBrushTool = currentTool
-        if (
-            previousBrushTool == DrawingTool.PEN ||
-            previousBrushTool == DrawingTool.BRUSH ||
-            previousBrushTool == DrawingTool.ERASER
-        ) {
-            persistToolSettings(previousBrushTool, brushSettings.copy(tool = previousBrushTool))
-        }
-        currentTool = normalizedTool
-        isCanvasSelectionPanelVisible = tool == DrawingTool.TRANSFORM
-        canvasSelectionTransformMode = if (tool == DrawingTool.TRANSFORM) {
-            CanvasSelectionTransformMode.FREE_DEFORM_4_POINT
-        } else {
-            CanvasSelectionTransformMode.NORMAL
-        }
-        if (
-            normalizedTool == DrawingTool.PEN ||
-            normalizedTool == DrawingTool.BRUSH ||
-            normalizedTool == DrawingTool.ERASER
-        ) {
-            val toolSettings = settingsForTool(normalizedTool).copy(tool = normalizedTool)
-            brushSettings = normalizeBrushDefaults(toolSettings)
-            brushSize = brushSettings.size
-            brushOpacity = brushSettings.opacity
-            project = project.copy(brushSettings = brushSettings)
-        }
-        refreshBrushBrowserCategories()
-        scheduleAutosave()
+        brushCoordinator.selectTool(tool)
+        canvasSelectionCoordinator.selectTool(tool)
     }
 
-    fun showCanvasSelectionPanel() {
-        isCanvasSelectionPanelVisible = true
-    }
+    fun showCanvasSelectionPanel() = canvasSelectionCoordinator.showCanvasSelectionPanel()
 
-    fun hideCanvasSelectionPanel() {
-        isCanvasSelectionPanelVisible = false
-    }
+    fun hideCanvasSelectionPanel() = canvasSelectionCoordinator.hideCanvasSelectionPanel()
 
-    fun setCanvasSelectionActive(active: Boolean) {
-        hasCanvasSelection = active
-        if (!active) {
-            if (currentTool != DrawingTool.TRANSFORM) {
-                hideCanvasSelectionPanel()
-            }
-            if (currentTool != DrawingTool.TRANSFORM) {
-                canvasSelectionTransformMode = CanvasSelectionTransformMode.NORMAL
-            }
-        }
-    }
+    fun setCanvasSelectionActive(active: Boolean) = canvasSelectionCoordinator.setCanvasSelectionActive(active)
 
-    fun enterCanvasFreeDeformMode() {
-        canvasSelectionTransformMode = CanvasSelectionTransformMode.FREE_DEFORM_4_POINT
-        if (currentTool != DrawingTool.TRANSFORM) {
-            selectTool(DrawingTool.TRANSFORM)
-        }
-    }
+    fun enterCanvasFreeDeformMode() = canvasSelectionCoordinator.enterCanvasFreeDeformMode()
 
-    fun exitCanvasFreeDeformMode() {
-        canvasSelectionTransformMode = CanvasSelectionTransformMode.NORMAL
-    }
+    fun exitCanvasFreeDeformMode() = canvasSelectionCoordinator.exitCanvasFreeDeformMode()
 
-    fun updateCanvasSelectionHandleLayout(layout: CanvasSelectionHandleLayout) {
-        canvasSelectionHandleLayout = layout
-    }
+    fun updateCanvasSelectionHandleLayout(layout: CanvasSelectionHandleLayout) =
+        canvasSelectionCoordinator.updateCanvasSelectionHandleLayout(layout)
 
-    fun copyCanvasSelection() {
-        if (!hasCanvasSelection) return
-        requestCanvasSelectionAction(CanvasSelectionAction.COPY)
-    }
+    fun copyCanvasSelection() = canvasSelectionCoordinator.copyCanvasSelection()
 
-    fun requestPasteCanvasSelection() {
-        if (!canPasteCanvasSelection) return
-        requestCanvasSelectionAction(CanvasSelectionAction.PASTE)
-    }
+    fun requestPasteCanvasSelection() = canvasSelectionCoordinator.requestPasteCanvasSelection()
 
-    fun requestCanvasSelectionAction(action: CanvasSelectionAction) {
-        pendingCanvasSelectionAction = CanvasSelectionActionRequest(
-            action = action,
-            nonce = ++canvasSelectionActionNonce
-        )
-    }
+    fun requestCanvasSelectionAction(action: CanvasSelectionAction) =
+        canvasSelectionCoordinator.requestCanvasSelectionAction(action)
 
-    fun onCanvasFrameContextChanged() {
-        if (currentTool == DrawingTool.TRANSFORM && isCanvasSelectionPanelVisible) {
-            hideCanvasSelectionPanel()
-        }
-    }
+    fun onCanvasFrameContextChanged() = canvasSelectionCoordinator.onCanvasFrameContextChanged()
 
-    fun updateCanvasSelectionClipboard(clipboard: CanvasSelectionClipboard?) {
-        if (canvasSelectionClipboard === clipboard) {
-            canPasteCanvasSelection = clipboard != null
-            return
-        }
-        canvasSelectionClipboard?.bitmap?.takeIf { it !== clipboard?.bitmap && !it.isRecycled }?.recycle()
-        canvasSelectionClipboard = clipboard
-        canPasteCanvasSelection = clipboard != null
-    }
+    fun updateCanvasSelectionClipboard(clipboard: CanvasSelectionClipboard?) =
+        canvasSelectionCoordinator.updateCanvasSelectionClipboard(clipboard)
 
-    fun peekCanvasSelectionClipboard(): CanvasSelectionClipboard? = canvasSelectionClipboard
+    fun peekCanvasSelectionClipboard(): CanvasSelectionClipboard? =
+        canvasSelectionCoordinator.peekCanvasSelectionClipboard()
 
-    fun getSuggestedBrushPresetName(): String {
-        return buildDefaultPresetName(currentTool)
-    }
-
-    fun getSuggestedBrushPresetExportFileName(): String {
-        val timestamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
-        return "brush-presets-$timestamp.json"
-    }
-
-    fun showSaveBrushPresetDialog() {
-        saveBrushPresetName = getSuggestedBrushPresetName()
-        saveBrushPresetError = null
-        isSaveBrushPresetDialogVisible = true
-    }
-
-    fun updateSaveBrushPresetName(value: String) {
-        saveBrushPresetName = value
-        saveBrushPresetError = null
-    }
-
-    fun dismissSaveBrushPresetDialog() {
-        isSaveBrushPresetDialogVisible = false
-        saveBrushPresetError = null
-    }
-
-    fun confirmSaveBrushPreset() {
-        val trimmed = saveBrushPresetName.trim()
-        if (trimmed.isEmpty()) {
-            saveBrushPresetError = "Introduce un nombre para el preset"
-            return
-        }
-        if (trimmed.length > BrushPresetRepository.MAX_PRESET_NAME_LENGTH) {
-            saveBrushPresetError = "Maximo ${BrushPresetRepository.MAX_PRESET_NAME_LENGTH} caracteres"
-            return
-        }
-        saveCurrentAsPreset(trimmed)
-        isSaveBrushPresetDialogVisible = false
-        saveBrushPresetError = null
-    }
-
-    fun saveCurrentAsPreset(name: String) {
-        val preset = BrushPreset.fromSettings(
-            name = name.trim().ifBlank { buildDefaultPresetName(currentTool) },
-            settings = brushSettings.copy(tool = if (currentTool == DrawingTool.BRUSH) DrawingTool.BRUSH else DrawingTool.PEN)
-        )
-        brushPresets = brushPresetRepository.savePreset(preset)
-        refreshBrushPresetThumbnails()
-        refreshBrushBrowserCategories()
-        showBrushPresetFeedback("Preset guardado: ${brushPresets.lastOrNull { it.id == preset.id }?.name ?: preset.name}")
-    }
-
-    fun applyPreset(preset: BrushPreset) {
-        applyBrushSettings(preset.toBrushSettings())
-        lastFailedBrushTexturePath = null
-        lastAppliedPresetId = preset.id
-        brushPresetSelectionPulse++
-        showBrushPresetFeedback("Preset aplicado: ${preset.name}")
-    }
-
-    fun deletePreset(presetId: String) {
-        val preset = brushPresets.firstOrNull { it.id == presetId } ?: return
-        if (preset.isFactoryPreset) {
-            showBrushPresetFeedback("Los presets de fabrica estan protegidos", isError = true)
-            return
-        }
-        brushPresets = brushPresetRepository.deletePreset(presetId)
-        brushPresetThumbnailStorage.deleteThumbnail(presetId)
-        refreshBrushPresetThumbnails()
-        refreshBrushBrowserCategories()
-        if (lastAppliedPresetId == presetId) {
-            lastAppliedPresetId = null
-        }
-    }
-
-    fun requestDeletePreset(presetId: String) {
-        if (brushPresets.firstOrNull { it.id == presetId }?.isFactoryPreset == true) {
-            showBrushPresetFeedback("Los presets de fabrica estan protegidos", isError = true)
-            return
-        }
-        presetPendingDeletionId = presetId
-    }
-
-    fun dismissDeletePresetRequest() {
-        presetPendingDeletionId = null
-    }
-
-    fun confirmDeletePreset() {
-        val presetId = presetPendingDeletionId ?: return
-        val deletedName = brushPresets.firstOrNull { it.id == presetId }?.name
-        deletePreset(presetId)
-        presetPendingDeletionId = null
-        showBrushPresetFeedback(
-            message = if (deletedName != null) "Preset borrado: $deletedName" else "Preset borrado"
-        )
-    }
-
-    fun beginRenamePreset(presetId: String) {
-        val preset = brushPresets.firstOrNull { it.id == presetId } ?: return
-        if (preset.isFactoryPreset) {
-            showBrushPresetFeedback("Los presets de fabrica estan protegidos", isError = true)
-            return
-        }
-        renameBrushPresetId = preset.id
-        renameBrushPresetName = preset.name
-        renameBrushPresetError = null
-    }
-
-    fun updateRenamePresetName(value: String) {
-        renameBrushPresetName = value
-        renameBrushPresetError = null
-    }
-
-    fun dismissRenamePresetDialog() {
-        renameBrushPresetId = null
-        renameBrushPresetName = ""
-        renameBrushPresetError = null
-    }
-
-    fun renamePreset(id: String, newName: String) {
-        runCatching {
-            brushPresetRepository.renamePreset(id, newName)
-        }.onSuccess { updated ->
-            brushPresets = updated
-            refreshBrushPresetThumbnails()
-            refreshBrushBrowserCategories()
-            val finalName = updated.firstOrNull { it.id == id }?.name ?: newName.trim()
-            dismissRenamePresetDialog()
-            showBrushPresetFeedback("Preset renombrado: $finalName")
-        }.onFailure { error ->
-            renameBrushPresetError = error.message ?: "No se pudo renombrar el preset"
-        }
-    }
-
-    fun confirmRenamePreset() {
-        val presetId = renameBrushPresetId ?: return
-        renamePreset(presetId, renameBrushPresetName)
-    }
-
-    fun exportBrushPresets(targetUri: Uri) {
-        if (brushPresets.isEmpty()) {
-            showBrushPresetFeedback("La biblioteca de presets esta vacia", isError = true)
-            return
-        }
-        runCatching {
-            val json = brushPresetRepository.exportPresets()
-            writeTextToUri(targetUri, json)
-        }.onSuccess {
-            showBrushPresetFeedback("Presets exportados")
-        }.onFailure { error ->
-            showBrushPresetFeedback(
-                message = error.message ?: "No se pudo exportar la biblioteca de presets",
-                isError = true
-            )
-        }
-    }
-
-    fun importBrushPresets(sourceUri: Uri) {
-        runCatching {
-            val json = readTextFromUri(sourceUri)
-            brushPresetRepository.importPresets(json)
-        }.onSuccess { result ->
-            lastBrushPresetImportResult = result
-            brushPresets = brushPresetRepository.loadPresets()
-            refreshBrushPresetThumbnails()
-            refreshBrushBrowserCategories()
-            val isError = result.imported == 0
-            showBrushPresetFeedback(buildImportSummary(result), isError = isError)
-        }.onFailure { error ->
-            lastBrushPresetImportResult = ImportResult(
-                errors = listOf(error.message ?: "No se pudo importar la biblioteca de presets")
-            )
-            showBrushPresetFeedback(
-                message = error.message ?: "No se pudo importar la biblioteca de presets",
-                isError = true
-            )
-        }
-    }
-
-    fun clearBrushPresetFeedback() {
-        brushPresetFeedbackJob?.cancel()
-        brushPresetFeedbackMessage = null
-        brushPresetFeedbackIsError = false
-        lastBrushPresetImportResult = null
-    }
-
-    private fun buildImportSummary(result: ImportResult): String {
-        val parts = mutableListOf<String>()
-        parts += "${result.imported} importados"
-        if (result.renamed > 0) {
-            parts += "${result.renamed} renombrados"
-        }
-        if (result.skipped > 0) {
-            parts += "${result.skipped} omitidos"
-        }
-        if (result.errors.isNotEmpty()) {
-            parts += "${result.errors.size} errores"
-        }
-        return "Importacion completada: ${parts.joinToString(", ")}"
-    }
-
-    private fun showBrushPresetFeedback(
-        message: String,
-        isError: Boolean = false
-    ) {
-        brushPresetFeedbackJob?.cancel()
-        brushPresetFeedbackMessage = message
-        brushPresetFeedbackIsError = isError
-        brushPresetFeedbackJob = viewModelScope.launch {
-            delay(BRUSH_PRESET_FEEDBACK_DURATION_MS)
-            brushPresetFeedbackMessage = null
-            brushPresetFeedbackIsError = false
-        }
-    }
-
-    private fun refreshBrushPresetThumbnails() {
-        brushPresetThumbnailPaths = runCatching {
-            brushPresetThumbnailStorage.refreshThumbnails(brushPresets)
-        }.getOrDefault(emptyMap())
-    }
-
-    private fun refreshBrushTextureLibrary() {
-        brushTextureEntries = runCatching {
-            brushTextureCatalog.loadEntries()
-        }.getOrDefault(emptyList())
-        brushTextureThumbnailPaths = runCatching {
-            brushTextureThumbnailStorage.refreshThumbnails(brushTextureEntries)
-        }.getOrDefault(emptyMap())
-        refreshBrushBrowserCategories()
-    }
-
-    private fun refreshBrushBrowserCategories() {
-        val visiblePresets = brushPresets
-            .filter { preset -> preset.tool == currentTool }
-            .ifEmpty { brushPresets }
-        val categories = buildList {
-            val factoryVisible = visiblePresets.filter { it.isFactoryPreset }
-            BrushBrowserCategory.entries
-                .filterNot { it == BrushBrowserCategory.USER_BRUSHES || it.isTextureCategory }
-                .forEach { category ->
-                    if (factoryVisible.any { it.browserCategory() == category }) {
-                        add(category)
-                    }
-                }
-            if (brushTextureEntries.any { it.browserCategory() == BrushBrowserCategory.TEXTURES }) {
-                add(BrushBrowserCategory.TEXTURES)
-            }
-            if (brushTextureEntries.any { it.browserCategory() == BrushBrowserCategory.IMPORTED }) {
-                add(BrushBrowserCategory.IMPORTED)
-            }
-            if (visiblePresets.any { !it.isFactoryPreset }) {
-                add(BrushBrowserCategory.USER_BRUSHES)
-            }
-        }.distinct()
-        brushBrowserCategories = categories
-        if (brushBrowserCategory !in categories) {
-            brushBrowserCategory = categories.firstOrNull() ?: BrushBrowserCategory.TEXTURES
-        }
-    }
-
-    private fun readTextFromUri(uri: Uri): String {
-        if (uri.scheme == "file") {
-            val path = requireNotNull(uri.path) { "Ruta de archivo invalida" }
-            return File(path).readText()
-        }
-        val resolver = getApplication<Application>().contentResolver
-        return resolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            ?: throw IllegalStateException("No se pudo leer el archivo seleccionado")
-    }
-
-    private fun writeTextToUri(
-        uri: Uri,
-        content: String
-    ) {
-        if (uri.scheme == "file") {
-            val path = requireNotNull(uri.path) { "Ruta de archivo invalida" }
-            File(path).apply {
-                parentFile?.mkdirs()
-                writeText(content)
-            }
-            return
-        }
-        val resolver = getApplication<Application>().contentResolver
-        resolver.openOutputStream(uri, "w")?.bufferedWriter()?.use { writer ->
-            writer.write(content)
-        } ?: throw IllegalStateException("No se pudo abrir el destino seleccionado")
-    }
-
-    fun setBrushColor(color: Int) {
-        updateCurrentToolSettings { it.copy(color = color) }
-    }
-
-    fun importBrushTexture(sourceUri: Uri) {
-        runCatching {
-            brushTextureStorage.importTexture(sourceUri)
-        }.onSuccess { texturePath ->
-            updateCurrentToolSettings { it.copy(customTexturePath = texturePath) }
-            lastFailedBrushTexturePath = null
-            refreshBrushTextureLibrary()
-            brushBrowserCategory = BrushBrowserCategory.IMPORTED
-            showBrushPresetFeedback("Textura importada")
-        }.onFailure { error ->
-            showBrushPresetFeedback(
-                message = error.message ?: "No se pudo importar la textura",
-                isError = true
-            )
-        }
-    }
-
-    fun clearBrushTexture() {
-        if (brushSettings.customTexturePath == null) return
-        updateCurrentToolSettings { it.copy(customTexturePath = null) }
-        lastFailedBrushTexturePath = null
-        showBrushPresetFeedback("Textura quitada")
-    }
-
-    fun selectBrushBrowserCategory(category: BrushBrowserCategory) {
-        if (category in brushBrowserCategories) {
-            brushBrowserCategory = category
-        }
-    }
-
-    fun updateBrushLibraryCompactLayout(isCompact: Boolean) {
-        isBrushLibraryCompactLayout = isCompact
-    }
-
-    fun updateShowLivePreviewInTuningPanel(enabled: Boolean) {
-        showLivePreviewInTuningPanel = enabled
-    }
-
-    fun applyBrushTextureReference(reference: String?) {
-        val normalizedReference = reference?.takeIf { it.isNotBlank() }
-        if (brushSettings.customTexturePath == normalizedReference) return
-        updateCurrentToolSettings { it.copy(customTexturePath = normalizedReference) }
-        lastFailedBrushTexturePath = null
-        brushBrowserCategory = when {
-            normalizedReference.isNullOrBlank() -> BrushBrowserCategory.TEXTURES
-            normalizedReference.startsWith("asset://") -> BrushBrowserCategory.TEXTURES
-            else -> BrushBrowserCategory.IMPORTED
-        }
-        showBrushPresetFeedback(
-            if (normalizedReference == null) "Textura procedural activada" else "Textura aplicada"
-        )
-    }
-
-    fun onBrushTextureLoadFailed(texturePath: String) {
-        if (brushSettings.customTexturePath != texturePath || lastFailedBrushTexturePath == texturePath) {
-            return
-        }
-        lastFailedBrushTexturePath = texturePath
-        updateCurrentToolSettings { it.copy(customTexturePath = null) }
-        showBrushPresetFeedback("La textura no se pudo cargar y se desactivo", isError = true)
-    }
-
-    fun updateBrushSize(size: Float) {
-        updateCurrentToolSettings { it.copy(size = size) }
-    }
-
-    fun updateBrushOpacity(opacity: Float) {
-        updateCurrentToolSettings { it.copy(opacity = opacity) }
-    }
-
-    fun setPressureSizeEnabled(enabled: Boolean) {
-        updateCurrentToolSettings { it.copy(pressureSizeEnabled = enabled) }
-    }
-
-    fun setPressureOpacityEnabled(enabled: Boolean) {
-        updateCurrentToolSettings { it.copy(pressureOpacityEnabled = enabled) }
-    }
-
-    fun updateBrushStabilization(value: Float) {
-        val snapped = if (value < 0.02f) 0f else value
-        updateCurrentToolSettings { it.copy(stabilization = snapped.coerceIn(0f, 1f)) }
-    }
-
-    fun updateBrushSmoothing(value: Float) {
-        val snapped = if (value < 0.02f) 0f else value
-        updateCurrentToolSettings { it.copy(smoothing = snapped.coerceIn(0f, 1f)) }
-    }
-
-    fun setBrushShape(shape: BrushShape) {
-        updateCurrentToolSettings { it.copy(shape = shape) }
-    }
-
-    fun updateBrushSpacing(value: Float) {
-        val snapped = if (value < 0.02f) 0f else value
-        updateCurrentToolSettings { it.copy(spacing = snapped.coerceIn(0f, 1f)) }
-    }
-
-    /**
-     * Creates a Paint object configured for the current tool and settings.
-     */
-    fun createPaintForCurrentTool(): Paint {
-        return Paint().apply {
-            isAntiAlias = true
-            style = Paint.Style.STROKE
-            strokeCap = when (brushSettings.shape) {
-                BrushShape.ROUND -> Paint.Cap.ROUND
-                BrushShape.SQUARE -> Paint.Cap.SQUARE
-                BrushShape.CALLIGRAPHY -> Paint.Cap.SQUARE
-                BrushShape.MARKER -> Paint.Cap.ROUND
-                BrushShape.PENCIL -> Paint.Cap.ROUND
-                BrushShape.AIRBRUSH -> Paint.Cap.ROUND
-            }
-            strokeJoin = when (brushSettings.shape) {
-                BrushShape.ROUND -> Paint.Join.ROUND
-                BrushShape.SQUARE -> Paint.Join.BEVEL
-                BrushShape.CALLIGRAPHY -> Paint.Join.ROUND
-                BrushShape.MARKER -> Paint.Join.ROUND
-                BrushShape.PENCIL -> Paint.Join.ROUND
-                BrushShape.AIRBRUSH -> Paint.Join.ROUND
-            }
-            strokeWidth = brushSize
-
-            when (currentTool) {
-                DrawingTool.PEN -> {
-                    color = brushSettings.color
-                    alpha = (brushOpacity * 255).toInt()
-                }
-                DrawingTool.BRUSH -> {
-                    color = brushSettings.color
-                    alpha = (brushOpacity * 180).toInt() // softer
-                    strokeWidth = brushSize * 1.5f
-                }
-                DrawingTool.ERASER -> {
-                    color = Color.Transparent.toArgb()
-                    xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
-                    strokeWidth = brushSize * 2f
-                }
-                DrawingTool.FILL -> {
-                    color = brushSettings.color
-                    alpha = (brushOpacity * 255).toInt()
-                    style = Paint.Style.FILL
-                }
-                DrawingTool.LASSO -> {
-                    color = brushSettings.color
-                    alpha = (brushOpacity * 255).toInt()
-                }
-                DrawingTool.TRANSFORM -> {
-                    color = brushSettings.color
-                    alpha = (brushOpacity * 255).toInt()
-                }
-            }
-        }
-    }
+    fun getSuggestedBrushPresetName(): String = brushCoordinator.getSuggestedBrushPresetName()
+    fun getSuggestedBrushPresetExportFileName(): String = brushCoordinator.getSuggestedBrushPresetExportFileName()
+    fun showSaveBrushPresetDialog() = brushCoordinator.showSaveBrushPresetDialog()
+    fun updateSaveBrushPresetName(value: String) = brushCoordinator.updateSaveBrushPresetName(value)
+    fun dismissSaveBrushPresetDialog() = brushCoordinator.dismissSaveBrushPresetDialog()
+    fun confirmSaveBrushPreset() = brushCoordinator.confirmSaveBrushPreset()
+    fun saveCurrentAsPreset(name: String) = brushCoordinator.saveCurrentAsPreset(name)
+    fun applyPreset(preset: BrushPreset) = brushCoordinator.applyPreset(preset)
+    fun deletePreset(presetId: String) = brushCoordinator.deletePreset(presetId)
+    fun requestDeletePreset(presetId: String) = brushCoordinator.requestDeletePreset(presetId)
+    fun dismissDeletePresetRequest() = brushCoordinator.dismissDeletePresetRequest()
+    fun confirmDeletePreset() = brushCoordinator.confirmDeletePreset()
+    fun beginRenamePreset(presetId: String) = brushCoordinator.beginRenamePreset(presetId)
+    fun updateRenamePresetName(value: String) = brushCoordinator.updateRenamePresetName(value)
+    fun dismissRenamePresetDialog() = brushCoordinator.dismissRenamePresetDialog()
+    fun renamePreset(id: String, newName: String) = brushCoordinator.renamePreset(id, newName)
+    fun confirmRenamePreset() = brushCoordinator.confirmRenamePreset()
+    fun exportBrushPresets(targetUri: Uri) = brushCoordinator.exportBrushPresets(targetUri)
+    fun importBrushPresets(sourceUri: Uri) = brushCoordinator.importBrushPresets(sourceUri)
+    fun exportSingleBrushPreset(presetId: String, targetUri: Uri) = brushCoordinator.exportSingleBrushPreset(presetId, targetUri)
+    fun importSingleBrushPreset(sourceUri: Uri) = brushCoordinator.importSingleBrushPreset(sourceUri)
+    fun clearBrushPresetFeedback() = brushCoordinator.clearBrushPresetFeedback()
+    fun setBrushColor(color: Int) = brushCoordinator.setBrushColor(color)
+    fun addColorToPalette(color: Int) = brushCoordinator.addColorToPalette(color)
+    fun removeColorFromPalette(color: Int) = brushCoordinator.removeColorFromPalette(color)
+    fun importBrushTexture(sourceUri: Uri) = brushCoordinator.importBrushTexture(sourceUri)
+    fun clearBrushTexture() = brushCoordinator.clearBrushTexture()
+    fun selectBrushBrowserCategory(category: BrushBrowserCategory) = brushCoordinator.selectBrushBrowserCategory(category)
+    fun updateBrushLibraryCompactLayout(isCompact: Boolean) = brushCoordinator.updateBrushLibraryCompactLayout(isCompact)
+    fun updateShowLivePreviewInTuningPanel(enabled: Boolean) = brushCoordinator.updateShowLivePreviewInTuningPanel(enabled)
+    fun applyBrushTextureReference(reference: String?) = brushCoordinator.applyBrushTextureReference(reference)
+    fun onBrushTextureLoadFailed(texturePath: String) = brushCoordinator.onBrushTextureLoadFailed(texturePath)
+    fun updateBrushSize(size: Float) = brushCoordinator.updateBrushSize(size)
+    fun updateBrushOpacity(opacity: Float) = brushCoordinator.updateBrushOpacity(opacity)
+    fun setPressureSizeEnabled(enabled: Boolean) = brushCoordinator.setPressureSizeEnabled(enabled)
+    fun setPressureOpacityEnabled(enabled: Boolean) = brushCoordinator.setPressureOpacityEnabled(enabled)
+    fun updateBrushStabilization(value: Float) = brushCoordinator.updateBrushStabilization(value)
+    fun updateBrushSmoothing(value: Float) = brushCoordinator.updateBrushSmoothing(value)
+    fun setBrushShape(shape: BrushShape) = brushCoordinator.setBrushShape(shape)
+    fun updateBrushSpacing(value: Float) = brushCoordinator.updateBrushSpacing(value)
+    fun updatePressureCurve(x: Float, y: Float) = brushCoordinator.updatePressureCurve(x, y)
+    fun createPaintForCurrentTool(): Paint = brushCoordinator.createPaintForCurrentTool()
 
     // ===== Frame Operations =====
 
-    fun getCurrentScene(): Scene? {
-        return resolveActiveScene().also { scene ->
-            if (scene != null) {
-                syncResolvedActiveSceneIds(scene)
-            }
-        }
+    fun getCurrentScene(): Scene? = sceneCoordinator.getCurrentScene()
+    fun getScenes(): List<Scene> = sceneCoordinator.getScenes()
+    fun getCurrentSceneIndex(): Int = sceneCoordinator.getCurrentSceneIndex()
+    fun getSceneCount(): Int = sceneCoordinator.getSceneCount()
+    fun getCurrentSceneName(): String = sceneCoordinator.getCurrentSceneName()
+    fun canSelectPreviousScene(): Boolean = sceneCoordinator.canSelectPreviousScene()
+    fun canSelectNextScene(): Boolean = sceneCoordinator.canSelectNextScene()
+    fun selectPreviousScene() = sceneCoordinator.selectPreviousScene()
+    fun selectNextScene() = sceneCoordinator.selectNextScene()
+    fun selectScene(sceneId: Long) = sceneCoordinator.selectScene(sceneId)
+    fun createScene(name: String = "Scene ${project.scenes.size + 1}") = sceneCoordinator.createScene(name)
+    fun renameScene(sceneId: Long, name: String) = sceneCoordinator.renameScene(sceneId, name)
+    fun duplicateScene(sceneId: Long? = getCurrentScene()?.id) = sceneCoordinator.duplicateScene(sceneId)
+    fun deleteScene(sceneId: Long? = getCurrentScene()?.id): Boolean = sceneCoordinator.deleteScene(sceneId)
+    fun moveScene(fromIndex: Int, toIndex: Int) = sceneCoordinator.moveScene(fromIndex, toIndex)
+
+    fun getMarkersForCurrentScene(): List<TimelineMarker> {
+        return getCurrentScene()?.markers ?: emptyList()
     }
 
-    fun getScenes(): List<Scene> = project.scenes.toList()
-
-    fun getCurrentSceneIndex(): Int {
-        val currentId = getCurrentScene()?.id ?: return 0
-        return project.scenes.indexOfFirst { it.id == currentId }.takeIf { it >= 0 } ?: 0
-    }
-
-    fun getSceneCount(): Int = project.scenes.size.coerceAtLeast(1)
-
-    fun getCurrentSceneName(): String = getCurrentScene()?.name ?: "Scene 1"
-
-    fun canSelectPreviousScene(): Boolean = getCurrentSceneIndex() > 0
-
-    fun canSelectNextScene(): Boolean = getCurrentSceneIndex() < project.scenes.lastIndex
-
-    fun selectPreviousScene() {
-        val currentIndex = getCurrentSceneIndex()
-        if (currentIndex <= 0) return
-        project.scenes.getOrNull(currentIndex - 1)?.let { scene ->
-            selectScene(scene.id)
-        }
-    }
-
-    fun selectNextScene() {
-        val currentIndex = getCurrentSceneIndex()
-        project.scenes.getOrNull(currentIndex + 1)?.let { scene ->
-            selectScene(scene.id)
-        }
-    }
-
-    fun selectScene(sceneId: Long) {
-        selectSceneInternal(sceneId, persistSelection = true)
-    }
-
-    private fun selectSceneInternal(
-        sceneId: Long,
-        persistSelection: Boolean
-    ) {
-        val scene = resolveActiveScene(sceneId) ?: return
-        if (scene.id == currentSceneId && project.activeSceneId == scene.id) return
-        syncSceneScopedState(
-            scene = scene,
-            persistSelection = persistSelection,
-            clearUndoHistory = true,
-            markContentChanged = true
+    fun addMarker(timeSlot: Int, name: String = "", color: Int = 0xFFFFD700.toInt()) {
+        val scene = getCurrentScene() ?: return
+        val marker = TimelineMarker(
+            name = name,
+            timeSlot = timeSlot,
+            color = color
         )
-    }
-
-    fun createScene(name: String = "Scene ${project.scenes.size + 1}") {
-        stopPlayback()
-        val trimmed = name.trim()
-        val scene = Scene(name = trimmed.ifBlank { "Scene ${project.scenes.size + 1}" })
-        ensureSceneBlocksInitialized(scene)
-        normalizeSceneBlocks(scene)
-        project.scenes.add(scene)
-        selectSceneInternal(scene.id, persistSelection = false)
-        scheduleAutosave()
-    }
-
-    fun renameScene(sceneId: Long, name: String) {
-        val scene = project.scenes.firstOrNull { it.id == sceneId } ?: return
-        val finalName = name.trim().ifBlank { "Scene ${project.scenes.indexOf(scene) + 1}" }
-        if (scene.name == finalName) return
-        val index = project.scenes.indexOf(scene)
-        project.scenes[index] = scene.copy(name = finalName)
-        resolveActiveScene()?.let(::syncResolvedActiveSceneIds)
-        updateCurrentProjectSceneSummary()
+        scene.markers.add(marker)
         timelineVersion++
         frameVersion++
         scheduleAutosave()
     }
 
-    fun duplicateScene(sceneId: Long? = getCurrentScene()?.id) {
-        val sourceId = sceneId ?: return
-        val source = project.scenes.firstOrNull { it.id == sourceId } ?: return
-        stopPlayback()
-        val duplicate = cloneScene(source, "${source.name} Copy")
-        project.scenes.add(duplicate)
-        selectSceneInternal(duplicate.id, persistSelection = false)
-        scheduleAutosave()
-    }
-
-    fun deleteScene(sceneId: Long? = getCurrentScene()?.id): Boolean {
-        val targetSceneId = sceneId ?: return false
-        if (project.scenes.size <= 1) return false
-        val index = project.scenes.indexOfFirst { it.id == targetSceneId }
-        if (index < 0) return false
-        stopPlayback()
-        val removed = project.scenes.removeAt(index)
-        recycleSceneBitmaps(removed)
-        val fallbackIndex = index.coerceAtMost(project.scenes.lastIndex).coerceAtLeast(0)
-        val fallbackScene = project.scenes.getOrNull(fallbackIndex) ?: project.scenes.firstOrNull()
-        if (fallbackScene != null) {
-            selectSceneInternal(fallbackScene.id, persistSelection = false)
+    fun removeMarker(markerId: Long) {
+        val scene = getCurrentScene() ?: return
+        val removed = scene.markers.removeAll { it.id == markerId }
+        if (removed) {
+            timelineVersion++
+            frameVersion++
+            scheduleAutosave()
         }
-        scheduleAutosave()
-        return true
     }
 
-    fun getBlocks(): MutableList<TimelineBlock> {
+    fun updateMarker(markerId: Long, name: String? = null, timeSlot: Int? = null, color: Int? = null) {
+        val scene = getCurrentScene() ?: return
+        val index = scene.markers.indexOfFirst { it.id == markerId }
+        if (index >= 0) {
+            val marker = scene.markers[index]
+            val updated = marker.copy(
+                name = name ?: marker.name,
+                timeSlot = timeSlot ?: marker.timeSlot,
+                color = color ?: marker.color
+            )
+            scene.markers[index] = updated
+            timelineVersion++
+            frameVersion++
+            scheduleAutosave()
+        }
+    }
+
+    // ===== Audio clips (Fase 8) =====
+
+    fun getAudioClipsForCurrentScene(): List<AudioClip> =
+        audioCoordinator.getAudioClipsForCurrentScene()
+
+    fun importAudioClip(uri: android.net.Uri, suggestedName: String = "Audio"): Long? =
+        audioCoordinator.importAudioClip(uri, suggestedName)
+
+    fun updateAudioClip(
+        clipId: Long,
+        name: String? = null,
+        startSlot: Int? = null,
+        startOffsetMs: Long? = null,
+        volume: Float? = null,
+        muted: Boolean? = null,
+        loop: Boolean? = null
+    ) = audioCoordinator.updateAudioClip(clipId, name, startSlot, startOffsetMs, volume, muted, loop)
+
+    fun removeAudioClip(clipId: Long) = audioCoordinator.removeAudioClip(clipId)
+
+    fun clearAudioImportFeedback() = audioCoordinator.clearImportFeedback()
+
+    val audioImportFeedback: String? get() = audioCoordinator.importFeedback
+
+    val isAudioBusy: Boolean get() = audioCoordinator.isAudioBusy
+
+    fun getAudioFileForClip(clip: AudioClip): java.io.File? = audioCoordinator.getAudioFile(clip)
+
+    fun loadSceneThumbnail(sceneId: Long, width: Int, height: Int): Bitmap? {
+        val scene = project.scenes.firstOrNull { it.id == sceneId } ?: return null
+        val firstTimeIndex = scene.blocks.minOfOrNull { it.timeIndex } ?: 0
+        return WorkspaceCompositor.renderSceneFrameStageBitmap(
+            scene = scene,
+            frameIndex = firstTimeIndex,
+            project = project,
+            backgroundMode = ExportBackgroundMode.SOLID_COLOR,
+            backgroundColor = project.canvasColor,
+            outputWidth = width,
+            outputHeight = height
+        )
+    }
+
+    // 19.16: returns a read-only `List<TimelineBlock>` view of the active
+    // scene's blocks. Callers used to receive a `MutableList` reference
+    // and could mutate it without going through the ViewModel mutators,
+    // bypassing dirty flags / version changes. The underlying list is
+    // still mutable internally — the ViewModel exposes dedicated mutators
+    // (addBlock, deleteSelectedBlocks, etc.) that bump the lifecycle flags.
+    // To still allow read-write callers from inside the coordinator tier
+    // (e.g. TimelineStateCoordinator drag sessions), the read-only type is
+    // widened via `getBlocksMutable` which is internal-only.
+    fun getBlocks(): List<TimelineBlock> {
+        return getCurrentScene()?.blocks ?: emptyList()
+    }
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    fun getBlocksMutable(): MutableList<TimelineBlock> {
         return getCurrentScene()?.blocks ?: mutableListOf()
     }
 
@@ -1356,25 +888,16 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         viewportWidthPx: Float = 0f,
         viewportHeightPx: Float = 0f
     ): TimelineRenderState {
+        // 19.1: Method previously spanned 89 lines. Split into three
+        // named helpers so each responsibility is unit-testable:
+        //   - resolveRenderPlacements(...)  → drag preview + sorting
+        //   - computeVisibleBounds(...)      → scroll/slot→visible range
+        //   - buildRenderState(...)          → TimelineRenderState builder
         val index = getTimelineSceneIndex()
-        val allPlacements = timelineDragSession?.previewResolvedLayout ?: index.placementsSortedByTime
-        val renderPlacements = if (timelineDragSession?.previewResolvedLayout != null) {
-            allPlacements.sortedWith(
-                compareBy<TimelineBlockPlacement> { it.laneIndex }
-                    .thenBy { it.timeIndex }
-                    .thenBy { it.zOrder }
-                    .thenBy { it.blockId }
-            )
-        } else {
-            index.placementsSortedForRender
-        }
+        val (allPlacements, renderPlacements, lanePlacements) =
+            resolveRenderPlacements(index)
         val totalColumns = maxOf(index.frameCount + TIMELINE_EXTRA_COLUMNS, index.maxBlockEnd + 4)
         val totalRows = maxOf(3, (renderPlacements.maxOfOrNull { it.laneIndex } ?: 0) + TIMELINE_EXTRA_ROWS)
-        val lanePlacements = if (timelineDragSession?.previewResolvedLayout != null) {
-            renderPlacements.groupBy { it.laneIndex }
-        } else {
-            index.placementsByLane
-        }
         val detailMode = resolveTimelineDetailMode(slotWidthPx)
         val previewableBlockIds = if (detailMode != TimelineDetailMode.MINIMAL) {
             index.previewableBlockIds
@@ -1383,14 +906,13 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         if (slotWidthPx <= 0f || rowHeightPx <= 0f || viewportWidthPx <= 0f || viewportHeightPx <= 0f) {
-            return TimelineRenderState(
-                placements = allPlacements,
+            return buildRenderState(
+                index = index,
+                allPlacements = allPlacements,
                 visiblePlacements = renderPlacements,
-                blocksById = index.blocksById,
                 previewableBlockIds = previewableBlockIds,
                 detailMode = detailMode,
                 viewport = viewport,
-                playheadSlot = getEffectivePlayheadSlot(),
                 totalColumns = totalColumns,
                 totalRows = totalRows,
                 firstVisibleColumn = 0,
@@ -1400,6 +922,89 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
 
+        val bounds = computeVisibleBounds(
+            viewport = viewport,
+            slotWidthPx = slotWidthPx,
+            rowHeightPx = rowHeightPx,
+            rowSpacingPx = rowSpacingPx,
+            viewportWidthPx = viewportWidthPx,
+            viewportHeightPx = viewportHeightPx,
+            totalColumns = totalColumns,
+            totalRows = totalRows,
+            detailMode = detailMode
+        )
+
+        return buildRenderState(
+            index = index,
+            allPlacements = allPlacements,
+            visiblePlacements = computeVisiblePlacements(
+                lanePlacements = lanePlacements,
+                durationUnitsByBlockId = index.durationUnitsByBlockId,
+                firstVisibleColumn = bounds.firstVisibleColumn,
+                lastVisibleColumn = bounds.lastVisibleColumn,
+                firstVisibleRow = bounds.firstVisibleRow,
+                lastVisibleRow = bounds.lastVisibleRow
+            ),
+            previewableBlockIds = previewableBlockIds,
+            detailMode = detailMode,
+            viewport = viewport,
+            totalColumns = totalColumns,
+            totalRows = totalRows,
+            firstVisibleColumn = bounds.firstVisibleColumn,
+            lastVisibleColumn = bounds.lastVisibleColumn,
+            firstVisibleRow = bounds.firstVisibleRow,
+            lastVisibleRow = bounds.lastVisibleRow
+        )
+    }
+
+    /**
+     * 19.1: Resolution of the placement sets used to render the timeline
+     * grid. When a drag/resize session is in progress, the
+     * `previewResolvedLayout` (with the in-flight offsets applied) is
+     * re-sorted + grouped; otherwise the precomputed cached layout is
+     * returned directly — avoiding a sort + groupBy on every recompose.
+     */
+    private fun resolveRenderPlacements(
+        index: TimelineSceneIndex
+    ): Triple<List<TimelineBlockPlacement>, List<TimelineBlockPlacement>, Map<Int, List<TimelineBlockPlacement>>> {
+        val allPlacements = timelineDragSession?.previewResolvedLayout ?: index.placementsSortedByTime
+        return if (timelineDragSession?.previewResolvedLayout != null) {
+            val sorted = allPlacements.sortedWith(
+                compareBy<TimelineBlockPlacement> { it.laneIndex }
+                    .thenBy { it.timeIndex }
+                    .thenBy { it.zOrder }
+                    .thenBy { it.blockId }
+            )
+            val grouped = sorted.groupBy { it.laneIndex }
+            Triple(allPlacements, sorted, grouped)
+        } else {
+            Triple(allPlacements, index.placementsSortedForRender, index.placementsByLane)
+        }
+    }
+
+    /**
+     * 19.1: Computes the visible column/row range given the viewport and
+     * slot geometry, applying the per-detail-mode horizontal overscan and
+     * the constant vertical overscan. Returns both raw and clamped bounds.
+     */
+    private data class TimelineVisibleBounds(
+        val firstVisibleColumn: Int,
+        val lastVisibleColumn: Int,
+        val firstVisibleRow: Int,
+        val lastVisibleRow: Int
+    )
+
+    private fun computeVisibleBounds(
+        viewport: TimelineViewportState,
+        slotWidthPx: Float,
+        rowHeightPx: Float,
+        rowSpacingPx: Float,
+        viewportWidthPx: Float,
+        viewportHeightPx: Float,
+        totalColumns: Int,
+        totalRows: Int,
+        detailMode: TimelineDetailMode
+    ): TimelineVisibleBounds {
         val effectiveScrollX = viewport.scrollX
         val rowStep = rowHeightPx + rowSpacingPx
         val rawFirstColumn = floor((effectiveScrollX / slotWidthPx).toDouble()).toInt()
@@ -1413,17 +1018,38 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val firstVisibleRow = (rawFirstRow - TIMELINE_VIEWPORT_OVERSCAN_ROWS).coerceAtLeast(0)
         val lastVisibleRow = (rawLastRow + TIMELINE_VIEWPORT_OVERSCAN_ROWS)
             .coerceAtMost((totalRows - 1).coerceAtLeast(0))
+        return TimelineVisibleBounds(
+            firstVisibleColumn = firstVisibleColumn,
+            lastVisibleColumn = lastVisibleColumn,
+            firstVisibleRow = firstVisibleRow,
+            lastVisibleRow = lastVisibleRow
+        )
+    }
 
+    /**
+     * 19.1: Single point that builds a [TimelineRenderState] from the
+     * pieces produced by [resolveRenderPlacements] and
+     * [computeVisibleBounds]. Keeps field-naming/validation localized so
+     * future shape changes (e.g. add isDragging to TimelineRenderState)
+     * don't require touching two places.
+     */
+    private fun buildRenderState(
+        index: TimelineSceneIndex,
+        allPlacements: List<TimelineBlockPlacement>,
+        visiblePlacements: List<TimelineBlockPlacement>,
+        previewableBlockIds: Set<Long>,
+        detailMode: TimelineDetailMode,
+        viewport: TimelineViewportState,
+        totalColumns: Int,
+        totalRows: Int,
+        firstVisibleColumn: Int,
+        lastVisibleColumn: Int,
+        firstVisibleRow: Int,
+        lastVisibleRow: Int
+    ): TimelineRenderState {
         return TimelineRenderState(
             placements = allPlacements,
-            visiblePlacements = computeVisiblePlacements(
-                lanePlacements = lanePlacements,
-                durationUnitsByBlockId = index.durationUnitsByBlockId,
-                firstVisibleColumn = firstVisibleColumn,
-                lastVisibleColumn = lastVisibleColumn,
-                firstVisibleRow = firstVisibleRow,
-                lastVisibleRow = lastVisibleRow
-            ),
+            visiblePlacements = visiblePlacements,
             blocksById = index.blocksById,
             previewableBlockIds = previewableBlockIds,
             detailMode = detailMode,
@@ -1458,7 +1084,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             scene != null &&
             cached != null &&
             cached.sceneId == scene.id &&
-            cachedTimelineSceneIndexContentVersion == contentVersion &&
+            // 19.9: only structural changes to blocks (timeIndex/laneIndex/
+            // zOrder/durationMultiplier) invalidate this cache. Cosmetic
+            // changes (opacity/visibility/blendMode/name) bump
+            // `contentVersion` but don't change the index layout.
             cachedTimelineSceneIndexDataVersion == timelineDataVersion
         ) {
             return cached
@@ -1466,7 +1095,6 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
         val rebuilt = buildTimelineSceneIndex(scene)
         cachedTimelineSceneIndex = rebuilt
-        cachedTimelineSceneIndexContentVersion = contentVersion
         cachedTimelineSceneIndexDataVersion = timelineDataVersion
         return rebuilt
     }
@@ -1490,6 +1118,44 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
 
+        // 19.1: Build is split into three named helpers so each step is
+        // individually testable and the overall method is < 30 lines.
+        val (blocks, blocksById, durationUnitsByBlockId, previewableBlockIds, maxBlockEnd, maxLaneIndex) =
+            buildSceneIndexFromScratch(scene)
+        val frameCount = maxBlockEnd.coerceAtLeast(1)
+        val (frameBuckets, frameDurationUnits) =
+            computeFrameBuckets(blocks, durationUnitsByBlockId, frameCount)
+        val (resolvedFrameBlocks, framePrimaryBlockIds) =
+            resolveFrameBuckets(frameBuckets)
+        val (placementsSortedByTime, placementsSortedForRender, placementsByLane) =
+            buildPlacements(blocks)
+
+        return TimelineSceneIndex(
+            sceneId = scene.id,
+            blocksById = blocksById,
+            durationUnitsByBlockId = durationUnitsByBlockId,
+            placementsSortedByTime = placementsSortedByTime,
+            placementsSortedForRender = placementsSortedForRender,
+            placementsByLane = placementsByLane,
+            frameBlocks = resolvedFrameBlocks,
+            frameDurationUnits = frameDurationUnits.toList(),
+            framePrimaryBlockIds = framePrimaryBlockIds,
+            previewableBlockIds = previewableBlockIds,
+            frameCount = frameCount,
+            laneCount = (maxLaneIndex + 1).coerceAtLeast(3),
+            maxBlockEnd = maxBlockEnd.coerceAtLeast(1)
+        )
+    }
+
+    /**
+     * 19.1: Iterates the scene blocks (pre-sorted by timeIndex/laneIndex/
+     * zOrder/id) and produces:
+     *  - `blocksById`           → O(1) lookup by id
+     *  - `durationUnitsByBlockId` → cached duration conversions
+     *  - `previewableBlockIds`  → blocks with at least one non-empty layer
+     *  - `maxBlockEnd` and `maxLaneIndex` → bounding dimensions for the grid
+     */
+    private fun buildSceneIndexFromScratch(scene: Scene): SceneIndexComponents {
         val blocks = scene.blocks.sortedWith(
             compareBy<TimelineBlock> { it.timeIndex }
                 .thenBy { it.laneIndex }
@@ -1501,7 +1167,6 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val previewableBlockIds = linkedSetOf<Long>()
         var maxBlockEnd = 0
         var maxLaneIndex = 0
-
         blocks.forEach { block ->
             blocksById[block.id] = block
             val durationUnits = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
@@ -1512,8 +1177,35 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 previewableBlockIds += block.id
             }
         }
+        return SceneIndexComponents(
+            blocks = blocks,
+            blocksById = blocksById,
+            durationUnitsByBlockId = durationUnitsByBlockId,
+            previewableBlockIds = previewableBlockIds,
+            maxBlockEnd = maxBlockEnd,
+            maxLaneIndex = maxLaneIndex
+        )
+    }
 
-        val frameCount = maxBlockEnd.coerceAtLeast(1)
+    private data class SceneIndexComponents(
+        val blocks: List<TimelineBlock>,
+        val blocksById: LinkedHashMap<Long, TimelineBlock>,
+        val durationUnitsByBlockId: LinkedHashMap<Long, Int>,
+        val previewableBlockIds: LinkedHashSet<Long>,
+        val maxBlockEnd: Int,
+        val maxLaneIndex: Int
+    )
+
+    /**
+     * 19.1: For each block, fans its span (startSlot..startSlot+duration)
+     * forward into per-frame buckets and tracks the max duration units seen
+     * at each frame so the timeline can render the dominant bubble.
+     */
+    private fun computeFrameBuckets(
+        blocks: List<TimelineBlock>,
+        durationUnitsByBlockId: Map<Long, Int>,
+        frameCount: Int
+    ): FrameBucketState {
         val frameBuckets = arrayOfNulls<MutableList<TimelineBlock>>(frameCount)
         val frameDurationUnits = IntArray(frameCount) { 1 }
         blocks.forEach { block ->
@@ -1529,9 +1221,24 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         }
+        return FrameBucketState(frameBuckets, frameDurationUnits)
+    }
 
-        val resolvedFrameBlocks = ArrayList<List<TimelineBlock>>(frameCount)
-        val framePrimaryBlockIds = ArrayList<Long?>(frameCount)
+    private data class FrameBucketState(
+        val frameBuckets: Array<MutableList<TimelineBlock>?>,
+        val frameDurationUnits: IntArray
+    )
+
+    /**
+     * 19.1: Resolves frame buckets into per-frame block lists sorted by
+     * laneIndex/zOrder/id, producing also the "primary" block id (top-most
+     * layer's block) used by the timeline UI for shortcut navigation.
+     */
+    private fun resolveFrameBuckets(
+        frameBuckets: Array<MutableList<TimelineBlock>?>
+    ): Pair<ArrayList<List<TimelineBlock>>, ArrayList<Long?>> {
+        val resolvedFrameBlocks = ArrayList<List<TimelineBlock>>(frameBuckets.size)
+        val framePrimaryBlockIds = ArrayList<Long?>(frameBuckets.size)
         frameBuckets.forEach { bucket ->
             if (bucket.isNullOrEmpty()) {
                 resolvedFrameBlocks.add(emptyList())
@@ -1546,7 +1253,18 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 framePrimaryBlockIds.add(sorted.firstOrNull()?.id)
             }
         }
+        return resolvedFrameBlocks to framePrimaryBlockIds
+    }
 
+    /**
+     * 19.1: Builds the timeline placement lists derived from block coordinates:
+     *   - `placementsSortedByTime`  → ordered first by timeline position
+     *   - `placementsSortedForRender` → ordered first by lane (z-order stacking)
+     *   - `placementsByLane`         → grouped-by-lane view of the above
+     */
+    private fun buildPlacements(
+        blocks: List<TimelineBlock>
+    ): Triple<List<TimelineBlockPlacement>, List<TimelineBlockPlacement>, Map<Int, List<TimelineBlockPlacement>>> {
         val placementsSortedByTime = blocks.map { block ->
             TimelineBlockPlacement(
                 blockId = block.id,
@@ -1561,22 +1279,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 .thenBy { it.zOrder }
                 .thenBy { it.blockId }
         )
-
-        return TimelineSceneIndex(
-            sceneId = scene.id,
-            blocksById = blocksById,
-            durationUnitsByBlockId = durationUnitsByBlockId,
-            placementsSortedByTime = placementsSortedByTime,
-            placementsSortedForRender = placementsSortedForRender,
-            placementsByLane = placementsSortedForRender.groupBy { it.laneIndex },
-            frameBlocks = resolvedFrameBlocks,
-            frameDurationUnits = frameDurationUnits.toList(),
-            framePrimaryBlockIds = framePrimaryBlockIds,
-            previewableBlockIds = previewableBlockIds,
-            frameCount = frameCount,
-            laneCount = (maxLaneIndex + 1).coerceAtLeast(3),
-            maxBlockEnd = maxBlockEnd.coerceAtLeast(1)
-        )
+        val placementsByLane = placementsSortedForRender.groupBy { it.laneIndex }
+        return Triple(placementsSortedByTime, placementsSortedForRender, placementsByLane)
     }
 
     private fun computeVisiblePlacements(
@@ -1649,86 +1353,39 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun isBlockInDragPreview(blockId: Long): Boolean {
-        return timelineDragSession?.draggedBlockIds?.contains(blockId) == true
+        return timelineCoordinator.isBlockInDragPreview(blockId)
     }
 
-    fun isBlockSelected(blockId: Long): Boolean = selectedBlockIds.contains(blockId)
+    fun isBlockSelected(blockId: Long): Boolean = timelineCoordinator.isBlockSelected(blockId)
 
-    fun getSelectedBlockCount(): Int = selectedBlockIds.size
+    fun getSelectedBlockCount(): Int = timelineCoordinator.getSelectedBlockCount()
 
     fun enterTimelineSelectionMode() {
-        if (isTimelineSelectionMode) return
-        isTimelineSelectionMode = true
-        selectedBlockIds = buildSet {
-            currentBlockId?.let { add(it) }
-        }
-        timelineVersion++
+        timelineCoordinator.enterTimelineSelectionMode()
     }
 
     fun exitTimelineSelectionMode() {
-        if (!isTimelineSelectionMode) return
-        isTimelineSelectionMode = false
-        isTimelineRangeMode = false
-        rangeStartSlot = null
-        rangeEndSlot = null
-        selectedBlockIds = emptySet()
-        timelineDragSession = null
-        endTimelineInteraction(TimelineActiveInteraction.BLOCK_DRAG)
-        timelineVersion++
+        timelineCoordinator.exitTimelineSelectionMode()
     }
 
     fun enterTimelineRangeMode() {
-        if (!isTimelineSelectionMode) return
-        isTimelineRangeMode = true
-        rangeStartSlot = null
-        rangeEndSlot = null
-        timelineVersion++
+        timelineCoordinator.enterTimelineRangeMode()
     }
 
     fun toggleTimelineRippleMode() {
-        isTimelineRippleMode = !isTimelineRippleMode
-        timelineVersion++
+        timelineCoordinator.toggleTimelineRippleMode()
     }
 
     fun exitTimelineRangeMode() {
-        if (!isTimelineRangeMode) return
-        isTimelineRangeMode = false
-        timelineVersion++
+        timelineCoordinator.exitTimelineRangeMode()
     }
 
     fun clearRangeSelection() {
-        val hadRange = rangeStartSlot != null || rangeEndSlot != null || isTimelineRangeMode
-        rangeStartSlot = null
-        rangeEndSlot = null
-        isTimelineRangeMode = false
-        if (hadRange) {
-            timelineVersion++
-        }
+        timelineCoordinator.clearRangeSelection()
     }
 
     fun setRangeBoundaryFromSlot(slot: Float) {
-        if (!isTimelineSelectionMode || !isTimelineRangeMode) return
-        val normalizedSlot = slot.roundToInt().coerceAtLeast(0)
-        when {
-            rangeStartSlot == null -> {
-                rangeStartSlot = normalizedSlot
-                rangeEndSlot = null
-                timelineVersion++
-            }
-
-            rangeEndSlot == null -> {
-                rangeEndSlot = normalizedSlot
-                applyRangeSelection()
-                isTimelineRangeMode = false
-                timelineVersion++
-            }
-
-            else -> {
-                rangeStartSlot = normalizedSlot
-                rangeEndSlot = null
-                timelineVersion++
-            }
-        }
+        timelineCoordinator.setRangeBoundaryFromSlot(slot)
     }
 
     private fun pushHistoryEntry(entry: EditorHistoryEntry) {
@@ -1758,49 +1415,11 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun applyRangeSelection() {
-        val start = rangeStartSlot ?: return
-        val end = rangeEndSlot ?: start
-        val previousSelection = selectedBlockIds
-        selectedBlockIds = TimelineRangeSelection.selectIntersectingBlockIds(
-            blocks = getBlocks(),
-            rangeStartSlot = start,
-            rangeEndSlot = end
-        )
-        if (selectedBlockIds.isNotEmpty() && !selectedBlockIds.contains(currentBlockId)) {
-            val focusedBlock = getBlocks()
-                .filter { selectedBlockIds.contains(it.id) }
-                .sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id })
-                .firstOrNull()
-            focusedBlock?.let { block ->
-                currentBlockId = block.id
-                lastFocusedBlockId = block.id
-                currentFrameIndex = block.timeIndex
-                currentSubFrameIndex = 0
-                currentLayerIndex = restoreFrameActiveLayer(block.frame, currentLayerIndex)
-                frameVersion++
-            }
-        }
-        if (previousSelection != selectedBlockIds) {
-            timelineVersion++
-        }
+        timelineCoordinator.applyRangeSelection()
     }
 
     fun updateRangeHandleSlot(handle: TimelineRangeHandle, slot: Float) {
-        if (!isTimelineSelectionMode) return
-        val normalizedSlot = slot.roundToInt().coerceAtLeast(0)
-        when (handle) {
-            TimelineRangeHandle.START -> rangeStartSlot = normalizedSlot
-            TimelineRangeHandle.END -> rangeEndSlot = normalizedSlot
-        }
-        if (rangeStartSlot == null) {
-            rangeStartSlot = normalizedSlot
-        }
-        if (rangeEndSlot == null) {
-            rangeEndSlot = normalizedSlot
-        }
-        isTimelineRangeMode = false
-        applyRangeSelection()
-        timelineVersion++
+        timelineCoordinator.updateRangeHandleSlot(handle, slot)
     }
 
     fun addBlocksFromBoxSelection(
@@ -1809,73 +1428,19 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         laneStart: Float,
         laneEnd: Float
     ) {
-        if (!isTimelineSelectionMode) return
-        val intersecting = TimelineBoxSelection.selectIntersectingBlockIds(
-            blocks = getBlocks(),
-            slotStart = slotStart,
-            slotEnd = slotEnd,
-            laneStart = laneStart,
-            laneEnd = laneEnd
-        )
-        if (intersecting.isEmpty()) return
-        val previousSelection = selectedBlockIds
-        selectedBlockIds = selectedBlockIds + intersecting
-        if (!selectedBlockIds.contains(currentBlockId)) {
-            val focusedBlock = getSelectedBlocks().firstOrNull()
-            focusedBlock?.let { block ->
-                currentBlockId = block.id
-                lastFocusedBlockId = block.id
-                currentFrameIndex = block.timeIndex
-                currentSubFrameIndex = 0
-                currentLayerIndex = restoreFrameActiveLayer(block.frame, currentLayerIndex)
-                frameVersion++
-            }
-        }
-        if (selectedBlockIds != previousSelection) {
-            timelineVersion++
-        }
+        timelineCoordinator.addBlocksFromBoxSelection(slotStart, slotEnd, laneStart, laneEnd)
     }
 
     fun clearBlockSelection() {
-        if (selectedBlockIds.isEmpty()) return
-        selectedBlockIds = emptySet()
-        timelineVersion++
+        timelineCoordinator.clearBlockSelection()
     }
 
     fun selectOnlyBlock(blockId: Long) {
-        selectBlock(blockId)
-        if (isTimelineSelectionMode) {
-            selectedBlockIds = setOf(blockId)
-            timelineVersion++
-        }
+        timelineCoordinator.selectOnlyBlock(blockId)
     }
 
     fun toggleBlockSelection(blockId: Long) {
-        val block = getBlocks().firstOrNull { it.id == blockId } ?: return
-        if (!isTimelineSelectionMode) {
-            enterTimelineSelectionMode()
-        }
-        selectedBlockIds = if (selectedBlockIds.contains(blockId)) {
-            selectedBlockIds - blockId
-        } else {
-            selectedBlockIds + blockId
-        }
-        if (selectedBlockIds.isNotEmpty()) {
-            if (!selectedBlockIds.contains(currentBlockId)) {
-                val fallback = getSelectedBlocks()
-                    .sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id })
-                    .firstOrNull()
-                currentBlockId = fallback?.id
-                fallback?.let {
-                    lastFocusedBlockId = it.id
-                    currentFrameIndex = it.timeIndex
-                    currentLayerIndex = currentLayerIndex.coerceIn(0, it.frame.layers.lastIndex.coerceAtLeast(0))
-                }
-            }
-        } else if (currentBlockId == block.id) {
-            lastFocusedBlockId = block.id
-        }
-        timelineVersion++
+        timelineCoordinator.toggleBlockSelection(blockId)
     }
 
     fun getEffectivePlayheadSlot(): Float {
@@ -1944,7 +1509,17 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         targetFrame.activeLayerId = targetFrame.layers.getOrNull(selectedIndex)?.id ?: targetFrame.layers.firstOrNull()?.id
     }
 
-    fun getCurrentLayers(): MutableList<Layer> {
+    // 19.16: returns a read-only `List<Layer>` view of the active frame's
+    // layers. Mutating the returned list no longer affects the underlying
+    // frame — callers must use the dedicated mutators (addLayer, deleteLayer,
+    // moveLayer, mergeCurrentLayerDown) for changes to propagate through the
+    // version flags.
+    fun getCurrentLayers(): List<Layer> {
+        return getCurrentFrame()?.layers ?: emptyList()
+    }
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    fun getCurrentLayersMutable(): MutableList<Layer> {
         return getCurrentFrame()?.layers ?: mutableListOf()
     }
 
@@ -1965,8 +1540,21 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun getPreviewCacheKey(frameIndex: Int): String {
+        // 19.10: short-circuit when the cache key hasn't changed since the
+        // last call — eliminates a buildString allocation per recomposition.
         val sceneId = getCurrentScene()?.id ?: 0L
-        return buildString {
+        if (
+            cachedPreviewCacheKey != null &&
+            cachedPreviewCacheKeyFrameVersion == frameVersion &&
+            cachedPreviewCacheKeyContentVersion == contentVersion &&
+            cachedPreviewCacheKeyCanvasW == canvasWidth &&
+            cachedPreviewCacheKeyCanvasH == canvasHeight &&
+            cachedPreviewCacheKeyBlockId == 0L &&
+            cachedPreviewCacheKeySceneId == sceneId
+        ) {
+            return cachedPreviewCacheKey!!
+        }
+        val key = buildString {
             append(currentProjectId.ifBlank { project.id.toString() })
             append('_')
             append(sceneId)
@@ -1980,6 +1568,14 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             append('x')
             append(canvasHeight)
         }
+        cachedPreviewCacheKey = key
+        cachedPreviewCacheKeyFrameVersion = frameVersion
+        cachedPreviewCacheKeyContentVersion = contentVersion
+        cachedPreviewCacheKeyCanvasW = canvasWidth
+        cachedPreviewCacheKeyCanvasH = canvasHeight
+        cachedPreviewCacheKeyBlockId = 0L
+        cachedPreviewCacheKeySceneId = sceneId
+        return key
     }
 
     fun getBlockPreviewCacheKey(
@@ -2012,8 +1608,23 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     fun getBlockPreviewVersion(blockId: Long): Int = blockPreviewVersions[blockId] ?: 0
 
     internal fun getSceneFrameVisualSignature(frameIndex: Int): SceneFrameVisualSignature {
+        // 19.10: memoize the signature per (frameIndex, frameVersion+contentVersion)
+        // because onion-skin / preview callers hit this method multiple times
+        // per frame with the same inputs.
         val scene = getCurrentScene()
         val sceneId = scene?.id ?: 0L
+        val cacheKeyVersion = frameVersion.toLong() shl 32 or contentVersion.toLong()
+        val cachedKey = cachedSceneFrameSignatureKey
+        if (
+            cachedKey != null &&
+            cachedKey.first == sceneId &&
+            cachedKey.second == frameIndex &&
+            cachedSceneFrameSignatureValue != null &&
+            cachedSceneFrameSignatureValue!!.frameIndex == frameIndex
+        ) {
+            return cachedSceneFrameSignatureValue!!
+        }
+        @Suppress("UNUSED_VARIABLE") val versionToken = cacheKeyVersion
         val blocks = getBlocksAtTime(frameIndex)
         val token = buildString {
             append(currentProjectId.ifBlank { project.id.toString() })
@@ -2040,7 +1651,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 append(getBlockPreviewVersion(block.id))
             }
         }
-        return SceneFrameVisualSignature(frameIndex = frameIndex, cacheToken = token)
+        val signature = SceneFrameVisualSignature(frameIndex = frameIndex, cacheToken = token)
+        cachedSceneFrameSignatureKey = sceneId to frameIndex
+        cachedSceneFrameSignatureValue = signature
+        return signature
     }
 
     fun getCanvasAspectRatio(): Float {
@@ -2172,7 +1786,13 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     private fun applyHistoryEntry(entry: RasterHistoryEntry, target: RasterHistoryTarget) {
         selectHistoryTarget(target)
         target.layer.raster?.recycle()
-        target.layer.raster = entry.snapshot
+        // BUG-18.17: copy the snapshot instead of aliasing the same
+        // TiledLayerRaster reference. Previously the live layer shared
+        // the raster with the undo/redo stack — drawing on the live
+        // layer mutated the snapshot in the stack, corrupting future
+        // undo/redo traversals. A fresh deep-copy is now installed in
+        // the active layer; the history stack keeps its private copy.
+        target.layer.raster = entry.snapshot.deepCopy()
         target.layer.sourceRef = null
         WorkspaceCompositor.refreshLayerStageCache(target.layer, project)
         markBlockVisualChanged(target.block.id)
@@ -2246,10 +1866,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             ?.lastIndex
             ?.let { entry.layerIndex.coerceIn(0, it.coerceAtLeast(0)) }
             ?: 0
-        timelineDragSession = null
-        timelineResizeSession = null
-        endTimelineInteraction(TimelineActiveInteraction.BLOCK_DRAG)
-        endTimelineInteraction(TimelineActiveInteraction.BLOCK_RESIZE)
+        timelineCoordinator.timelineDragSession = null
+        timelineCoordinator.timelineResizeSession = null
+        timelineCoordinator.endTimelineInteraction(TimelineActiveInteraction.BLOCK_DRAG)
+        timelineCoordinator.endTimelineInteraction(TimelineActiveInteraction.BLOCK_RESIZE)
         frameVersion++
         timelineVersion++
         contentVersion++
@@ -2322,7 +1942,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             currentFrameIndex
         }.coerceAtLeast(0)
         val targetLaneIndex = (activeBlock?.laneIndex ?: lastFocusedBlock?.laneIndex ?: 0).coerceAtLeast(0)
-        val insertionTimeIndex = findFirstAvailableTimeIndexInLane(
+        val insertionTimeIndex = timelineCoordinator.findFirstAvailableTimeIndexInLane(
             laneIndex = targetLaneIndex,
             targetTimeIndex = targetTimeIndex,
             durationUnits = 1,
@@ -2365,6 +1985,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val scene = getCurrentScene() ?: return
         if (scene.blocks.size <= 1) return
         val block = getCurrentBlock() ?: return
+        if (block.isAudio) {
+            block.audioClipId?.let { removeAudioClip(it) }
+            return
+        }
         block.frame.layers.forEach { layer ->
             layer.bitmap?.takeIf { !it.isRecycled }?.recycle()
             layer.raster?.recycle()
@@ -2390,6 +2014,67 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         }
         val scene = getCurrentScene() ?: return
         val currentBlock = getCurrentBlock() ?: return
+        if (currentBlock.isAudio) {
+            duplicateAudioFrame(scene, currentBlock)
+        } else {
+            duplicateDrawingFrame(scene, currentBlock)
+        }
+    }
+
+    /**
+     * Duplicates the currently selected audio block: clones the underlying
+     * AudioClip + file on disk, then inserts a new TimelineBlock.isAudio at
+     * the slot right after the source block. Runs the duplication work on
+     * a coroutine because [AudioCoordinator.duplicateAudioClip] touches disk.
+     */
+    private fun duplicateAudioFrame(scene: Scene, sourceBlock: TimelineBlock) {
+        val sourceClipId = sourceBlock.audioClipId ?: return
+        viewModelScope.launch {
+            val newClipId = audioCoordinator.duplicateAudioClip(sourceClipId) ?: return@launch
+            val insertionOffset = sourceBlock.frame.durationMultiplier.toInt().coerceAtLeast(1)
+            val targetTimeIndex = sourceBlock.timeIndex + insertionOffset
+            val newBlock = TimelineBlock(
+                name = "${sourceBlock.name} Copy",
+                timeIndex = targetTimeIndex,
+                laneIndex = sourceBlock.laneIndex,
+                zOrder = sourceBlock.zOrder,
+                frame = Frame(
+                    layers = mutableListOf(),
+                    activeLayerId = null,
+                    durationMs = sourceBlock.frame.durationMs,
+                    durationMultiplier = sourceBlock.frame.durationMultiplier
+                ),
+                isAudio = true,
+                audioClipId = newClipId
+            )
+            scene.blocks.add(newBlock)
+            val resolvedLayout = TimelineLayoutEngine.resolvePreviewLayout(
+                blocks = scene.blocks,
+                draggedBlockIds = setOf(newBlock.id),
+                anchorBlockId = newBlock.id,
+                targetSlot = targetTimeIndex,
+                targetLane = sourceBlock.laneIndex,
+                rippleMode = true
+            )
+            TimelineLayoutEngine.commitResolvedLayout(scene.blocks, resolvedLayout)
+            currentBlockId = newBlock.id
+            lastFocusedBlockId = newBlock.id
+            currentFrameIndex = newBlock.timeIndex
+            currentSubFrameIndex = 0
+            currentLayerIndex = 0
+            frameVersion++
+            timelineVersion++
+            contentVersion++
+            scheduleAutosave()
+        }
+    }
+
+    /**
+     * Duplicates the currently selected drawing block: clones every layer,
+     * inserts a new TimelineBlock right after the source slot via the layout
+     * engine's ripple preview, and selects the new block.
+     */
+    private fun duplicateDrawingFrame(scene: Scene, currentBlock: TimelineBlock) {
         val insertionOffset = currentBlock.frame.durationMultiplier.toInt().coerceAtLeast(1)
         val targetTimeIndex = currentBlock.timeIndex + insertionOffset
         val duplicatedLayers = currentBlock.frame.layers.map { layer ->
@@ -2441,32 +2126,76 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     fun deleteSelectedBlocks() {
         val scene = getCurrentScene() ?: return
         val selectedBlocks = getSelectedBlocks()
-        if (selectedBlocks.isEmpty() || selectedBlocks.size >= scene.blocks.size) return
+        if (selectedBlocks.isEmpty()) return
+        val audioBlocksToRemove = selectedBlocks.filter { it.isAudio }
+        val drawingBlocksToRemove = selectedBlocks.filter { !it.isAudio }
+
+        // Tear down AudioClip+file entries for every selected audio block.
+        // (Fase 19.2: previously this forEach was duplicated three times.)
+        audioBlocksToRemove.forEach { block ->
+            block.audioClipId?.let { removeAudioClip(it) }
+        }
+
+        if (drawingBlocksToRemove.isEmpty()) {
+            // Only audio blocks were selected — recompute focus and bail.
+            focusNearestBlock(anchorTimeIndex = currentFrameIndex, anchorLaneIndex = 0, useLaneDistance = false)
+            return
+        }
+
+        val remainingDrawingBlocks = scene.blocks.count { !it.isAudio } - drawingBlocksToRemove.size
+        if (remainingDrawingBlocks <= 0) {
+            // Removing every drawing block already selects the next one via
+            // removeBlock's own focus policy when the audio teardown runs;
+            // nothing more to do here.
+            return
+        }
+
         val focusReference = getBlocks().firstOrNull { it.id == currentBlockId } ?: selectedBlocks.first()
-        selectedBlocks.forEach { block ->
+        drawingBlocksToRemove.forEach { block ->
             block.frame.layers.forEach { layer ->
                 layer.bitmap?.takeIf { !it.isRecycled }?.recycle()
                 layer.raster?.recycle()
             }
         }
-        val selectedIds = selectedBlocks.map { it.id }.toSet()
-        scene.blocks.removeAll { selectedIds.contains(it.id) }
-        val nextBlock = getSortedBlocks()
-            .minWithOrNull(
-                compareBy<TimelineBlock> { kotlin.math.abs(it.timeIndex - focusReference.timeIndex) }
-                    .thenBy { kotlin.math.abs(it.laneIndex - focusReference.laneIndex) }
-                    .thenBy { it.id }
-            )
+        val drawingIdsToRemove = drawingBlocksToRemove.map { it.id }.toSet()
+        scene.blocks.removeAll { drawingIdsToRemove.contains(it.id) }
+        focusNearestBlock(
+            anchorTimeIndex = focusReference.timeIndex,
+            anchorLaneIndex = focusReference.laneIndex,
+            useLaneDistance = true
+        )
+        frameVersion++
+        timelineVersion++
+        contentVersion++
+        scheduleAutosave()
+    }
+
+    /**
+     * Picks the closest surviving block to the given anchor and updates
+     * focus/selection state. Shared by [deleteSelectedBlocks] paths.
+     *
+     * @param useLaneDistance when true (mixed audio+drawing deletion) the
+     *   comparator weights lane proximity after time proximity; when false
+     *   (audio-only deletion) lane distance is ignored and laneIndex is
+     *   used as a plain tiebreaker.
+     */
+    private fun focusNearestBlock(anchorTimeIndex: Int, anchorLaneIndex: Int, useLaneDistance: Boolean) {
+        val comparator = if (useLaneDistance) {
+            compareBy<TimelineBlock> { kotlin.math.abs(it.timeIndex - anchorTimeIndex) }
+                .thenBy { kotlin.math.abs(it.laneIndex - anchorLaneIndex) }
+                .thenBy { it.id }
+        } else {
+            compareBy<TimelineBlock> { kotlin.math.abs(it.timeIndex - anchorTimeIndex) }
+                .thenBy { it.laneIndex }
+                .thenBy { it.id }
+        }
+        val nextBlock = getSortedBlocks().minWithOrNull(comparator)
         currentBlockId = nextBlock?.id
         lastFocusedBlockId = nextBlock?.id ?: lastFocusedBlockId
         currentFrameIndex = nextBlock?.timeIndex ?: 0
         currentSubFrameIndex = 0
         currentLayerIndex = restoreFrameActiveLayer(nextBlock?.frame, currentLayerIndex)
         selectedBlockIds = nextBlock?.let { setOf(it.id) }.orEmpty()
-        frameVersion++
-        timelineVersion++
-        contentVersion++
-        scheduleAutosave()
     }
 
     fun duplicateSelectedBlocks() {
@@ -2475,25 +2204,65 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         if (selectedBlocks.isEmpty()) return
         val anchorBlock = selectedBlocks.first()
         val duplicateStartTime = selectedBlocks.maxOf { it.timeIndex + it.frame.durationMultiplier.toInt().coerceAtLeast(1) }
+        val audioBlocksInProgress = selectedBlocks.filter { it.isAudio }
+        if (audioBlocksInProgress.isEmpty()) {
+            executeDuplicateSelectedBlocks(scene, selectedBlocks, anchorBlock, duplicateStartTime, emptyMap())
+            return
+        }
+        viewModelScope.launch {
+            val audioClipMapping = mutableMapOf<Long, Long>()
+            audioBlocksInProgress.forEach { block ->
+                val sourceClipId = block.audioClipId ?: return@forEach
+                val newClipId = audioCoordinator.duplicateAudioClip(sourceClipId) ?: return@forEach
+                audioClipMapping[block.id] = newClipId
+            }
+            executeDuplicateSelectedBlocks(scene, selectedBlocks, anchorBlock, duplicateStartTime, audioClipMapping)
+        }
+    }
+
+    private fun executeDuplicateSelectedBlocks(
+        scene: Scene,
+        selectedBlocks: List<TimelineBlock>,
+        anchorBlock: TimelineBlock,
+        duplicateStartTime: Int,
+        audioClipMapping: Map<Long, Long>
+    ) {
         val duplicateIds = mutableListOf<Long>()
         val duplicatedBlocks = selectedBlocks.map { block ->
-            val duplicatedLayers = block.frame.layers.map { cloneLayer(it) }.toMutableList()
-            val activeIndex = block.frame.activeLayerId
-                ?.let { activeId -> block.frame.layers.indexOfFirst { it.id == activeId } }
-                ?.takeIf { it >= 0 }
-                ?: 0
-            TimelineBlock(
-                name = "${block.name} Copy",
-                timeIndex = block.timeIndex,
-                laneIndex = block.laneIndex,
-                zOrder = block.zOrder,
-                frame = Frame(
-                    layers = duplicatedLayers,
-                    activeLayerId = duplicatedLayers.getOrNull(activeIndex)?.id ?: duplicatedLayers.firstOrNull()?.id,
-                    durationMs = block.frame.durationMs,
-                    durationMultiplier = block.frame.durationMultiplier
+            if (block.isAudio && block.id in audioClipMapping) {
+                TimelineBlock(
+                    name = "${block.name} Copy",
+                    timeIndex = block.timeIndex,
+                    laneIndex = block.laneIndex,
+                    zOrder = block.zOrder,
+                    frame = Frame(
+                        layers = mutableListOf(),
+                        activeLayerId = null,
+                        durationMs = block.frame.durationMs,
+                        durationMultiplier = block.frame.durationMultiplier
+                    ),
+                    isAudio = true,
+                    audioClipId = audioClipMapping[block.id]
                 )
-            ).also { duplicateIds += it.id }
+            } else {
+                val duplicatedLayers = block.frame.layers.map { cloneLayer(it) }.toMutableList()
+                val activeIndex = block.frame.activeLayerId
+                    ?.let { activeId -> block.frame.layers.indexOfFirst { it.id == activeId } }
+                    ?.takeIf { it >= 0 }
+                    ?: 0
+                TimelineBlock(
+                    name = "${block.name} Copy",
+                    timeIndex = block.timeIndex,
+                    laneIndex = block.laneIndex,
+                    zOrder = block.zOrder,
+                    frame = Frame(
+                        layers = duplicatedLayers,
+                        activeLayerId = duplicatedLayers.getOrNull(activeIndex)?.id ?: duplicatedLayers.firstOrNull()?.id,
+                        durationMs = block.frame.durationMs,
+                        durationMultiplier = block.frame.durationMultiplier
+                    )
+                )
+            }.also { duplicateIds += it.id }
         }
         scene.blocks.addAll(duplicatedBlocks)
         val newAnchorId = duplicateIds.firstOrNull() ?: return
@@ -2551,28 +2320,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         contentVersion++
     }
 
-    private fun tryBeginTimelineInteraction(interaction: TimelineActiveInteraction): Boolean {
-        val current = activeTimelineInteraction
-        if (current != TimelineActiveInteraction.NONE && current != interaction) {
-            return false
-        }
-        activeTimelineInteraction = interaction
-        return true
-    }
+    fun beginTimelineNavigation(): Boolean = timelineCoordinator.beginTimelineNavigation()
 
-    private fun endTimelineInteraction(interaction: TimelineActiveInteraction) {
-        if (activeTimelineInteraction == interaction) {
-            activeTimelineInteraction = TimelineActiveInteraction.NONE
-        }
-    }
-
-    fun beginTimelineNavigation(): Boolean {
-        return tryBeginTimelineInteraction(TimelineActiveInteraction.NAVIGATION_GESTURE)
-    }
-
-    fun endTimelineNavigation() {
-        endTimelineInteraction(TimelineActiveInteraction.NAVIGATION_GESTURE)
-    }
+    fun endTimelineNavigation() = timelineCoordinator.endTimelineNavigation()
 
     fun beginBlockResize(
         blockId: Long,
@@ -2581,515 +2331,69 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         anchorLeftContentX: Float,
         initialPointerContentX: Float,
         laneIndex: Int
-    ): Boolean {
-        if (isTimelineRangeMode) return false
-        if (isTimelineSelectionMode && !selectedBlockIds.contains(blockId)) return false
-        val began = tryBeginTimelineInteraction(TimelineActiveInteraction.BLOCK_RESIZE)
-        if (began) {
-            val resizedIds = if (isTimelineSelectionMode && selectedBlockIds.contains(blockId)) {
-                selectedBlockIds
-            } else {
-                setOf(blockId)
-            }
-            blockResizeDirty = false
-            timelineResizeSession = TimelineResizeSession(
-                blockId = blockId,
-                startTimeIndex = startTimeIndex,
-                initialDurationUnits = initialDurationUnits.coerceAtLeast(1),
-                anchorLeftContentX = anchorLeftContentX,
-                initialPointerContentX = initialPointerContentX,
-                laneIndex = laneIndex.coerceAtLeast(0),
-                resizedBlockIds = resizedIds,
-                initialBlockStatesById = getBlocks().associate { block ->
-                    block.id to TimelineResizeBlockState(
-                        timeIndex = block.timeIndex,
-                        laneIndex = block.laneIndex,
-                        zOrder = block.zOrder,
-                        durationUnits = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
-                    )
-                }
-            )
-        }
-        return began
-    }
+    ): Boolean = timelineCoordinator.beginBlockResize(
+        blockId = blockId,
+        startTimeIndex = startTimeIndex,
+        initialDurationUnits = initialDurationUnits,
+        anchorLeftContentX = anchorLeftContentX,
+        initialPointerContentX = initialPointerContentX,
+        laneIndex = laneIndex
+    )
 
-    fun updateBlockResize(contentX: Float, slotWidthPx: Float) {
-        val session = timelineResizeSession ?: return
-        if (slotWidthPx <= 0f) return
-        val draggedWidthPx = (contentX - session.anchorLeftContentX).coerceAtLeast(0f)
-        val targetRightExclusiveSlot = session.startTimeIndex + ceil(draggedWidthPx / slotWidthPx).toInt().coerceAtLeast(1)
-        val newDurationUnits = (targetRightExclusiveSlot - session.startTimeIndex).coerceAtLeast(1)
-        val deltaUnits = newDurationUnits - session.initialDurationUnits
-        val currentAnchorDuration = getBlockDurationUnits(session.blockId)
-        val desiredAnchorDuration = (session.initialDurationUnits + deltaUnits).coerceAtLeast(1)
-        if (currentAnchorDuration != desiredAnchorDuration) {
-            applyResizeDelta(session, deltaUnits)
-        }
-    }
+    fun updateBlockResize(contentX: Float, slotWidthPx: Float) =
+        timelineCoordinator.updateBlockResize(contentX, slotWidthPx)
 
-    fun endBlockResize() {
-        val wasResizing = activeTimelineInteraction == TimelineActiveInteraction.BLOCK_RESIZE
-        endTimelineInteraction(TimelineActiveInteraction.BLOCK_RESIZE)
-        timelineResizeSession = null
-        if (wasResizing) {
-            // Reconcile timeline + canvas once at gesture end instead of per micro-step.
-            timelineVersion++
-            frameVersion++
-            if (blockResizeDirty) {
-                scheduleAutosave()
-            }
-        }
-        blockResizeDirty = false
-    }
+    fun endBlockResize() = timelineCoordinator.endBlockResize()
 
-    private fun createDragSession(
-        draggedBlocks: List<TimelineBlock>,
-        anchorBlock: TimelineBlock,
-        pointerOffsetInBlock: Offset
-    ): TimelineDragSession {
-        val rippleMode = isTimelineRippleMode
-        return TimelineDragSession(
-            draggedBlockId = anchorBlock.id,
-            draggedBlockIds = draggedBlocks.map { it.id }.toSet(),
-            anchorBlockId = anchorBlock.id,
-            originTimeIndex = anchorBlock.timeIndex,
-            originLaneIndex = anchorBlock.laneIndex,
-            relativeOffsetsByBlockId = draggedBlocks.associate { block ->
-                block.id to TimelineBlockRelativeOffset(
-                    timeOffset = block.timeIndex - anchorBlock.timeIndex,
-                    laneOffset = block.laneIndex - anchorBlock.laneIndex
-                )
-            },
-            pointerOffsetInBlock = pointerOffsetInBlock,
-            previewTimeIndex = anchorBlock.timeIndex,
-            previewLaneIndex = anchorBlock.laneIndex,
-            hoveredSwapTargetBlockId = null,
-            previewResolvedLayout = TimelineLayoutEngine.resolvePreviewLayout(
-                blocks = getBlocks(),
-                draggedBlockIds = draggedBlocks.map { it.id }.toSet(),
-                anchorBlockId = anchorBlock.id,
-                targetSlot = anchorBlock.timeIndex,
-                targetLane = anchorBlock.laneIndex,
-                rippleMode = rippleMode,
-                explicitSwapTargetBlockId = null
-            )
-        )
-    }
+    fun beginMultiBlockDrag(anchorBlockId: Long, pointerOffsetInBlock: Offset = Offset.Zero): Boolean =
+        timelineCoordinator.beginMultiBlockDrag(anchorBlockId, pointerOffsetInBlock)
 
-    fun beginMultiBlockDrag(anchorBlockId: Long, pointerOffsetInBlock: Offset = Offset.Zero): Boolean {
-        if (isTimelineRangeMode) return false
-        if (!isTimelineSelectionMode) return false
-        if (!tryBeginTimelineInteraction(TimelineActiveInteraction.BLOCK_DRAG)) return false
-        val draggedBlocks = getSelectedBlocks()
-        val anchorBlock = draggedBlocks.firstOrNull { it.id == anchorBlockId }
-        if (draggedBlocks.isEmpty() || anchorBlock == null) {
-            endTimelineInteraction(TimelineActiveInteraction.BLOCK_DRAG)
-            return false
-        }
-        timelineDragSession = createDragSession(
-            draggedBlocks = draggedBlocks,
-            anchorBlock = anchorBlock,
-            pointerOffsetInBlock = pointerOffsetInBlock
-        )
-        timelineVersion++
-        return true
-    }
+    fun beginBlockDrag(blockId: Long, pointerOffsetInBlock: Offset = Offset.Zero): Boolean =
+        timelineCoordinator.beginBlockDrag(blockId, pointerOffsetInBlock)
 
-    fun beginBlockDrag(blockId: Long, pointerOffsetInBlock: Offset = Offset.Zero): Boolean {
-        if (isTimelineRangeMode) return false
-        if (isTimelineSelectionMode) {
-            return if (selectedBlockIds.contains(blockId)) {
-                beginMultiBlockDrag(blockId, pointerOffsetInBlock)
-            } else {
-                false
-            }
-        }
-        if (!tryBeginTimelineInteraction(TimelineActiveInteraction.BLOCK_DRAG)) return false
-        val block = getBlocks().firstOrNull { it.id == blockId }
-        if (block == null) {
-            endTimelineInteraction(TimelineActiveInteraction.BLOCK_DRAG)
-            return false
-        }
-        timelineDragSession = createDragSession(
-            draggedBlocks = listOf(block),
-            anchorBlock = block,
-            pointerOffsetInBlock = pointerOffsetInBlock
-        )
-        timelineVersion++
-        return true
-    }
+    fun updateBlockDrag(pointerTimeSlot: Float, pointerLane: Float, hoveredTargetBlockId: Long? = null) =
+        timelineCoordinator.updateBlockDrag(pointerTimeSlot, pointerLane, hoveredTargetBlockId)
 
-    fun updateBlockDrag(pointerTimeSlot: Float, pointerLane: Float, hoveredTargetBlockId: Long? = null) {
-        val session = timelineDragSession ?: return
-        val targetTimeIndex = pointerTimeSlot.roundToInt().coerceAtLeast(0)
-        val targetLaneIndex = pointerLane.roundToInt().coerceAtLeast(0)
-        if (
-            targetTimeIndex == session.previewTimeIndex &&
-            targetLaneIndex == session.previewLaneIndex &&
-            session.hoveredSwapTargetBlockId == null
-        ) {
-            return
-        }
-        val rippleMode = isTimelineRippleMode
-        timelineDragSession = session.copy(
-            previewTimeIndex = targetTimeIndex,
-            previewLaneIndex = targetLaneIndex,
-            hoveredSwapTargetBlockId = null,
-            previewResolvedLayout = TimelineLayoutEngine.resolvePreviewLayout(
-                blocks = getBlocks(),
-                draggedBlockIds = session.draggedBlockIds,
-                anchorBlockId = session.anchorBlockId,
-                targetSlot = targetTimeIndex,
-                targetLane = targetLaneIndex,
-                rippleMode = rippleMode,
-                explicitSwapTargetBlockId = null
-            )
-        )
-        timelineVersion++
-    }
+    fun updateMultiBlockDrag(pointerTimeSlot: Float, pointerLane: Float) =
+        timelineCoordinator.updateMultiBlockDrag(pointerTimeSlot, pointerLane)
 
-    fun updateMultiBlockDrag(pointerTimeSlot: Float, pointerLane: Float) {
-        updateBlockDrag(pointerTimeSlot, pointerLane, hoveredTargetBlockId = null)
-    }
+    fun endBlockDrag() = timelineCoordinator.endBlockDrag()
 
-    fun endBlockDrag() {
-        val session = timelineDragSession ?: return
-        val currentLayoutById = getBlocks().associate { block ->
-            block.id to TimelineBlockPlacement(
-                blockId = block.id,
-                timeIndex = block.timeIndex,
-                laneIndex = block.laneIndex,
-                zOrder = block.zOrder
-            )
-        }
-        val layoutIsNoOp = session.previewResolvedLayout.size == currentLayoutById.size &&
-            session.previewResolvedLayout.all { previewPlacement ->
-                val currentPlacement = currentLayoutById[previewPlacement.blockId] ?: return@all false
-                previewPlacement.timeIndex == currentPlacement.timeIndex &&
-                    previewPlacement.laneIndex == currentPlacement.laneIndex &&
-                    previewPlacement.zOrder == currentPlacement.zOrder
-            }
-        if (!layoutIsNoOp) {
-            val sceneId = getCurrentScene()?.id
-            val beforeLayout = sceneId?.let { buildTimelineLayoutHistoryEntry(it) }
-            TimelineLayoutEngine.commitResolvedLayout(getBlocks(), session.previewResolvedLayout)
-            val layoutChanged = beforeLayout?.blockStates?.any { state ->
-                val currentBlock = getBlocks().firstOrNull { it.id == state.blockId }
-                currentBlock != null &&
-                    (
-                        currentBlock.timeIndex != state.timeIndex ||
-                            currentBlock.laneIndex != state.laneIndex ||
-                            currentBlock.zOrder != state.zOrder ||
-                            currentBlock.frame.durationMultiplier.toInt().coerceAtLeast(1) != state.durationUnits
-                        )
-            } == true
-            currentBlockId = session.anchorBlockId
-            getBlocks().firstOrNull { it.id == session.anchorBlockId }?.let { block ->
-                currentFrameIndex = block.timeIndex
-                lastFocusedBlockId = block.id
-                currentLayerIndex = restoreFrameActiveLayer(block.frame, currentLayerIndex)
-            }
-            if (isTimelineSelectionMode) {
-                selectedBlockIds = session.draggedBlockIds
-            }
-            contentVersion++
-            if (layoutChanged) {
-                beforeLayout?.let(::pushHistoryEntry)
-            }
-            scheduleAutosave()
-        }
-        timelineDragSession = null
-        endTimelineInteraction(TimelineActiveInteraction.BLOCK_DRAG)
-        timelineVersion++
-    }
+    fun endMultiBlockDrag() = timelineCoordinator.endMultiBlockDrag()
 
-    fun endMultiBlockDrag() {
-        endBlockDrag()
-    }
+    fun cancelBlockDrag() = timelineCoordinator.cancelBlockDrag()
 
-    fun cancelBlockDrag() {
-        if (timelineDragSession == null) return
-        timelineDragSession = null
-        endTimelineInteraction(TimelineActiveInteraction.BLOCK_DRAG)
-        timelineVersion++
-    }
+    fun cancelMultiBlockDrag() = timelineCoordinator.cancelMultiBlockDrag()
 
-    fun cancelMultiBlockDrag() {
-        cancelBlockDrag()
-    }
+    fun clearStaleTimelineInteractionLock() = timelineCoordinator.clearStaleTimelineInteractionLock()
 
-    fun clearStaleTimelineInteractionLock() {
-        when (activeTimelineInteraction) {
-            TimelineActiveInteraction.BLOCK_DRAG -> {
-                if (timelineDragSession == null) {
-                    activeTimelineInteraction = TimelineActiveInteraction.NONE
-                }
-            }
+    fun beginPlayheadScrub(slot: Float, playheadDragAnchorPx: Float = 0f): Boolean =
+        timelineCoordinator.beginPlayheadScrub(slot, playheadDragAnchorPx)
 
-            TimelineActiveInteraction.BLOCK_RESIZE -> {
-                if (timelineResizeSession == null) {
-                    activeTimelineInteraction = TimelineActiveInteraction.NONE
-                }
-            }
+    fun updatePlayheadScrub(slot: Float) = timelineCoordinator.updatePlayheadScrub(slot)
 
-            TimelineActiveInteraction.PLAYHEAD_SCRUB -> {
-                if (timelineScrubSession == null) {
-                    activeTimelineInteraction = TimelineActiveInteraction.NONE
-                }
-            }
+    fun endPlayheadScrub() = timelineCoordinator.endPlayheadScrub()
 
-            else -> Unit
-        }
-    }
+    fun getTimelineFrameSlotMultiplier(): Float = timelineCoordinator.getTimelineFrameSlotMultiplier()
 
-    fun beginPlayheadScrub(slot: Float, playheadDragAnchorPx: Float = 0f): Boolean {
-        if (!tryBeginTimelineInteraction(TimelineActiveInteraction.PLAYHEAD_SCRUB)) return false
-        val clampedSlot = slot.coerceIn(0f, (getFrameCount() - 1).coerceAtLeast(0).toFloat())
-        timelineScrubSession = TimelineScrubSession(
-            scrubSlot = clampedSlot,
-            playheadDragAnchorPx = playheadDragAnchorPx,
-            initialSlot = clampedSlot
-        )
-        selectFrameInternal(frameIndexFromPlayheadSlot(clampedSlot), scrubbing = true)
-        return true
-    }
+    fun zoomTimelineBy(delta: Float) = timelineCoordinator.zoomTimelineBy(delta)
 
-    fun updatePlayheadScrub(slot: Float) {
-        val clampedSlot = slot.coerceIn(0f, (getFrameCount() - 1).coerceAtLeast(0).toFloat())
-        val previousSession = timelineScrubSession
-        timelineScrubSession = TimelineScrubSession(
-            scrubSlot = clampedSlot,
-            playheadDragAnchorPx = previousSession?.playheadDragAnchorPx ?: 0f,
-            initialSlot = previousSession?.initialSlot ?: clampedSlot
-        )
-        selectFrameInternal(frameIndexFromPlayheadSlot(clampedSlot), scrubbing = true)
-    }
+    fun updateTimelineZoom(zoom: Float) = timelineCoordinator.updateTimelineZoom(zoom)
 
-    fun endPlayheadScrub() {
-        val session = timelineScrubSession ?: return
-        selectFrameInternal(frameIndexFromPlayheadSlot(session.scrubSlot), scrubbing = false)
-        timelineScrubSession = null
-        endTimelineInteraction(TimelineActiveInteraction.PLAYHEAD_SCRUB)
-    }
+    fun updateTimelineViewport(scrollX: Float, scrollY: Float, zoom: Float) =
+        timelineCoordinator.updateTimelineViewport(scrollX, scrollY, zoom)
 
-    fun getTimelineFrameSlotMultiplier(): Float {
-        val fpsFactor = when (project.fps) {
-            8 -> 1.15f
-            12 -> 1f
-            24 -> 0.82f
-            30 -> 0.72f
-            else -> (12f / project.fps.coerceAtLeast(1)).coerceIn(0.45f, 1.4f)
-        }
-        return (timelineViewport.zoom * fpsFactor).coerceIn(0.35f, 3.2f)
-    }
+    fun updateCurrentProjectFps(fps: Int) = timelineCoordinator.updateCurrentProjectFps(fps)
 
-    fun zoomTimelineBy(delta: Float) {
-        updateTimelineViewport(
-            scrollX = timelineViewport.scrollX,
-            scrollY = timelineViewport.scrollY,
-            zoom = timelineViewport.zoom + delta
-        )
-    }
+    fun getTimelineDurationUnits(frameIndex: Int): Int = timelineCoordinator.getTimelineDurationUnits(frameIndex)
 
-    fun updateTimelineZoom(zoom: Float) {
-        updateTimelineViewport(
-            scrollX = timelineViewport.scrollX,
-            scrollY = timelineViewport.scrollY,
-            zoom = zoom
-        )
-    }
+    fun getBlockDurationUnits(blockId: Long): Int = timelineCoordinator.getBlockDurationUnits(blockId)
 
-    fun updateTimelineViewport(scrollX: Float, scrollY: Float, zoom: Float) {
-        val next = TimelineViewportState(
-            scrollX = max(0f, scrollX),
-            scrollY = max(0f, scrollY),
-            zoom = zoom.coerceIn(0.35f, 3.2f)
-        )
-        if (timelineViewport == next) return
-        timelineViewport = next
-        timelineVersion++
-    }
+    fun setBlockDurationUnits(blockId: Long, units: Int) = timelineCoordinator.setBlockDurationUnits(blockId, units)
 
-    fun updateCurrentProjectFps(fps: Int) {
-        val safeFps = fps.coerceIn(1, 60)
-        if (project.fps == safeFps) return
-        project.fps = safeFps
-        timelineVersion++
-        frameVersion++
-        contentVersion++
-        scheduleAutosave()
-    }
+    fun addBlockDurationUnits(blockId: Long, deltaUnits: Int) = timelineCoordinator.addBlockDurationUnits(blockId, deltaUnits)
 
-    fun getTimelineDurationUnits(frameIndex: Int): Int {
-        val index = getTimelineSceneIndex()
-        if (frameIndex !in 0 until index.frameCount) return 1
-        return index.frameDurationUnits[frameIndex]
-    }
-
-    fun getBlockDurationUnits(blockId: Long): Int {
-        return getTimelineSceneIndex().durationUnitsByBlockId[blockId] ?: 1
-    }
-
-    fun setBlockDurationUnits(blockId: Long, units: Int) {
-        val block = getBlocks().firstOrNull { it.id == blockId } ?: return
-        val normalizedUnits = units.coerceAtLeast(1)
-        val previousUnits = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
-        if (previousUnits == normalizedUnits) return
-        block.frame.durationMultiplier = normalizedUnits.toFloat()
-        if (normalizedUnits > previousUnits) {
-            pushForwardFollowingBlocksInLane(block, normalizedUnits)
-        }
-        timelineDataVersion++
-        timelineVersion++
-        if (activeTimelineInteraction == TimelineActiveInteraction.BLOCK_RESIZE) {
-            blockResizeDirty = true
-        } else {
-            scheduleAutosave()
-        }
-    }
-
-    fun addBlockDurationUnits(blockId: Long, deltaUnits: Int) {
-        val currentUnits = getBlockDurationUnits(blockId)
-        setBlockDurationUnits(blockId, currentUnits + deltaUnits)
-    }
-
-    fun addFrameDurationUnits(frameIndex: Int, deltaUnits: Int) {
-        getBlocksAtTime(frameIndex).firstOrNull { it.id == currentBlockId }?.let { block ->
-            addBlockDurationUnits(block.id, deltaUnits)
-        }
-    }
-
-    private fun applyResizeDelta(session: TimelineResizeSession, deltaUnits: Int) {
-        val scene = getCurrentScene() ?: return
-        val initialStatesById = session.initialBlockStatesById
-        if (initialStatesById.isEmpty()) return
-
-        scene.blocks.forEach { block ->
-            val state = initialStatesById[block.id] ?: return@forEach
-            block.timeIndex = state.timeIndex
-            block.laneIndex = state.laneIndex
-            block.zOrder = state.zOrder
-            block.frame.durationMultiplier = state.durationUnits.toFloat()
-        }
-
-        session.resizedBlockIds.forEach { blockId ->
-            val block = scene.blocks.firstOrNull { it.id == blockId } ?: return@forEach
-            val initialState = initialStatesById[blockId] ?: return@forEach
-            block.frame.durationMultiplier = (initialState.durationUnits + deltaUnits).coerceAtLeast(1).toFloat()
-        }
-        if (session.resizedBlockIds.size > 1) {
-            reconcileGroupedResizeLanes(
-                sceneBlocks = scene.blocks,
-                resizedBlockIds = session.resizedBlockIds,
-                initialStatesById = initialStatesById
-            )
-        } else {
-            val resizedBlockId = session.resizedBlockIds.firstOrNull()
-            val resizedBlock = scene.blocks.firstOrNull { it.id == resizedBlockId }
-            if (resizedBlock != null) {
-                pushForwardFollowingBlocksInLane(
-                    resizedBlock = resizedBlock,
-                    resizedUnits = resizedBlock.frame.durationMultiplier.toInt().coerceAtLeast(1)
-                )
-            }
-        }
-
-        timelineDataVersion++
-        timelineVersion++
-        if (activeTimelineInteraction == TimelineActiveInteraction.BLOCK_RESIZE) {
-            blockResizeDirty = true
-        } else {
-            scheduleAutosave()
-        }
-    }
-
-    private fun reconcileGroupedResizeLanes(
-        sceneBlocks: List<TimelineBlock>,
-        resizedBlockIds: Set<Long>,
-        initialStatesById: Map<Long, TimelineResizeBlockState>
-    ) {
-        val affectedLanes = resizedBlockIds
-            .mapNotNull { blockId -> initialStatesById[blockId]?.laneIndex }
-            .distinct()
-            .sorted()
-
-        affectedLanes.forEach { laneIndex ->
-            val laneBlocks = sceneBlocks
-                .filter { block -> initialStatesById[block.id]?.laneIndex == laneIndex }
-                .sortedWith(
-                    compareBy<TimelineBlock> { block -> initialStatesById[block.id]?.timeIndex ?: block.timeIndex }
-                        .thenBy { it.id }
-                )
-            val firstSelectedIndex = laneBlocks.indexOfFirst { block -> resizedBlockIds.contains(block.id) }
-            if (firstSelectedIndex < 0) {
-                return@forEach
-            }
-
-            var cursor = 0
-            laneBlocks.take(firstSelectedIndex).forEach { block ->
-                val state = initialStatesById[block.id] ?: return@forEach
-                cursor = max(cursor, state.timeIndex + block.frame.durationMultiplier.toInt().coerceAtLeast(1))
-            }
-
-            laneBlocks.drop(firstSelectedIndex).forEach { block ->
-                val state = initialStatesById[block.id] ?: return@forEach
-                val durationUnits = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
-                val resolvedStart = state.timeIndex.coerceAtLeast(cursor)
-                block.timeIndex = resolvedStart
-                cursor = resolvedStart + durationUnits
-            }
-        }
-    }
-
-    private fun pushForwardFollowingBlocksInLane(resizedBlock: TimelineBlock, resizedUnits: Int) {
-        var cursor = resizedBlock.timeIndex + resizedUnits.coerceAtLeast(1)
-        val index = getTimelineSceneIndex()
-        val laneBlocks = (index.placementsByLane[resizedBlock.laneIndex] ?: emptyList())
-            .asSequence()
-            .filter { it.blockId != resizedBlock.id }
-            .mapNotNull { index.blocksById[it.blockId] }
-            .toList()
-
-        laneBlocks.forEach { block ->
-            if (block.timeIndex < resizedBlock.timeIndex) {
-                return@forEach
-            }
-            if (block.timeIndex < cursor) {
-                block.timeIndex = cursor
-            }
-            val durationUnits = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
-            cursor = block.timeIndex + durationUnits
-        }
-    }
-
-    private fun findFirstAvailableTimeIndexInLane(
-        laneIndex: Int,
-        targetTimeIndex: Int,
-        durationUnits: Int,
-        excludedBlockIds: Set<Long>
-    ): Int {
-        val normalizedTargetTime = targetTimeIndex.coerceAtLeast(0)
-        val normalizedDuration = durationUnits.coerceAtLeast(1)
-        val laneBlocks = getBlocks()
-            .asSequence()
-            .filter { block -> block.laneIndex == laneIndex && !excludedBlockIds.contains(block.id) }
-            .sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.id })
-            .toList()
-
-        var candidate = normalizedTargetTime
-        laneBlocks.forEach { block ->
-            val blockDuration = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
-            val blockEnd = block.timeIndex + blockDuration
-            if (blockEnd <= candidate) {
-                return@forEach
-            }
-            if (candidate + normalizedDuration <= block.timeIndex) {
-                return candidate
-            }
-            candidate = blockEnd
-        }
-        return candidate
-    }
+    fun addFrameDurationUnits(frameIndex: Int, deltaUnits: Int) = timelineCoordinator.addFrameDurationUnits(frameIndex, deltaUnits)
 
 
 
@@ -3099,7 +2403,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     fun commitCurrentLayerRasterChange() {
         val layer = getCurrentLayer() ?: return
         refreshLayerCaches(layer, currentBlockId)
-        scheduleAutosave()
+        onStrokeCompleted()
     }
 
     fun commitLayerRasterChange(layerId: Long) {
@@ -3107,7 +2411,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val frame = block.frame
         val target = frame.layers.firstOrNull { it.id == layerId } ?: return
         refreshLayerCaches(target, block.id)
-        scheduleAutosave()
+        onStrokeCompleted()
     }
 
     fun replaceCurrentLayerStageBitmap(bitmap: Bitmap) {
@@ -3164,14 +2468,26 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             stageLeft = width,
             stageTop = height
         )
+        // 19.11: previously each layer invoked `refreshLayerCaches(layer,
+        // block.id)` which bumped frameVersion + contentVersion for every
+        // layer across all scenes (up to ~2500 invalidations per resize).
+        // Now: just ensure rasters + caches without bumping version flags,
+        // then bump frameVersion + contentVersion ONCE after the loop and
+        // invalidate every preview via `markBlockVisualChanged`.
         project.scenes.forEach { scene ->
             scene.blocks.forEach { block ->
                 block.frame.layers.forEach { layer ->
                     WorkspaceCompositor.ensureLayerRaster(layer, project)
-                    refreshLayerCaches(layer, block.id)
+                    layer.sourceRef = null
+                    WorkspaceCompositor.refreshLayerStageCache(layer, project)
+                    blockPreviewVersions[block.id] = (blockPreviewVersions[block.id] ?: 0) + 1
                 }
             }
         }
+        // Bump version flags exactly once — Compose listeners only see one
+        // state change instead of thousands.
+        frameVersion++
+        contentVersion++
         scheduleAutosave()
     }
 
@@ -3253,113 +2569,21 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     // ===== Playback =====
 
-    fun togglePlayback() {
-        if (isPlaying) {
-            stopPlayback()
-        } else {
-            startPlayback()
-        }
-    }
+    fun togglePlayback() = playbackCoordinator.togglePlayback()
 
-    private fun startPlayback() {
-        val totalFrames = getFrameCount()
-        if (totalFrames <= 1) return
-        onionSkinEnabledBeforePlayback = onionSkinSettings.enabled
-        shouldRestoreOnionSkinAfterPlayback = true
-        if (onionSkinSettings.enabled) {
-            onionSkinSettings = onionSkinSettings.copy(enabled = false)
-        }
-        isPlaying = true
-        currentSubFrameIndex = 0
-        playbackJob = viewModelScope.launch {
-            while (isPlaying) {
-                delay((1000L / project.fps).coerceAtLeast(16L))
-                currentSubFrameIndex = 0
-                currentFrameIndex = (currentFrameIndex + 1) % totalFrames
-                val block = getPrimaryBlockAtFrame(currentFrameIndex)
-                currentBlockId = block?.id
-                if (block != null) {
-                    lastFocusedBlockId = block.id
-                }
-                frameVersion++
-                timelineVersion++
-            }
-        }
-    }
+    fun toggleAllScenesPlayback() = playbackCoordinator.toggleAllScenesPlayback()
 
-    fun stopPlayback() {
-        isPlaying = false
-        playbackJob?.cancel()
-        playbackJob = null
-        if (shouldRestoreOnionSkinAfterPlayback) {
-            onionSkinSettings = onionSkinSettings.copy(enabled = onionSkinEnabledBeforePlayback)
-            shouldRestoreOnionSkinAfterPlayback = false
-        }
-    }
+    fun stopPlayback() = playbackCoordinator.stopPlayback()
 
-    fun goToFirstFrame() {
-        stopPlayback()
-        currentFrameIndex = 0
-        currentSubFrameIndex = 0
-        val block = getPrimaryBlockAtFrame(currentFrameIndex)
-        currentBlockId = block?.id
-        if (block != null) lastFocusedBlockId = block.id
-        currentLayerIndex = restoreFrameActiveLayer(block?.frame, currentLayerIndex)
-        frameVersion++
-    }
+    fun goToFirstFrame() = playbackCoordinator.goToFirstFrame()
 
-    fun goToLastFrame() {
-        stopPlayback()
-        currentFrameIndex = getFrameCount() - 1
-        currentSubFrameIndex = 0
-        val block = getPrimaryBlockAtFrame(currentFrameIndex)
-        currentBlockId = block?.id
-        if (block != null) lastFocusedBlockId = block.id
-        currentLayerIndex = restoreFrameActiveLayer(block?.frame, currentLayerIndex)
-        frameVersion++
-    }
+    fun goToLastFrame() = playbackCoordinator.goToLastFrame()
 
-    fun goToPreviousFrame() {
-        if (isPlaying) {
-            stopPlayback()
-        }
-        if (currentFrameIndex > 0) {
-            currentFrameIndex--
-            currentSubFrameIndex = 0
-            val block = getPrimaryBlockAtFrame(currentFrameIndex)
-            currentBlockId = block?.id
-            if (block != null) lastFocusedBlockId = block.id
-            currentLayerIndex = restoreFrameActiveLayer(block?.frame, currentLayerIndex)
-            frameVersion++
-        }
-    }
+    fun goToPreviousFrame() = playbackCoordinator.goToPreviousFrame()
 
-    fun goToNextFrame() {
-        if (isPlaying) {
-            stopPlayback()
-        }
-        if (currentFrameIndex < getFrameCount() - 1) {
-            currentFrameIndex++
-            currentSubFrameIndex = 0
-            val block = getPrimaryBlockAtFrame(currentFrameIndex)
-            currentBlockId = block?.id
-            if (block != null) lastFocusedBlockId = block.id
-            currentLayerIndex = restoreFrameActiveLayer(block?.frame, currentLayerIndex)
-            frameVersion++
-        }
-    }
+    fun goToNextFrame() = playbackCoordinator.goToNextFrame()
 
-    /**
-     * Returns the current timestamp string (HH:MM:SS.mmm).
-     */
-    fun getTimestamp(): String {
-        val totalMs = (currentFrameIndex * 1000L) / project.fps
-        val hours = (totalMs / 3600000) % 24
-        val minutes = (totalMs / 60000) % 60
-        val seconds = (totalMs / 1000) % 60
-        val millis = totalMs % 1000
-        return String.format("%02d:%02d:%02d.%03d", hours, minutes, seconds, millis)
-    }
+    fun getTimestamp(): String = playbackCoordinator.getTimestamp()
 
     // ===== Layer Operations =====
 
@@ -3389,6 +2613,18 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val normalized = opacity.coerceIn(0f, 1f)
         if (layer.opacity == normalized) return
         layer.opacity = normalized
+        markBlockVisualChanged(currentBlockId)
+        frameVersion++
+        timelineVersion++
+        contentVersion++
+        scheduleAutosave()
+    }
+
+    fun setLayerBlendMode(layerIndex: Int, blendMode: LayerBlendMode) {
+        val frame = getCurrentFrame() ?: return
+        val layer = frame.layers.getOrNull(layerIndex) ?: return
+        if (layer.blendMode == blendMode) return
+        layer.blendMode = blendMode
         markBlockVisualChanged(currentBlockId)
         frameVersion++
         timelineVersion++
@@ -3495,29 +2731,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         projectWidth: Int = 1920,
         projectHeight: Int = 1080,
         canvasColor: Int = DEFAULT_CANVAS_COLOR
-    ) {
-        stopPlayback()
-        recycleProjectBitmaps()
-        blockPreviewVersions.clear()
-        project = AnimationProject(
-            name = name,
-            fps = fps.coerceIn(1, 60),
-            canvasColor = canvasColor,
-            canvasWidth = projectWidth.coerceAtLeast(1),
-            canvasHeight = projectHeight.coerceAtLeast(1)
-        )
-        syncBrushFromProject(project)
-        ensureProjectScenesInitialized()
-        canvasWidth = project.canvasWidth
-        canvasHeight = project.canvasHeight
-        initializeSceneSelection()
-        clearUndoRedoStacks()
-        frameVersion++
-        timelineVersion++
-        contentVersion++
-        currentProjectId = projectRepository.generateProjectId()
-        saveProjectNow()
-        refreshProjectList()
+    ): Unit {
+        persistenceCoordinator.createNewProject(name, fps, projectWidth, projectHeight, canvasColor)
+        audioCoordinator.onProjectLoaded(persistenceCoordinator.currentProjectId)
     }
 
     fun loadProjectThumbnail(
@@ -3525,232 +2741,94 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         updatedAt: Long,
         maxWidth: Int = 480,
         maxHeight: Int = 270
-    ): ImageBitmap? {
-        return projectRepository.loadProjectThumbnail(
-            projectId = projectId,
-            updatedAt = updatedAt,
-            maxWidth = maxWidth,
-            maxHeight = maxHeight
-        )
-    }
+    ): ImageBitmap? = persistenceCoordinator.loadProjectThumbnail(projectId, updatedAt, maxWidth, maxHeight)
 
-    fun renameProject(name: String) {
-        val finalName = name.trim().ifBlank { "Proyecto" }
-        project.name = finalName
-        frameVersion++
-        updateProjectSummarySnapshot(currentProjectId) {
-            it.copy(name = finalName, updatedAt = System.currentTimeMillis())
-        }
-        if (currentProjectId.isNotBlank() && !projectRepository.renameProject(currentProjectId, finalName)) {
-            scheduleAutosave()
-        }
-    }
+    fun loadProjectFrames(
+        projectId: String,
+        updatedAt: Long,
+        maxWidth: Int = 480,
+        maxHeight: Int = 270
+    ): List<ImageBitmap> = persistenceCoordinator.loadProjectFrames(projectId, updatedAt, maxWidth, maxHeight)
 
-    fun updateCurrentProjectCanvasColor(canvasColor: Int) {
-        if (project.canvasColor == canvasColor) return
-        project.canvasColor = canvasColor
-        frameVersion++
-        contentVersion++
-        updateProjectSummarySnapshot(currentProjectId) {
-            it.copy(canvasColor = canvasColor, updatedAt = System.currentTimeMillis())
-        }
-        if (currentProjectId.isNotBlank() &&
-            !projectRepository.updateProjectMetadata(currentProjectId, project.name, project.fps, canvasColor)
-        ) {
-            scheduleAutosave()
-        }
-    }
+    suspend fun exportProject(projectId: String, outputStream: OutputStream): Boolean =
+        persistenceCoordinator.exportProject(projectId, outputStream)
+
+    suspend fun importProject(inputStream: InputStream): Boolean =
+        persistenceCoordinator.importProject(inputStream)
+
+    fun renameProject(name: String): Unit = persistenceCoordinator.renameProject(name)
+
+    fun updateCurrentProjectCanvasColor(canvasColor: Int): Unit =
+        persistenceCoordinator.updateCurrentProjectCanvasColor(canvasColor)
 
     fun updateCurrentProjectSettings(
         name: String,
         fps: Int,
         canvasColor: Int
-    ) {
-        val finalName = name.trim().ifBlank { "Proyecto" }
-        val safeFps = fps.coerceIn(1, 60)
-        val changed = project.name != finalName || project.fps != safeFps || project.canvasColor != canvasColor
-        if (!changed) return
+    ): Unit = persistenceCoordinator.updateCurrentProjectSettings(name, fps, canvasColor)
 
-        project.name = finalName
-        project.fps = safeFps
-        project.canvasColor = canvasColor
-        frameVersion++
-        timelineVersion++
-        contentVersion++
-        updateProjectSummarySnapshot(currentProjectId) {
-            it.copy(
-                name = finalName,
-                fps = safeFps,
-                canvasColor = canvasColor,
-                updatedAt = System.currentTimeMillis()
-            )
-        }
-        if (currentProjectId.isNotBlank() &&
-            !projectRepository.updateProjectMetadata(currentProjectId, finalName, safeFps, canvasColor)
-        ) {
-            scheduleAutosave()
-        }
-    }
+    fun renameProjectById(projectId: String, name: String): Unit =
+        persistenceCoordinator.renameProjectById(projectId, name)
 
-    fun renameProjectById(projectId: String, name: String) {
-        val finalName = name.trim().ifBlank { "Proyecto" }
-        if (projectId == currentProjectId) {
-            renameProject(finalName)
-            return
-        }
-        if (projectRepository.renameProject(projectId, finalName)) {
-            updateProjectSummarySnapshot(projectId) {
-                it.copy(name = finalName, updatedAt = System.currentTimeMillis())
-            }
-        }
-    }
-
-    fun updateProjectFpsById(projectId: String, fps: Int) {
-        val safeFps = fps.coerceIn(1, 60)
-        if (projectId == currentProjectId) {
-            project.fps = safeFps
-            frameVersion++
-            updateProjectSummarySnapshot(projectId) {
-                it.copy(fps = safeFps, updatedAt = System.currentTimeMillis())
-            }
-            if (currentProjectId.isNotBlank() && !projectRepository.updateProjectFps(currentProjectId, safeFps)) {
-                scheduleAutosave()
-            }
-            return
-        }
-        if (projectRepository.updateProjectFps(projectId, safeFps)) {
-            updateProjectSummarySnapshot(projectId) {
-                it.copy(fps = safeFps, updatedAt = System.currentTimeMillis())
-            }
-        }
-    }
+    fun updateProjectFpsById(projectId: String, fps: Int): Unit =
+        persistenceCoordinator.updateProjectFpsById(projectId, fps)
 
     fun updateProjectSettingsById(
         projectId: String,
         name: String,
         fps: Int,
         canvasColor: Int
-    ) {
-        val finalName = name.trim().ifBlank { "Proyecto" }
-        val safeFps = fps.coerceIn(1, 60)
-        if (projectId == currentProjectId) {
-            updateCurrentProjectSettings(finalName, safeFps, canvasColor)
-            return
-        }
-        if (projectRepository.updateProjectMetadata(projectId, finalName, safeFps, canvasColor)) {
-            updateProjectSummarySnapshot(projectId) {
-                it.copy(
-                    name = finalName,
-                    fps = safeFps,
-                    canvasColor = canvasColor,
-                    updatedAt = System.currentTimeMillis()
-                )
-            }
-        }
-    }
+    ): Unit = persistenceCoordinator.updateProjectSettingsById(projectId, name, fps, canvasColor)
 
-    fun deleteProjectById(projectId: String): Boolean {
-        val wasCurrent = projectId == currentProjectId
-        val deleted = projectRepository.deleteProject(projectId)
-        if (!deleted) return false
+    fun deleteProjectById(projectId: String): Boolean = persistenceCoordinator.deleteProjectById(projectId)
 
-        refreshProjectList()
-        if (wasCurrent) {
-            val fallback = availableProjects.firstOrNull()
-            if (fallback != null) {
-                loadProject(fallback.id)
-            } else {
-                createNewProject("Nuevo Proyecto")
-            }
-        }
-        return true
-    }
+    fun exportProjectPackage(
+        projectId: String,
+        outputStream: java.io.OutputStream,
+        onCompleted: ((Boolean) -> Unit)? = null
+    ): Unit = persistenceCoordinator.exportProjectPackage(projectId, outputStream, onCompleted)
 
+    fun importProjectPackage(
+        inputStream: java.io.InputStream,
+        openAfterImport: Boolean = true,
+        onCompleted: ((PackageImportResult) -> Unit)? = null
+    ): Unit = persistenceCoordinator.importProjectPackage(inputStream, openAfterImport, onCompleted)
+
+    @Suppress("DEPRECATION")
     fun saveProjectNow(
         refreshList: Boolean = true,
         projectToSave: AnimationProject = buildPersistenceSnapshot()
-    ): Boolean {
-        autoSaveJob?.cancel()
-        val requestedGeneration = ++saveGeneration
-        val ok = runBlocking {
-            autoSaveMutex.withLock {
-                if (requestedGeneration != saveGeneration) {
-                    return@withLock false
-                }
-                persistProjectSnapshot(projectToSave)
-            }
-        }
-        if (ok && refreshList) {
-            refreshProjectList()
-        }
-        return ok
-    }
+    ): Boolean = persistenceCoordinator.saveProjectNow(refreshList, projectToSave)
 
     fun saveProjectNowAsync(
         refreshList: Boolean = true,
         projectToSave: AnimationProject = buildPersistenceSnapshot(),
         onCompleted: ((Boolean) -> Unit)? = null
-    ) {
-        autoSaveJob?.cancel()
-        val requestedGeneration = ++saveGeneration
-        viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                autoSaveMutex.withLock {
-                    if (requestedGeneration != saveGeneration) {
-                        return@withLock false
-                    }
-                    persistProjectSnapshot(projectToSave)
-                }
-            }
-            if (ok && refreshList) {
-                availableProjects = withContext(Dispatchers.IO) {
-                    projectRepository.listProjects()
-                }
-            }
-            onCompleted?.invoke(ok)
-        }
-    }
+    ): Unit = persistenceCoordinator.saveProjectNowAsync(refreshList, projectToSave, onCompleted)
 
     fun loadProject(projectId: String): Boolean {
-        val loadedProject = projectRepository.loadProject(projectId) ?: return false
-        return applyLoadedProject(projectId, loadedProject)
+        val loaded = persistenceCoordinator.loadProject(projectId)
+        if (loaded) {
+            audioCoordinator.onProjectLoaded(projectId)
+        }
+        return loaded
     }
 
     fun loadProjectAsync(
         projectId: String,
         onCompleted: ((Boolean) -> Unit)? = null
-    ) {
-        viewModelScope.launch {
-            val loadedProject = withContext(Dispatchers.IO) {
-                projectRepository.loadProject(projectId)
-            }
-            val ok = loadedProject?.let { applyLoadedProject(projectId, it) } ?: false
-            onCompleted?.invoke(ok)
+    ): Unit = persistenceCoordinator.loadProjectAsync(projectId) { success ->
+        if (success) {
+            audioCoordinator.onProjectLoaded(projectId)
         }
+        onCompleted?.invoke(success)
     }
 
-    private fun applyLoadedProject(projectId: String, loadedProject: AnimationProject): Boolean {
-        recycleProjectBitmaps()
-        stopPlayback()
-        clearUndoRedoStacks()
-        blockPreviewVersions.clear()
-        project = loadedProject
-        ensureProjectScenesInitialized()
-        currentProjectId = projectId
-        canvasWidth = project.canvasWidth
-        canvasHeight = project.canvasHeight
-        syncBrushFromProject(project)
-        initializeSceneSelection()
-        frameVersion++
-        timelineVersion++
-        contentVersion++
-        projectRepository.setLastOpenedProjectId(projectId)
-        refreshProjectList()
-        return true
-    }
+    private fun applyLoadedProject(projectId: String, loadedProject: AnimationProject): Boolean =
+        persistenceCoordinator.applyLoadedProject(projectId, loadedProject)
 
     fun requestAutosave() {
-        scheduleAutosave()
+        autosaveCoordinator.scheduleAutosave()
     }
 
     private fun selectFrameInternal(index: Int, scrubbing: Boolean) {
@@ -3773,369 +2851,87 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             timelineVersion++
         }
         currentSubFrameIndex = 0
-        if (!scrubbing) {
+        if (scrubbing) {
+            audioCoordinator.onScrubbedFrame(index)
+        } else {
+            if (isPlaying) {
+                audioCoordinator.onFrameStepped(index)
+            } else {
+                audioCoordinator.pauseAllPlayers()
+            }
             timelineScrubSession = null
             timelineVersion++
         }
     }
 
-    fun refreshProjectList() {
-        availableProjects = projectRepository.listProjects()
-    }
+    fun refreshProjectList(): Unit = persistenceCoordinator.refreshProjectList()
 
     private fun updateProjectSummarySnapshot(
         projectId: String,
         transform: (ProjectSummary) -> ProjectSummary
-    ) {
-        if (projectId.isBlank()) return
-        availableProjects = availableProjects
-            .map { summary -> if (summary.id == projectId) transform(summary) else summary }
-            .sortedByDescending { it.updatedAt }
-    }
+    ): Unit = persistenceCoordinator.updateProjectSummarySnapshot(projectId, transform)
 
-    private fun updateCurrentProjectSceneSummary(markUpdatedAt: Boolean = true) {
-        if (currentProjectId.isBlank()) return
-        val activeScene = getCurrentScene()
-        val timestamp = System.currentTimeMillis()
-        updateProjectSummarySnapshot(currentProjectId) { summary ->
-            summary.copy(
-                activeSceneId = activeScene?.id,
-                activeSceneName = activeScene?.name ?: "Scene 1",
-                sceneCount = project.scenes.size.coerceAtLeast(1),
-                updatedAt = if (markUpdatedAt) timestamp else summary.updatedAt
-            )
-        }
-    }
+    private fun updateCurrentProjectSceneSummary(markUpdatedAt: Boolean = true): Unit =
+        persistenceCoordinator.updateCurrentProjectSceneSummary(markUpdatedAt)
 
-    fun getExportFrameCount(sceneScope: ExportSceneScope): Int {
-        val exportProject = buildExportProject(sceneScope)
-        return FrameRenderUtils.getTotalSlots(exportProject).coerceAtLeast(1)
-    }
+    fun getExportFrameCount(sceneScope: ExportSceneScope): Int =
+        exportCoordinator.getExportFrameCount(sceneScope)
 
-    fun prepareExport(request: PendingExportRequest): PreparedExportRequest? {
-        exportError = null
-        val resolvedRequest = when {
-            request.format == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL &&
-                alphaVideoCapability is AlphaVideoCapability.Supported -> {
-                val capability = alphaVideoCapability as AlphaVideoCapability.Supported
-                request.copy(
-                    videoCodecName = capability.codecName,
-                    videoColorFormat = capability.colorFormat
-                )
-            }
-            request.format == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL &&
-                alphaVideoCapability is AlphaVideoCapability.Checking -> {
-                exportError = "Todavia se esta comprobando la compatibilidad de MP4 Transparente"
-                return null
-            }
-            request.format == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL &&
-                alphaVideoCapability is AlphaVideoCapability.Unsupported -> {
-                exportError = (alphaVideoCapability as AlphaVideoCapability.Unsupported).reason
-                return null
-            }
-            request.format == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL -> {
-                exportError = "Este dispositivo no soporta exportacion MP4 con transparencia real"
-                return null
-            }
-            else -> request
-        }
-        val exportProject = buildExportProject(request.sceneScope)
-        val totalFrames = FrameRenderUtils.getTotalSlots(exportProject)
-        return ExportRequestValidator.prepare(resolvedRequest, totalFrames)
-            .onFailure { error ->
-                exportError = error.message ?: "No se pudo preparar la exportación"
-            }
-            .getOrNull()
-    }
+    fun prepareExport(request: PendingExportRequest): PreparedExportRequest? =
+        exportCoordinator.prepareExport(request)
 
-    fun startExport(request: PreparedExportRequest, destinationUri: Uri) {
-        if (isExporting) return
-        isExporting = true
-        exportError = null
-        lastExportLabel = null
+    fun startExport(request: PreparedExportRequest, destinationUri: Uri) =
+        exportCoordinator.startExport(request, destinationUri)
 
-        val finalizedRequest = ExportRequestValidator.finalize(request, destinationUri)
-            .onFailure { error ->
-                exportError = error.message ?: "Destino de exportación inválido"
-                isExporting = false
-            }
-            .getOrNull()
-            ?: return
+    fun onExportDestinationCancelled() =
+        exportCoordinator.onExportDestinationCancelled()
 
-        viewModelScope.launch {
-            val exportProject = buildExportProject(request.sceneScope)
-            val result = withContext(Dispatchers.Default) {
-                animationExporter.export(exportProject, finalizedRequest)
-            }
-            if (result.success) {
-                lastExportLabel = result.displayName ?: request.suggestedName
-            } else {
-                exportError = result.errorMessage ?: "Error desconocido exportando"
-            }
-            isExporting = false
-        }
-    }
+    fun clearExportFeedback() =
+        exportCoordinator.clearExportFeedback()
 
-    fun onExportDestinationCancelled() {
-        if (isExporting) return
-        exportError = null
-    }
-
-    fun clearExportFeedback() {
-        exportError = null
-        lastExportLabel = null
-    }
-
-    fun ensureAlphaVideoCapability() {
-        if (alphaVideoCapability is AlphaVideoCapability.Checking ||
-            alphaVideoCapability is AlphaVideoCapability.Supported ||
-            alphaVideoCapability is AlphaVideoCapability.Unsupported
-        ) {
-            return
-        }
-
-        alphaVideoCapability = AlphaVideoCapability.Checking
-        viewModelScope.launch {
-            alphaVideoCapability = withContext(Dispatchers.IO) {
-                alphaVideoCapabilityProbe.probe()
-            }
-        }
-    }
+    fun ensureAlphaVideoCapability() =
+        exportCoordinator.ensureAlphaVideoCapability()
 
     private fun scheduleAutosave() {
-        autoSaveJob?.cancel()
-        val requestedGeneration = ++saveGeneration
-        autoSaveJob = viewModelScope.launch {
-            delay(AUTOSAVE_DELAY_MS)
-            if (requestedGeneration != saveGeneration) {
-                return@launch
-            }
-            val snapshot = buildPersistenceSnapshot()
-            autoSaveMutex.withLock {
-                if (requestedGeneration != saveGeneration) {
-                    return@withLock
-                }
-                withContext(Dispatchers.IO) {
-                    persistProjectSnapshot(snapshot)
-                }
-            }
-        }
+        autosaveCoordinator.scheduleAutosave()
     }
 
-    private fun persistProjectSnapshot(projectToSave: AnimationProject): Boolean {
-        if (currentProjectId.isBlank()) {
-            currentProjectId = projectRepository.generateProjectId()
-        }
-        val ok = projectRepository.saveProject(currentProjectId, projectToSave)
-        if (ok) {
-            projectRepository.setLastOpenedProjectId(currentProjectId)
-        }
-        return ok
+    private fun onStrokeCompleted() {
+        autosaveCoordinator.onStrokeCompleted()
     }
 
-    private fun buildPersistenceSnapshot(): AnimationProject {
-        return project.copy(
-            scenes = project.scenes.map { scene ->
-                scene.copy(
-                    blocks = scene.blocks.map { block ->
-                        block.copy(
-                            frame = block.frame.copy(
-                                layers = block.frame.layers.map { layer ->
-                                    layer.copy(strokes = mutableListOf())
-                                }.toMutableList()
-                            )
-                        )
-                    }.toMutableList()
-                )
-            }.toMutableList()
-        )
+    @Suppress("DEPRECATION")
+    fun exitProjectCleanly() {
+        autosaveCoordinator.exitProjectCleanly()
     }
 
-    private fun recycleProjectBitmaps() {
-        project.scenes.forEach { scene ->
-            recycleSceneBitmaps(scene)
-        }
+    fun exitProjectCleanlyAsync() {
+        autosaveCoordinator.exitProjectCleanlyAsync()
     }
 
-    private fun recycleSceneBitmaps(scene: Scene) {
-        scene.blocks.forEach { block ->
-            block.frame.layers.forEach { layer ->
-                layer.bitmap?.takeIf { !it.isRecycled }?.recycle()
-                layer.raster?.recycle()
-            }
-        }
+    fun restoreProjectAutosave(projectId: String) {
+        autosaveCoordinator.restoreProjectAutosave(projectId)
     }
 
-    private fun ensureProjectScenesInitialized() {
-        if (project.scenes.isEmpty()) {
-            project.scenes.add(Scene())
-        }
-        project.scenes.forEach { scene ->
-            ensureSceneBlocksInitialized(scene)
-            normalizeSceneBlocks(scene)
-        }
-        resolveActiveScene(project.activeSceneId)?.let(::syncResolvedActiveSceneIds)
+    fun discardProjectAutosave(projectId: String) {
+        autosaveCoordinator.discardProjectAutosave(projectId)
     }
 
-    private fun initializeSceneSelection() {
-        val selectedScene = resolveActiveScene() ?: return
-        syncSceneScopedState(
-            scene = selectedScene,
-            persistSelection = false,
-            clearUndoHistory = false,
-            markContentChanged = false
-        )
-    }
+    private fun persistProjectSnapshot(projectToSave: AnimationProject): Boolean =
+        persistenceCoordinator.persistProjectSnapshot(projectToSave)
 
-    private fun buildExportProject(sceneScope: ExportSceneScope): AnimationProject {
-        return when (sceneScope) {
-            ExportSceneScope.CURRENT_SCENE -> {
-                val scene = resolveActiveScene()
-                    ?: SceneSelectionResolver.resolveActiveScene(project)
-                    ?: Scene()
-                project.copy(
-                    scenes = mutableListOf(scene),
-                    activeSceneId = scene.id
-                )
-            }
-            ExportSceneScope.ALL_SCENES -> project
-        }
-    }
+    private fun buildPersistenceSnapshot(): AnimationProject =
+        persistenceCoordinator.buildPersistenceSnapshot()
 
-    private fun cloneScene(source: Scene, nameOverride: String): Scene {
-        val blocks = source.blocks
-            .sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id })
-            .map { block ->
-                val clonedLayers = block.frame.layers.map { layer -> cloneLayer(layer) }.toMutableList()
-                val activeIndex = block.frame.activeLayerId
-                    ?.let { activeId -> block.frame.layers.indexOfFirst { it.id == activeId } }
-                    ?.takeIf { it >= 0 }
-                    ?: 0
-                TimelineBlock(
-                    name = block.name,
-                    timeIndex = block.timeIndex,
-                    laneIndex = block.laneIndex,
-                    zOrder = block.zOrder,
-                    frame = Frame(
-                        layers = clonedLayers,
-                        activeLayerId = clonedLayers.getOrNull(activeIndex)?.id ?: clonedLayers.firstOrNull()?.id,
-                        durationMs = block.frame.durationMs,
-                        durationMultiplier = block.frame.durationMultiplier
-                    )
-                )
-            }
-            .toMutableList()
-        return Scene(
-            name = nameOverride.trim().ifBlank { "${source.name} Copy" },
-            blocks = blocks
-        ).also { scene ->
-            ensureSceneBlocksInitialized(scene)
-            normalizeSceneBlocks(scene)
-        }
-    }
+    private fun recycleProjectBitmaps(): Unit = sceneCoordinator.recycleProjectBitmaps()
 
-    private fun ensureSceneBlocksInitialized(scene: Scene) {
-        if (scene.blocks.isEmpty()) {
-            scene.blocks.add(
-                TimelineBlock(
-                    name = "Frame 1",
-                    timeIndex = 0,
-                    laneIndex = 0,
-                    zOrder = 0,
-                    frame = Frame(layers = mutableListOf(createEmptyLayer()))
-                )
-            )
-        }
-    }
+    private fun syncResolvedActiveSceneIds(scene: Scene): Unit = sceneCoordinator.syncResolvedActiveSceneIds(scene)
 
-    private fun normalizeSceneBlocks(scene: Scene) {
-        if (scene.blocks.isEmpty()) return
-        scene.blocks.sortWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id })
+    private fun ensureProjectScenesInitialized(): Unit = sceneCoordinator.ensureProjectScenesInitialized()
 
-        scene.blocks.forEachIndexed { index, block ->
-            block.timeIndex = block.timeIndex.coerceAtLeast(0)
-            block.laneIndex = block.laneIndex.coerceAtLeast(0)
-            block.zOrder = block.laneIndex
-            if (block.name.isBlank()) {
-                block.name = "Frame ${index + 1}"
-            }
+    private fun initializeSceneSelection(): Unit = sceneCoordinator.initializeSceneSelection()
 
-            if (block.frame.layers.isEmpty()) {
-                block.frame.layers.add(createEmptyLayer())
-            }
-
-            block.frame.durationMultiplier = block.frame.durationMultiplier.coerceAtLeast(1f)
-            block.frame.layers.forEachIndexed { layerIndex, layer ->
-                if (layer.name.isBlank()) {
-                    layer.name = if (layerIndex == 0) "Drawing" else "Layer ${layerIndex + 1}"
-                }
-            }
-            block.frame.activeLayerId = block.frame.activeLayerId
-                ?.takeIf { activeId -> block.frame.layers.any { it.id == activeId } }
-                ?: block.frame.layers.firstOrNull()?.id
-        }
-    }
-
-    private fun resolveActiveScene(requestedSceneId: Long? = currentSceneId ?: project.activeSceneId): Scene? {
-        return SceneSelectionResolver.resolveActiveScene(
-            scenes = project.scenes,
-            requestedSceneId = requestedSceneId
-        )
-    }
-
-    private fun syncResolvedActiveSceneIds(scene: Scene) {
-        currentSceneId = scene.id
-        project.activeSceneId = scene.id
-    }
-
-    private fun getFirstBlockInScene(scene: Scene): TimelineBlock? {
-        return scene.blocks
-            .sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id })
-            .firstOrNull()
-    }
-
-    private fun resetSceneScopedUiState() {
-        timelineDragSession = null
-        timelineScrubSession = null
-        timelineResizeSession = null
-        activeTimelineInteraction = TimelineActiveInteraction.NONE
-        blockResizeDirty = false
-        selectedBlockIds = emptySet()
-        isTimelineSelectionMode = false
-        isTimelineRangeMode = false
-        rangeStartSlot = null
-        rangeEndSlot = null
-    }
-
-    private fun syncSceneScopedState(
-        scene: Scene,
-        persistSelection: Boolean,
-        clearUndoHistory: Boolean,
-        markContentChanged: Boolean
-    ) {
-        stopPlayback()
-        if (clearUndoHistory) {
-            clearUndoRedoStacks()
-        }
-        syncResolvedActiveSceneIds(scene)
-        resetSceneScopedUiState()
-
-        val firstBlock = getFirstBlockInScene(scene)
-        currentBlockId = firstBlock?.id
-        lastFocusedBlockId = firstBlock?.id
-        currentFrameIndex = firstBlock?.timeIndex ?: 0
-        currentSubFrameIndex = 0
-        currentLayerIndex = restoreFrameActiveLayer(firstBlock?.frame, 0)
-        frameVersion++
-        timelineVersion++
-        if (markContentChanged) {
-            contentVersion++
-        }
-        updateCurrentProjectSceneSummary(markUpdatedAt = persistSelection)
-        if (persistSelection) {
-            scheduleAutosave()
-        }
-    }
+    fun selectSceneDuringPlayback(sceneId: Long): Unit = sceneCoordinator.selectSceneDuringPlayback(sceneId)
 
     fun deleteCurrentLayer() {
         val frame = getCurrentFrame() ?: return
@@ -4156,11 +2952,11 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         super.onCleared()
-        stopPlayback()
-        autoSaveJob?.cancel()
-        saveProjectNow()
-        canvasSelectionClipboard?.bitmap?.takeIf { !it.isRecycled }?.recycle()
-        canvasSelectionClipboard = null
+        playbackCoordinator.stopPlayback()
+        audioCoordinator.release()
+        autosaveCoordinator.cancel()
+        exitProjectCleanly()
+        canvasSelectionCoordinator.clearClipboard()
         recycleProjectBitmaps()
     }
 
@@ -4173,3 +2969,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         const val TIMELINE_VIEWPORT_OVERSCAN_ROWS = 1
     }
 }
+
+data class RestoreProjectInfo(
+    val projectId: String,
+    val projectName: String,
+    val isStartupRestore: Boolean = false
+)

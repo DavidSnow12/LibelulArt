@@ -65,6 +65,28 @@ enum class ExportBackgroundMode(val label: String) {
     TRANSPARENT("Transparente")
 }
 
+/**
+ * A single audio clip destined to be mixed into the exported video.
+ *
+ * [file] is the resolved on-disk path of the audio. [startSlot] and
+ * [startOffsetMs] mirror [com.animation.libelulart.model.AudioClip]'s
+ * semantics so the mixer can align each clip to the same fps-grid as
+ * the exported video frames. [volume] (0..1) and [muted] come from
+ * the user's per-clip settings in the timeline.
+ *
+ * [peakSamples] are NOT carried here — they're a render-time concern
+ * for the UI lane and would bloat the in-memory export snapshot.
+ */
+data class AudioMixClip(
+    val file: java.io.File,
+    val startSlot: Int,
+    val startOffsetMs: Long,
+    val durationMs: Long,
+    val volume: Float,
+    val muted: Boolean,
+    val loop: Boolean
+)
+
 sealed interface ExportDestination {
     val uri: Uri
 
@@ -87,7 +109,13 @@ data class PendingExportRequest(
     val quality: ExportQualityPreset = ExportQualityPreset.MEDIUM,
     val exportAllFrames: Boolean = true,
     val rangeStart: Int = 0,
-    val rangeEnd: Int = 0
+    val rangeEnd: Int = 0,
+    val gifLoopCount: Int = 0,
+    val manualBitrate: Int? = null,
+    val outputWidth: Int? = null,
+    val outputHeight: Int? = null,
+    val audioMix: List<AudioMixClip>? = null,
+    val audioProjectIdHint: String? = null
 )
 
 data class PreparedExportRequest(
@@ -106,7 +134,13 @@ data class PreparedExportRequest(
     val rangeEnd: Int,
     val destinationKind: ExportDestinationKind,
     val suggestedName: String,
-    val mimeType: String?
+    val mimeType: String?,
+    val gifLoopCount: Int = 0,
+    val manualBitrate: Int? = null,
+    val outputWidth: Int? = null,
+    val outputHeight: Int? = null,
+    val audioMix: List<AudioMixClip>? = null,
+    val audioProjectIdHint: String? = null
 )
 
 data class ExportRequest(
@@ -124,7 +158,13 @@ data class ExportRequest(
     val rangeStart: Int,
     val rangeEnd: Int,
     val destination: ExportDestination,
-    val suggestedName: String
+    val suggestedName: String,
+    val gifLoopCount: Int = 0,
+    val manualBitrate: Int? = null,
+    val outputWidth: Int? = null,
+    val outputHeight: Int? = null,
+    val audioMix: List<AudioMixClip>? = null,
+    val audioProjectIdHint: String? = null
 )
 
 object ExportRequestValidator {
@@ -207,7 +247,13 @@ object ExportRequestValidator {
                 rangeEnd = rangeEnd,
                 destinationKind = request.format.destinationKind,
                 suggestedName = suggestedName,
-                mimeType = request.format.mimeType
+                mimeType = request.format.mimeType,
+                gifLoopCount = request.gifLoopCount.coerceAtLeast(0),
+                manualBitrate = request.manualBitrate?.coerceIn(500_000, 50_000_000),
+                outputWidth = request.outputWidth?.coerceAtLeast(1),
+                outputHeight = request.outputHeight?.coerceAtLeast(1),
+                audioMix = request.audioMix?.filter { it.file.exists() && !it.muted },
+                audioProjectIdHint = request.audioProjectIdHint
             )
         )
     }
@@ -246,7 +292,13 @@ object ExportRequestValidator {
                     rangeStart = request.rangeStart,
                     rangeEnd = request.rangeEnd,
                     destination = destination,
-                    suggestedName = request.suggestedName
+                    suggestedName = request.suggestedName,
+                    gifLoopCount = request.gifLoopCount,
+                    manualBitrate = request.manualBitrate,
+                    outputWidth = request.outputWidth,
+                    outputHeight = request.outputHeight,
+                    audioMix = request.audioMix,
+                    audioProjectIdHint = request.audioProjectIdHint
                 )
             )
         }
@@ -300,6 +352,10 @@ object ExportSettingsResolver {
         ExportQualityPreset.LOW -> 2_000_000
         ExportQualityPreset.MEDIUM -> 6_000_000
         ExportQualityPreset.HIGH -> 12_000_000
+    }
+
+    fun resolvedBitrate(preset: ExportQualityPreset, manual: Int?): Int {
+        return manual?.coerceIn(500_000, 50_000_000) ?: bitrateFor(preset)
     }
 
     fun gifScaleFor(preset: ExportQualityPreset): Float = when (preset) {

@@ -248,6 +248,8 @@ class BrushPresetRepository(context: Context) {
             put("spacing", preset.spacing.toDouble())
             put("customTexturePath", preset.customTexturePath)
             put("factoryKey", preset.factoryKey)
+            put("pressureCurveX", preset.pressureCurveX.toDouble())
+            put("pressureCurveY", preset.pressureCurveY.toDouble())
             put("createdAt", preset.createdAt)
         }
     }
@@ -282,6 +284,8 @@ class BrushPresetRepository(context: Context) {
             spacing = obj.optDouble("spacing", 0.0).toFloat(),
             customTexturePath = obj.optString("customTexturePath").takeIf { it.isNotBlank() },
             factoryKey = obj.optString("factoryKey").takeIf { it in FACTORY_PRESET_KEYS },
+            pressureCurveX = obj.optDouble("pressureCurveX", 0.5).toFloat(),
+            pressureCurveY = obj.optDouble("pressureCurveY", 0.5).toFloat(),
             createdAt = obj.optLong("createdAt", System.currentTimeMillis())
         )
     }

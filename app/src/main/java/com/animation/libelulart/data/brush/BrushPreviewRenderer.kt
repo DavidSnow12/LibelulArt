@@ -207,13 +207,15 @@ class BrushPreviewRenderer(context: Context) {
             )
         }
         canvas.drawRoundRect(bounds, corner, corner, gradientPaint)
+        
+        val insetLeft = bounds.left + bounds.width() * 0.045f
+        val insetTop = bounds.top + bounds.height() * 0.1f
+        val insetRight = bounds.right - bounds.width() * 0.045f
+        val insetBottom = bounds.bottom - bounds.height() * 0.12f
+        val washBounds = RectF(insetLeft, insetTop, insetRight, insetBottom)
+
         canvas.drawRoundRect(
-            RectF(
-                bounds.left + bounds.width() * 0.045f,
-                bounds.top + bounds.height() * 0.1f,
-                bounds.right - bounds.width() * 0.045f,
-                bounds.bottom - bounds.height() * 0.12f
-            ),
+            washBounds,
             corner * 0.7f,
             corner * 0.7f,
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -221,6 +223,23 @@ class BrushPreviewRenderer(context: Context) {
                 style = Paint.Style.FILL
             }
         )
+
+        // Draw modern grid dots texture inside the wash area
+        val texturePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(14, 255, 255, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = 1.2f
+        }
+        val step = 8f
+        var x = insetLeft + 5f
+        while (x < insetRight - 2f) {
+            var y = insetTop + 5f
+            while (y < insetBottom - 2f) {
+                canvas.drawPoint(x, y, texturePaint)
+                y += step
+            }
+            x += step
+        }
     }
 
     private fun drawFrame(
@@ -311,7 +330,10 @@ class BrushPreviewRenderer(context: Context) {
                 style = Paint.Style.FILL
             }
         )
-        val tilePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { alpha = 226 }
+        val tilePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            alpha = 226
+            colorFilter = android.graphics.PorterDuffColorFilter(accentFor(spec.family), android.graphics.PorterDuff.Mode.SRC_IN)
+        }
         val tileSize = max(bounds.width() * 0.44f, bounds.height() * 0.22f)
         var top = bounds.top + bounds.height() * 0.14f
         while (top < bounds.bottom - tileSize * 0.4f) {
@@ -373,7 +395,8 @@ class BrushPreviewRenderer(context: Context) {
                 point.y + (previewNoise(index + spec.stableId.hashCode()) - 0.5f) * bounds.height() * 0.16f,
                 bounds.height() * 0.012f,
                 Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb((28 + previewNoise(index + 49) * 42f).roundToInt(), 255, 255, 255)
+                    val accent = accentFor(spec.family)
+                    color = withAlpha(accent, (28f + previewNoise(index + 49) * 42f) / 255f)
                 }
             )
         }
@@ -400,7 +423,8 @@ class BrushPreviewRenderer(context: Context) {
             canvas.drawPath(
                 mainPath,
                 Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb((235f * spec.opacity.coerceIn(0.35f, 1f)).roundToInt(), 249, 249, 246)
+                    val accent = accentFor(spec.family)
+                    color = withAlpha(accent, 0.92f * spec.opacity.coerceIn(0.35f, 1f))
                     style = Paint.Style.STROKE
                     strokeCap = Paint.Cap.ROUND
                     strokeJoin = Paint.Join.ROUND
@@ -445,7 +469,8 @@ class BrushPreviewRenderer(context: Context) {
         canvas.drawPath(
             band,
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(235, 248, 248, 244)
+                val accent = accentFor(spec.family)
+                color = withAlpha(accent, 0.35f)
                 style = Paint.Style.FILL
             }
         )
@@ -486,7 +511,8 @@ class BrushPreviewRenderer(context: Context) {
         canvas.drawPath(
             band,
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb((230f * spec.opacity.coerceIn(0.45f, 1f)).roundToInt(), 248, 248, 244)
+                val accent = accentFor(spec.family)
+                color = withAlpha(accent, 0.42f * spec.opacity.coerceIn(0.45f, 1f))
                 style = Paint.Style.FILL
             }
         )
@@ -507,7 +533,8 @@ class BrushPreviewRenderer(context: Context) {
         )
         repeat(12) { index ->
             val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb((14 + previewNoise(index + spec.stableId.hashCode()) * 24f).roundToInt(), 230, 230, 226)
+                val accent = accentFor(spec.family)
+                color = withAlpha(accent, (14f + previewNoise(index + spec.stableId.hashCode()) * 24f) / 255f)
                 style = Paint.Style.STROKE
                 strokeWidth = 1.6f
             }
@@ -546,7 +573,10 @@ class BrushPreviewRenderer(context: Context) {
         val estimatedLength = bounds.width() * 0.76f
         val steps = (estimatedLength / stepPx).roundToInt().coerceIn(18, if (spec.previewKind == BrushPreviewKind.TOOLBAR_ICON) 34 else 72)
         val matrix = Matrix()
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            val accent = accentFor(spec.family)
+            colorFilter = android.graphics.PorterDuffColorFilter(accent, android.graphics.PorterDuff.Mode.SRC_IN)
+        }
         repeat(steps) { index ->
             val localT = index / (steps - 1f).coerceAtLeast(1f)
             val t = tStart + (tEnd - tStart) * localT

@@ -397,7 +397,7 @@ object TimelineLayoutEngine {
     }
 
     fun commitResolvedLayout(
-        blocks: MutableList<TimelineBlock>,
+        blocks: List<TimelineBlock>,
         layout: List<TimelineBlockPlacement>
     ) {
         val placements = layout.associateBy { it.blockId }

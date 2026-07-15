@@ -17,6 +17,8 @@ data class BrushPreset(
     val spacing: Float = BrushSettings().spacing,
     val customTexturePath: String? = BrushSettings().customTexturePath,
     val factoryKey: String? = null,
+    val pressureCurveX: Float = 0.5f,
+    val pressureCurveY: Float = 0.5f,
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val isFactoryPreset: Boolean
@@ -34,7 +36,9 @@ data class BrushPreset(
             smoothing = smoothing,
             shape = shape,
             spacing = spacing,
-            customTexturePath = customTexturePath
+            customTexturePath = customTexturePath,
+            pressureCurveX = pressureCurveX,
+            pressureCurveY = pressureCurveY
         )
     }
 
@@ -55,7 +59,9 @@ data class BrushPreset(
                 smoothing = settings.smoothing,
                 shape = settings.shape,
                 spacing = settings.spacing,
-                customTexturePath = settings.customTexturePath
+                customTexturePath = settings.customTexturePath,
+                pressureCurveX = settings.pressureCurveX,
+                pressureCurveY = settings.pressureCurveY
             )
         }
     }

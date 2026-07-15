@@ -115,6 +115,34 @@ object UiTestTags {
 
     fun exportDialogQuality(label: String): String = "exportDialog:quality:${label.toTagSegment()}"
 
+    // ── Layer panel ──────────────────────────────────────────────────────
+    const val LAYER_PANEL_ROOT = "layerPanel:root"
+    const val LAYER_PANEL_ADD = "layerPanel:add"
+    const val LAYER_PANEL_DUPLICATE = "layerPanel:duplicate"
+    const val LAYER_PANEL_DELETE = "layerPanel:delete"
+    const val LAYER_PANEL_MOVE_UP = "layerPanel:moveUp"
+    const val LAYER_PANEL_MOVE_DOWN = "layerPanel:moveDown"
+    const val LAYER_PANEL_COMPACT_TOGGLE = "layerPanel:compactToggle"
+    const val LAYER_PANEL_MERGE_DOWN = "layerPanel:mergeDown"
+    const val LAYER_PANEL_FLATTEN = "layerPanel:flatten"
+
+    fun layerRow(layerIndex: Int): String = "layerPanel:row:$layerIndex"
+    fun layerVisibility(layerIndex: Int): String = "layerPanel:visibility:$layerIndex"
+    fun layerOpacity(layerIndex: Int): String = "layerPanel:opacity:$layerIndex"
+    fun layerLock(layerIndex: Int): String = "layerPanel:lock:$layerIndex"
+    fun layerName(layerIndex: Int): String = "layerPanel:name:$layerIndex"
+
+    // ── Timeline markers ─────────────────────────────────────────────────
+    const val TIMELINE_MARKER_LANE = "timeline:markerLane"
+
+    fun timelineMarker(markerId: Long): String = "timeline:marker:$markerId"
+
+    // ── Audio clips (Fase 8) ──────────────────────────────────────────────
+    const val AUDIO_IMPORT_FAB = "audio:importFab"
+    const val TIMELINE_AUDIO_LANE = "timeline:audioLane"
+
+    fun timelineAudioClip(clipId: Long): String = "timeline:audioClip:$clipId"
+
     private fun String.toTagSegment(): String {
         return lowercase()
             .replace(Regex("[^a-z0-9]+"), "_")

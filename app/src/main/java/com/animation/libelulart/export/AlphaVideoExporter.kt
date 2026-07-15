@@ -32,6 +32,8 @@ class AlphaVideoExporter(private val context: Context) {
                 errorMessage = "Este dispositivo no soporta exportacion MP4 con transparencia real"
             )
 
+        val totalDurationMs = (frames.size * 1000L) / request.fps.coerceAtLeast(1)
+
         return runCatching {
             context.contentResolver.openFileDescriptor(destination.uri, "rwt")?.use { pfd ->
                 encodeFramesToFileDescriptor(
@@ -39,10 +41,12 @@ class AlphaVideoExporter(private val context: Context) {
                     codecName = codecName,
                     colorFormat = colorFormat,
                     frames = frames,
-                    requestWidth = request.width,
-                    requestHeight = request.height,
+                    requestWidth = (request.outputWidth ?: request.width),
+                    requestHeight = (request.outputHeight ?: request.height),
                     fps = request.fps,
-                    bitrate = ExportSettingsResolver.bitrateFor(request.quality)
+                    bitrate = ExportSettingsResolver.resolvedBitrate(request.quality, request.manualBitrate),
+                    audioMix = request.audioMix,
+                    totalDurationMs = totalDurationMs
                 )
             } ?: throw IllegalStateException("No se pudo abrir el archivo de destino para MP4 Transparente")
 
@@ -61,29 +65,39 @@ class AlphaVideoExporter(private val context: Context) {
         colorFormat: Int
     ): Boolean {
         val tempFile = File.createTempFile("alpha_probe", ".mp4", context.cacheDir)
-        return runCatching {
-            val frameA = createProbeFrame()
-            val frameB = createProbeFrame()
-            try {
-                tempFile.outputStream().use { output ->
-                    encodeFramesToFileDescriptor(
-                        fileDescriptor = output.fd,
-                        codecName = codecName,
-                        colorFormat = colorFormat,
-                        frames = listOf(frameA, frameB),
-                        requestWidth = PROBE_SIZE,
-                        requestHeight = PROBE_SIZE,
-                        fps = PROBE_FPS,
-                        bitrate = PROBE_BITRATE
-                    )
+        return try {
+            // BUG-18.12: tempFile is now deleted in a `finally` block that
+            // wraps the entire probe body, so any exception (process kill
+            // mid-probe notwithstanding) is guaranteed to clean up the file
+            // from cacheDir. Previously the cleanup lived on a `.also { }`
+            // chained after the runCatching, which could be skipped if the
+            // consumer process was interrupted between the two.
+            runCatching {
+                val frameA = createProbeFrame()
+                val frameB = createProbeFrame()
+                try {
+                    tempFile.outputStream().use { output ->
+                        encodeFramesToFileDescriptor(
+                            fileDescriptor = output.fd,
+                            codecName = codecName,
+                            colorFormat = colorFormat,
+                            frames = listOf(frameA, frameB),
+                            requestWidth = PROBE_SIZE,
+                            requestHeight = PROBE_SIZE,
+                            fps = PROBE_FPS,
+                            bitrate = PROBE_BITRATE,
+                            audioMix = null,
+                            totalDurationMs = (PROBE_SIZE * 1000L) / PROBE_FPS
+                        )
+                    }
+                } finally {
+                    if (!frameA.isRecycled) frameA.recycle()
+                    if (!frameB.isRecycled) frameB.recycle()
                 }
-            } finally {
-                if (!frameA.isRecycled) frameA.recycle()
-                if (!frameB.isRecycled) frameB.recycle()
-            }
 
-            AlphaVideoProbeDecoder(context).retainsTransparency(tempFile)
-        }.getOrDefault(false).also {
+                AlphaVideoProbeDecoder(context).retainsTransparency(tempFile)
+            }.getOrDefault(false)
+        } finally {
             tempFile.delete()
         }
     }
@@ -117,7 +131,9 @@ class AlphaVideoExporter(private val context: Context) {
         requestWidth: Int,
         requestHeight: Int,
         fps: Int,
-        bitrate: Int
+        bitrate: Int,
+        audioMix: List<AudioMixClip>? = null,
+        totalDurationMs: Long = 0L
     ) {
         val (width, height) = ExportSettingsResolver.normalizedEvenDimensions(requestWidth, requestHeight)
         val safeFps = fps.coerceAtLeast(1)
@@ -125,6 +141,14 @@ class AlphaVideoExporter(private val context: Context) {
         val muxer = MediaMuxer(fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         var codecStarted = false
         var muxerStarted = false
+        var videoTrackIndex = -1
+        var audioTrackIndex = -1
+
+        // Prepare the optional audio track BEFORE queuing any video input
+        // buffers — see Mp4Exporter for the rationale behind the lifecycle
+        // contract with MediaMuxer (all addTrack calls must happen before
+        // start()).
+        val audioMuxer = AudioTrackMuxer(fps = safeFps, totalDurationMs = totalDurationMs)
 
         try {
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, width, height).apply {
@@ -134,12 +158,13 @@ class AlphaVideoExporter(private val context: Context) {
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
 
+            audioTrackIndex = audioMuxer.prepare(muxer, audioMix)
+
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
             codecStarted = true
 
             val bufferInfo = MediaCodec.BufferInfo()
-            var trackIndex = -1
             var frameIndex = 0
 
             while (frameIndex < frames.size) {
@@ -170,25 +195,45 @@ class AlphaVideoExporter(private val context: Context) {
                 }
 
                 val state = drainEncoder(codec, muxer, bufferInfo)
-                if (state.newTrack != null && trackIndex < 0) {
-                    trackIndex = state.newTrack
-                    if (!muxerStarted) {
-                        muxer.start()
-                        muxerStarted = true
-                    }
+                if (state.newTrack != null && videoTrackIndex < 0) {
+                    videoTrackIndex = state.newTrack
                 }
-                if (state.hasData && muxerStarted && trackIndex >= 0) {
-                    muxer.writeSampleData(trackIndex, state.buffer!!, state.info!!)
+                if (videoTrackIndex >= 0 && audioTrackIndex >= 0 && !muxerStarted) {
+                    muxer.start()
+                    muxerStarted = true
+                    // Flush AAC packets buffered during prepare() now
+                    // that we can legally write them.
+                    audioMuxer.flushPending(muxer)
+                } else if (videoTrackIndex >= 0 && audioTrackIndex < 0 && !muxerStarted) {
+                    muxer.start()
+                    muxerStarted = true
+                }
+                if (state.hasData && muxerStarted && videoTrackIndex >= 0) {
+                    muxer.writeSampleData(videoTrackIndex, state.buffer!!, state.info!!)
                 }
             }
 
             var eosQueued = false
+            // BUG-18.7: bounded loop with idle-recovery to prevent
+            // hanging the export thread forever if the codec never
+            // returns an input buffer.
+            var eosIdleIterations = 0
             while (!eosQueued) {
+                if (eosIdleIterations > MAX_IDLE_ITERATIONS) {
+                    android.util.Log.w("AlphaVideoExporter", "EOS queue deadlock guard fired")
+                    break
+                }
                 val eosIndex = codec.dequeueInputBuffer(TIMEOUT_US)
                 if (eosIndex >= 0) {
-                    val ptsUs = frames.size * 1_000_000L / safeFps
+                    // BUG-18.9: extend the last frame's duration by one
+                    // frame interval so trailing still isn't dropped by
+                    // strict players (some decoders treat PTS-duration=0
+                    // as invisible).
+                    val ptsUs = (frames.size + 1) * 1_000_000L / safeFps
                     codec.queueInputBuffer(eosIndex, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                     eosQueued = true
+                } else {
+                    eosIdleIterations++
                 }
             }
 
@@ -196,28 +241,40 @@ class AlphaVideoExporter(private val context: Context) {
             var idleIterations = 0
             while (!done) {
                 val state = drainEncoder(codec, muxer, bufferInfo)
-                if (state.newTrack != null && trackIndex < 0) {
-                    trackIndex = state.newTrack
-                    if (!muxerStarted) {
+                if (state.newTrack != null && videoTrackIndex < 0) {
+                    videoTrackIndex = state.newTrack
+                    if (!muxerStarted && audioTrackIndex < 0) {
                         muxer.start()
                         muxerStarted = true
                     }
                 }
-                if (state.hasData && muxerStarted && trackIndex >= 0) {
-                    muxer.writeSampleData(trackIndex, state.buffer!!, state.info!!)
-                    if ((state.info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                if (videoTrackIndex >= 0 && audioTrackIndex >= 0 && !muxerStarted) {
+                    muxer.start()
+                    muxerStarted = true
+                    audioMuxer.flushPending(muxer)
+                }
+                if (state.hasData && muxerStarted && videoTrackIndex >= 0) {
+                    muxer.writeSampleData(videoTrackIndex, state.buffer!!, state.info!!)
+                    if (state.info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                         done = true
                     }
                     idleIterations = 0
                 }
                 if (state.tryAgainLater && !state.hasData) {
                     idleIterations++
-                    if (idleIterations > 300) {
+                    if (idleIterations > MAX_IDLE_ITERATIONS) {
                         throw IllegalStateException("Timeout drenando el codificador de MP4 Transparente")
                     }
                 }
             }
+
+            // After the video EOS has been drained, feed the remaining PCM to
+            // the AAC encoder and write every packet until EOS.
+            if (muxerStarted && audioTrackIndex >= 0) {
+                audioMuxer.muxAll(muxer)
+            }
         } finally {
+            audioMuxer.release()
             if (codecStarted) {
                 runCatching { codec.stop() }
             }
@@ -366,6 +423,7 @@ class AlphaVideoExporter(private val context: Context) {
 
     private companion object {
         const val TIMEOUT_US = 10_000L
+        const val MAX_IDLE_ITERATIONS = 300
         const val PROBE_SIZE = 64
         const val PROBE_FPS = 6
         const val PROBE_BITRATE = 750_000

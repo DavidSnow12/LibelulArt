@@ -26,6 +26,9 @@ import com.animation.libelulart.model.CanvasSelectionHandleLayout
 import com.animation.libelulart.model.CanvasSelectionTransformMode
 import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.TiledLayerRaster
+import com.animation.libelulart.model.LayerBlendMode
+import com.animation.libelulart.model.CompositedLayer
+import com.animation.libelulart.export.WorkspaceCompositor
 import java.util.concurrent.Executors
 import kotlin.math.atan2
 import kotlin.math.abs
@@ -84,10 +87,11 @@ class DrawingView @JvmOverloads constructor(
     private var currentLayerRaster: TiledLayerRaster? = null
     private var drawingBitmap: Bitmap? = null
     private var drawingCanvas: Canvas? = null
-    private var visibleLayersBelowCurrent: List<Pair<TiledLayerRaster, Float>> = emptyList()
-    private var visibleLayersAboveCurrent: List<Pair<TiledLayerRaster, Float>> = emptyList()
+    private var visibleLayersBelowCurrent: List<CompositedLayer> = emptyList()
+    private var visibleLayersAboveCurrent: List<CompositedLayer> = emptyList()
     private var showCurrentLayerBitmap: Boolean = true
     private var currentLayerOpacity: Float = 1f
+    private var currentLayerBlendMode: LayerBlendMode = LayerBlendMode.NORMAL
     private var currentPath = Path()
     private var currentPaint = Paint()
     private var projectCanvasWidth: Int = 0
@@ -112,6 +116,11 @@ class DrawingView @JvmOverloads constructor(
     private var brushTextureShader: BitmapShader? = null
     private val brushTextureMatrix = Matrix()
     private var currentTool: DrawingTool = DrawingTool.PEN
+    var isEyedropperActive: Boolean = false
+    var onColorPicked: ((Int) -> Unit)? = null
+    var onEyedropperFinished: (() -> Unit)? = null
+    private var pressureCurveX: Float = 0.5f
+    private var pressureCurveY: Float = 0.5f
 
     // === Viewport Matrix (the single source of truth for zoom/pan) ===
     private val viewportMatrix = Matrix()
@@ -300,6 +309,25 @@ class DrawingView @JvmOverloads constructor(
         strokeWidth = 3f
         isAntiAlias = true
     }
+
+    // 19.8: Reusable Paint instances for layer compositing in onDraw.
+    // Previously a new Paint was allocated per layer per frame (up to 3
+    // allocations x N layers x 60fps), bubbling up to ~300 allocs/sec.
+    // These paints are reconfigured with alpha/xfermode on each render and
+    // never shared across threads (DrawingView.onDraw runs on the UI thread).
+    private val layerBelowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val currentLayerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val layerAbovePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    // 19.8: Reusable Path for the selection outline drawn in onDraw.
+    // Avoids allocating a new Path and FloatArray(8) every frame while a
+    // selection is active. Rewritten in place via reset() + moveTo/lineTo.
+    private val selectionOutlinePath = Path()
+    private val selectionOutlineCorners = FloatArray(10)
+
+    // 19.8: Reusable buffer for viewportMatrix.getValues so we don't
+    // allocate a new FloatArray(9) on every onDraw invocation.
+    private val viewportMatrixValues = FloatArray(9)
 
     private data class FillResult(val rect: Rect, val bitmap: Bitmap)
 
@@ -509,7 +537,9 @@ class DrawingView @JvmOverloads constructor(
         smoothing: Float,
         brushShape: BrushShape,
         spacing: Float,
-        textureBitmap: Bitmap? = null
+        textureBitmap: Bitmap? = null,
+        pressureCurveX: Float = 0.5f,
+        pressureCurveY: Float = 0.5f
     ) {
         currentTool = tool
         brushColor = color
@@ -525,6 +555,8 @@ class DrawingView @JvmOverloads constructor(
         brushTextureShader = brushTextureBitmap?.let {
             BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         }
+        this.pressureCurveX = pressureCurveX
+        this.pressureCurveY = pressureCurveY
         updatePaint()
     }
 
@@ -555,8 +587,8 @@ class DrawingView @JvmOverloads constructor(
     }
 
     fun setVisibleLayerRasters(
-        layersBelowCurrent: List<Pair<TiledLayerRaster, Float>>,
-        layersAboveCurrent: List<Pair<TiledLayerRaster, Float>>,
+        layersBelowCurrent: List<CompositedLayer>,
+        layersAboveCurrent: List<CompositedLayer>,
         showCurrentLayer: Boolean
     ) {
         visibleLayersBelowCurrent = layersBelowCurrent
@@ -567,6 +599,11 @@ class DrawingView @JvmOverloads constructor(
 
     fun setCurrentLayerOpacity(opacity: Float) {
         currentLayerOpacity = opacity.coerceIn(0f, 1f)
+        invalidate()
+    }
+
+    fun setCurrentLayerBlendMode(blendMode: LayerBlendMode) {
+        currentLayerBlendMode = blendMode
         invalidate()
     }
 
@@ -1382,7 +1419,30 @@ class DrawingView @JvmOverloads constructor(
 
     private fun resolvePressure(event: MotionEvent): Float {
         if (!isStylusEvent(event)) return 1f
-        return event.pressure.coerceIn(0.05f, 1f)
+        val raw = event.pressure.coerceIn(0f, 1f)
+        return evaluateBezierPressure(raw, pressureCurveX, pressureCurveY).coerceIn(0.05f, 1f)
+    }
+
+    private fun evaluateBezierPressure(x: Float, ctrlX: Float, ctrlY: Float): Float {
+        val a = 1f - 2f * ctrlX
+        val b = 2f * ctrlX
+        val c = -x
+
+        val t: Float = if (kotlin.math.abs(a) < 1e-4f) {
+            if (kotlin.math.abs(b) > 1e-4f) x / b else x
+        } else {
+            val discriminant = b * b - 4f * a * c
+            if (discriminant < 0f) {
+                x
+            } else {
+                val sqrtDisc = kotlin.math.sqrt(discriminant)
+                val t1 = (-b + sqrtDisc) / (2f * a)
+                val t2 = (-b - sqrtDisc) / (2f * a)
+                if (t1 in 0f..1f) t1 else if (t2 in 0f..1f) t2 else x
+            }
+        }
+        val clampedT = t.coerceIn(0f, 1f)
+        return (1f - 2f * ctrlY) * clampedT * clampedT + 2f * ctrlY * clampedT
     }
 
     private fun smoothCoordinate(previous: Float, current: Float, amount: Float): Float {
@@ -1843,6 +1903,11 @@ class DrawingView @JvmOverloads constructor(
         fillInProgress = false
         onionSkinPrevious = emptyList()
         onionSkinNext = emptyList()
+        // BUG-18.11: shutdown the fill executor thread pool so it doesn't
+        // leak its worker thread past the View's lifetime (prevents the
+        // non-daemon worker thread from keeping the JVM alive if the
+        // View is destroyed without the host Activity also being destroyed).
+        fillExecutor.shutdownNow()
         super.onDetachedFromWindow()
     }
 
@@ -1893,20 +1958,29 @@ class DrawingView @JvmOverloads constructor(
             onionSkinNextPaint.alpha = 255
         }
 
-        visibleLayersBelowCurrent.forEach { (raster, opacity) ->
-            val paint = Paint().apply { alpha = (opacity.coerceIn(0f, 1f) * 255).toInt() }
-            raster.renderOnto(canvas, paint = paint)
+        // 19.8: reuse preallocated Paint instances instead of allocating
+        // a new Paint per layer per frame (~300 allocs/seg eliminated).
+        visibleLayersBelowCurrent.forEach { layer ->
+            layerBelowPaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255).toInt()
+            layerBelowPaint.xfermode = WorkspaceCompositor.blendModeToPorterDuffXfermode(layer.blendMode)
+            layer.raster.renderOnto(canvas, paint = layerBelowPaint)
         }
 
         if (showCurrentLayerBitmap) {
-            val paint = Paint().apply { alpha = (currentLayerOpacity.coerceIn(0f, 1f) * 255).toInt() }
-            currentLayerRaster?.renderOnto(canvas, paint = paint)
+            currentLayerPaint.alpha = (currentLayerOpacity.coerceIn(0f, 1f) * 255).toInt()
+            currentLayerPaint.xfermode = WorkspaceCompositor.blendModeToPorterDuffXfermode(currentLayerBlendMode)
+            currentLayerRaster?.renderOnto(canvas, paint = currentLayerPaint)
         }
 
-        visibleLayersAboveCurrent.forEach { (raster, opacity) ->
-            val paint = Paint().apply { alpha = (opacity.coerceIn(0f, 1f) * 255).toInt() }
-            raster.renderOnto(canvas, paint = paint)
+        visibleLayersAboveCurrent.forEach { layer ->
+            layerAbovePaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255).toInt()
+            layerAbovePaint.xfermode = WorkspaceCompositor.blendModeToPorterDuffXfermode(layer.blendMode)
+            layer.raster.renderOnto(canvas, paint = layerAbovePaint)
         }
+        // Reset xfermode for subsequent draws in the same onDraw pass
+        layerBelowPaint.xfermode = null
+        currentLayerPaint.xfermode = null
+        layerAbovePaint.xfermode = null
 
         // Lasso overlay (in viewport/bitmap space, drawn inside viewportMatrix)
         if (isSelectionToolActive() || hasSelection) {
@@ -1938,26 +2012,38 @@ class DrawingView @JvmOverloads constructor(
                 }
                 // Selection outline in bitmap space (transformed by selectionMatrix, then viewportMatrix)
                 val mappedCorners = buildSelectionCornerPointsInBitmapSpace()
-                val corners = floatArrayOf(
-                    mappedCorners[0], mappedCorners[1],
-                    mappedCorners[2], mappedCorners[3],
-                    mappedCorners[4], mappedCorners[5],
-                    mappedCorners[6], mappedCorners[7],
-                    mappedCorners[0], mappedCorners[1]
-                )
-                val outlinePath = Path().apply {
-                    moveTo(corners[0], corners[1])
-                    for (i in 1..4) lineTo(corners[i * 2], corners[i * 2 + 1])
-                    close()
+                // 19.8: reuse selectionOutlineCorners FloatArray(10) instead
+                // of allocating a new one per frame.
+                selectionOutlineCorners[0] = mappedCorners[0]
+                selectionOutlineCorners[1] = mappedCorners[1]
+                selectionOutlineCorners[2] = mappedCorners[2]
+                selectionOutlineCorners[3] = mappedCorners[3]
+                selectionOutlineCorners[4] = mappedCorners[4]
+                selectionOutlineCorners[5] = mappedCorners[5]
+                selectionOutlineCorners[6] = mappedCorners[6]
+                selectionOutlineCorners[7] = mappedCorners[7]
+                selectionOutlineCorners[8] = mappedCorners[0]
+                selectionOutlineCorners[9] = mappedCorners[1]
+                // 19.8: reuse selectionOutlinePath via reset() — no Path
+                // allocation per frame.
+                selectionOutlinePath.reset()
+                selectionOutlinePath.moveTo(selectionOutlineCorners[0], selectionOutlineCorners[1])
+                for (i in 1..4) {
+                    selectionOutlinePath.lineTo(
+                        selectionOutlineCorners[i * 2],
+                        selectionOutlineCorners[i * 2 + 1]
+                    )
                 }
-                canvas.drawPath(outlinePath, lassoFillPaint)
-                canvas.drawPath(outlinePath, lassoPaint)
+                selectionOutlinePath.close()
+                canvas.drawPath(selectionOutlinePath, lassoFillPaint)
+                canvas.drawPath(selectionOutlinePath, lassoPaint)
 
                 // Draw selection handles for the active selection tool.
                 val handles = buildSelectionHandlePointsInBitmapSpace()
                 // Keep handles visually stable across zoom levels
-                val vals = FloatArray(9); viewportMatrix.getValues(vals)
-                val vScale = vals[android.graphics.Matrix.MSCALE_X].coerceAtLeast(0.1f)
+                // 19.8: reuse viewportMatrixValues FloatArray(9)
+                viewportMatrix.getValues(viewportMatrixValues)
+                val vScale = viewportMatrixValues[android.graphics.Matrix.MSCALE_X].coerceAtLeast(0.1f)
                 val strokeW = handleStrokePaint.strokeWidth
                 handleStrokePaint.strokeWidth = strokeW / vScale
                 handles.forEach { handle ->
@@ -2067,6 +2153,20 @@ class DrawingView @JvmOverloads constructor(
         // Ignore touches in the bottom exclusion zone (timeline overlay area)
         if (excludeBottomPx > 0f && event.y > height - excludeBottomPx) {
             return false
+        }
+
+        if (isEyedropperActive) {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE) {
+                val bp = screenToBitmap(event.x, event.y)
+                val color = samplePixelColor(bp.x.toInt(), bp.y.toInt())
+                onColorPicked?.invoke(color)
+            } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                val bp = screenToBitmap(event.x, event.y)
+                val color = samplePixelColor(bp.x.toInt(), bp.y.toInt())
+                onColorPicked?.invoke(color)
+                onEyedropperFinished?.invoke()
+            }
+            return true
         }
 
         if (fillInProgress) {
@@ -2991,6 +3091,53 @@ class DrawingView @JvmOverloads constructor(
 
         bitmap.setPixels(pixels, 0, bmpW, 0, 0, bmpW, bmpH)
         return spans.isNotEmpty()
+    }
+
+    private fun samplePixelColor(tapX: Int, tapY: Int): Int {
+        // Check topmost visible layers first (visibleLayersAboveCurrent)
+        for (i in visibleLayersAboveCurrent.indices.reversed()) {
+            val layer = visibleLayersAboveCurrent[i]
+            val raster = layer.raster
+            if (tapX in 0 until raster.width && tapY in 0 until raster.height) {
+                val tile = raster.snapshot(Rect(tapX, tapY, tapX + 1, tapY + 1))
+                val pixel = tile.getPixel(0, 0)
+                tile.recycle()
+                if (android.graphics.Color.alpha(pixel) > 5) {
+                    return pixel
+                }
+            }
+        }
+
+        // Check current layer
+        if (showCurrentLayerBitmap) {
+            currentLayerRaster?.let { raster ->
+                if (tapX in 0 until raster.width && tapY in 0 until raster.height) {
+                    val tile = raster.snapshot(Rect(tapX, tapY, tapX + 1, tapY + 1))
+                    val pixel = tile.getPixel(0, 0)
+                    tile.recycle()
+                    if (android.graphics.Color.alpha(pixel) > 5) {
+                        return pixel
+                    }
+                }
+            }
+        }
+
+        // Check bottom layers
+        for (i in visibleLayersBelowCurrent.indices.reversed()) {
+            val layer = visibleLayersBelowCurrent[i]
+            val raster = layer.raster
+            if (tapX in 0 until raster.width && tapY in 0 until raster.height) {
+                val tile = raster.snapshot(Rect(tapX, tapY, tapX + 1, tapY + 1))
+                val pixel = tile.getPixel(0, 0)
+                tile.recycle()
+                if (android.graphics.Color.alpha(pixel) > 5) {
+                    return pixel
+                }
+            }
+        }
+
+        // Fallback to project canvas background color
+        return canvasBgPaint.color
     }
 
     private fun enqueueNeighborSpans(

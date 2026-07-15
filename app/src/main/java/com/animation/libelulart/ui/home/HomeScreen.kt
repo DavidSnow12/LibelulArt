@@ -28,11 +28,13 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +42,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,6 +52,7 @@ import com.animation.libelulart.data.project.ProjectSummary
 import com.animation.libelulart.ui.UiTestTags
 import com.animation.libelulart.ui.project.ProjectSettingsMode
 import com.animation.libelulart.ui.project.ProjectSettingsSheet
+import com.animation.libelulart.ui.project.RestoreDialog
 import com.animation.libelulart.ui.theme.AccentPink
 import com.animation.libelulart.ui.theme.DarkBackground
 import com.animation.libelulart.ui.theme.DarkPanel
@@ -62,6 +66,12 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
 
 @Composable
 fun HomeScreen(
@@ -69,9 +79,53 @@ fun HomeScreen(
     onOpenEditor: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var showCreateSheet by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<ProjectSummary?>(null) }
     var deleteTarget by remember { mutableStateOf<ProjectSummary?>(null) }
+
+    var exportProjectId by remember { mutableStateOf<String?>(null) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        val id = exportProjectId ?: return@rememberLauncherForActivityResult
+        if (uri != null) {
+            coroutineScope.launch {
+                val resolver = context.contentResolver
+                val success = resolver.openOutputStream(uri)?.use { out ->
+                    viewModel.exportProject(id, out)
+                } ?: false
+                if (success) {
+                    Toast.makeText(context, "Proyecto exportado con éxito", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Error al exportar proyecto", Toast.LENGTH_SHORT).show()
+                }
+                exportProjectId = null
+            }
+        } else {
+            exportProjectId = null
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val resolver = context.contentResolver
+                val success = resolver.openInputStream(uri)?.use { input ->
+                    viewModel.importProject(input)
+                } ?: false
+                if (success) {
+                    Toast.makeText(context, "Proyecto importado con éxito", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Error al importar el archivo .libelulart", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -118,6 +172,12 @@ fun HomeScreen(
                 onClick = { showCreateSheet = true }
             )
             ActionChip(
+                text = "Importar (.libelulart)",
+                testTag = "home:importProjectButton",
+                onClick = { importLauncher.launch("*/*") },
+                emphasized = false
+            )
+            ActionChip(
                 text = "Recargar",
                 testTag = UiTestTags.HOME_REFRESH_BUTTON,
                 onClick = { viewModel.refreshProjectList() },
@@ -151,12 +211,32 @@ fun HomeScreen(
                                 updatedAt = project.updatedAt
                             )
                         },
+                        loadFrames = {
+                            viewModel.loadProjectFrames(
+                                projectId = project.id,
+                                updatedAt = project.updatedAt
+                            )
+                        },
                         onOpen = {
-                            viewModel.loadProject(project.id)
-                            onOpenEditor()
+                            // 20.9: previously HomeScreen called viewModel.loadProject(project.id)
+                            // (synchronous, runs persistence on the Main thread — blocks
+                            // the UI thread for the duration of the disk read + JSON parse
+                            // + bitmap load). Now route through loadProjectAsync which
+                            // defers to persistenceCoordinator.loadProjectAsync
+                            // (Dispatchers.IO) and only advances to the editor once the
+                            // load has completed successfully.
+                            viewModel.loadProjectAsync(project.id) { success ->
+                                if (success && viewModel.pendingRestoreProjectInfo == null) {
+                                    onOpenEditor()
+                                }
+                            }
                         },
                         onEdit = { editTarget = project },
-                        onDelete = { deleteTarget = project }
+                        onDelete = { deleteTarget = project },
+                        onExport = {
+                            exportProjectId = project.id
+                            exportLauncher.launch("${project.name}.libelulart")
+                        }
                     )
                 }
             }
@@ -223,6 +303,24 @@ fun HomeScreen(
             }
         )
     }
+
+    viewModel.pendingRestoreProjectInfo?.let { info ->
+        RestoreDialog(
+            projectName = info.projectName,
+            onRestore = {
+                viewModel.restoreProjectAutosave(info.projectId)
+                if (!info.isStartupRestore) {
+                    onOpenEditor()
+                }
+            },
+            onDiscard = {
+                viewModel.discardProjectAutosave(info.projectId)
+                if (!info.isStartupRestore) {
+                    onOpenEditor()
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -255,9 +353,11 @@ private fun ProjectCard(
     project: ProjectSummary,
     isCurrent: Boolean,
     loadThumbnail: () -> ImageBitmap?,
+    loadFrames: () -> List<ImageBitmap>,
     onOpen: () -> Unit,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onExport: () -> Unit
 ) {
     var showMenu by remember(project.id) { mutableStateOf(false) }
     val date = remember(project.updatedAt) {
@@ -269,6 +369,54 @@ private fun ProjectCard(
         key2 = project.updatedAt
     ) {
         value = withContext(Dispatchers.IO) { loadThumbnail() }
+    }
+
+    val frames by produceState<List<ImageBitmap>>(
+        initialValue = emptyList(),
+        key1 = project.id,
+        key2 = project.updatedAt
+    ) {
+        value = withContext(Dispatchers.IO) { loadFrames() }
+    }
+
+    var currentFrameIndex by remember { mutableStateOf(0) }
+    // 20.10: ProjectCard preview animation now honours window focus so
+    // it stops cycling frames while the user has the app on background
+    // (or the activity is partially covered). The previous loop ran
+    // `while (true) { delay(delayMs); currentFrameIndex = (currentFrameIndex + 1) % frames.size }`
+    // unconditionally, draining battery even when the activity was paused
+    // and the user wasn't looking at the home screen.
+    val view = LocalView.current
+    var isWindowFocused by remember { mutableStateOf(view.hasWindowFocus()) }
+    DisposableEffect(view) {
+        // 20.10: window-focus listener so we suspend the preview animation
+        // when the user backgrounds the activity or the home card is
+        // obscured by a dialog. The listener lives on the ViewTreeObserver
+        // (not on View itself; android.view.View does not expose
+        // addOnWindowFocusChangeListener directly).
+        val observer = view.viewTreeObserver
+        val listener = object : android.view.ViewTreeObserver.OnWindowFocusChangeListener {
+            override fun onWindowFocusChanged(hasFocus: Boolean) {
+                isWindowFocused = hasFocus
+            }
+        }
+        observer.addOnWindowFocusChangeListener(listener)
+        onDispose {
+            // Use a fresh observer in case the view has been re-attached
+            // to a different window during the lifecycle.
+            if (!view.viewTreeObserver.isAlive) return@onDispose
+            view.viewTreeObserver.removeOnWindowFocusChangeListener(listener)
+        }
+    }
+    if (frames.size > 1) {
+        LaunchedEffect(frames, isWindowFocused) {
+            if (!isWindowFocused) return@LaunchedEffect
+            val delayMs = (1000L / project.fps).coerceIn(50L, 1000L)
+            while (true) {
+                kotlinx.coroutines.delay(delayMs)
+                currentFrameIndex = (currentFrameIndex + 1) % frames.size
+            }
+        }
     }
 
     Column(
@@ -297,9 +445,10 @@ private fun ProjectCard(
                     shape = RoundedCornerShape(18.dp)
                 )
         ) {
-            if (thumbnail != null) {
+            val displayBitmap = if (frames.isNotEmpty()) frames.getOrNull(currentFrameIndex) else thumbnail
+            if (displayBitmap != null) {
                 Image(
-                    bitmap = thumbnail!!,
+                    bitmap = displayBitmap,
                     contentDescription = "Miniatura del proyecto ${project.name}",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Fit
@@ -412,6 +561,14 @@ private fun ProjectCard(
                         onClick = {
                             showMenu = false
                             onEdit()
+                        }
+                    )
+                    DropdownMenuItem(
+                        modifier = Modifier.testTag("homeProjectExportAction_${project.id}"),
+                        text = { Text("Exportar (.libelulart)") },
+                        onClick = {
+                            showMenu = false
+                            onExport()
                         }
                     )
                     DropdownMenuItem(

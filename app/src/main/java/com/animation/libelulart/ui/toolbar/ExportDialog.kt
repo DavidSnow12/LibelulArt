@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -71,6 +73,12 @@ fun ExportDialog(
     var endFrameText by remember(selectedSceneScope, totalFrames) { mutableStateOf(totalFrames.toString()) }
     var localError by remember { mutableStateOf<String?>(null) }
     var showBackgroundColorPicker by remember { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(false) }
+    // Advanced settings state
+    var gifLoopCount by remember { mutableStateOf(0) } // 0 = infinite
+    var manualBitrateEnabled by remember { mutableStateOf(false) }
+    var bitrateSliderValue by remember { mutableStateOf(6f) } // Mbps
+    var selectedResolutionPreset by remember { mutableStateOf("Original") }
     val supportsTransparentBackground = ExportSettingsResolver.supportsTransparentBackground(selectedFormat)
     val alphaVideoCapability = viewModel.alphaVideoCapability
 
@@ -453,6 +461,96 @@ fun ExportDialog(
                     fontSize = 11.sp
                 )
 
+                // --- Advanced Settings Section ---
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showAdvanced = !showAdvanced }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Avanzado",
+                        color = AccentPink,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (showAdvanced) "▲" else "▼",
+                        color = AccentPink,
+                        fontSize = 13.sp
+                    )
+                }
+
+                AnimatedVisibility(visible = showAdvanced) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // GIF Loop Count
+                        if (selectedFormat == ExportFormat.GIF) {
+                            ExportSectionTitle("Repeticiones GIF")
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val loopPresets = listOf(0 to "Infinito", 1 to "1x", 2 to "2x", 3 to "3x", 5 to "5x", 10 to "10x")
+                                loopPresets.forEach { (count, label) ->
+                                    ExportChoiceChip(
+                                        label = label,
+                                        selected = gifLoopCount == count,
+                                        testTag = "export_gif_loop_$count",
+                                        modifier = Modifier.weight(1f)
+                                    ) { gifLoopCount = count }
+                                }
+                            }
+                        }
+
+                        // Bitrate (for MP4 and Alpha Video)
+                        if (selectedFormat == ExportFormat.MP4_H264 || selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL) {
+                            ExportSectionTitle("Bitrate")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ExportChoiceChip(
+                                    label = "Auto",
+                                    selected = !manualBitrateEnabled,
+                                    testTag = "export_bitrate_auto",
+                                    modifier = Modifier.weight(1f)
+                                ) { manualBitrateEnabled = false }
+                                ExportChoiceChip(
+                                    label = "Manual",
+                                    selected = manualBitrateEnabled,
+                                    testTag = "export_bitrate_manual",
+                                    modifier = Modifier.weight(1f)
+                                ) { manualBitrateEnabled = true }
+                            }
+                            if (manualBitrateEnabled) {
+                                Text(
+                                    text = "${bitrateSliderValue.toInt()} Mbps",
+                                    color = TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Slider(
+                                    value = bitrateSliderValue,
+                                    onValueChange = { bitrateSliderValue = it },
+                                    valueRange = 1f..20f,
+                                    steps = 18,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+
+                        // Output Resolution
+                        ExportSectionTitle("Resolución de salida")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val resPresets = listOf("Original", "720p", "1080p", "4K")
+                            resPresets.forEach { preset ->
+                                ExportChoiceChip(
+                                    label = preset,
+                                    selected = selectedResolutionPreset == preset,
+                                    testTag = "export_res_$preset",
+                                    modifier = Modifier.weight(1f)
+                                ) { selectedResolutionPreset = preset }
+                            }
+                        }
+                    }
+                }
+
                 val errorMessage = localError ?: viewModel.exportError
                 if (errorMessage != null) {
                     Text(
@@ -495,6 +593,16 @@ fun ExportDialog(
                         parsed - 1
                     }
 
+                    // Resolve output resolution from preset
+                    val canvasW = viewModel.project.canvasWidth
+                    val canvasH = viewModel.project.canvasHeight
+                    val (outW, outH) = when (selectedResolutionPreset) {
+                        "720p" -> 1280 to 720
+                        "1080p" -> 1920 to 1080
+                        "4K" -> 3840 to 2160
+                        else -> null to null // Original
+                    }
+
                     onConfirm(
                         PendingExportRequest(
                             format = selectedFormat,
@@ -503,12 +611,16 @@ fun ExportDialog(
                             backgroundMode = selectedBackgroundMode,
                             backgroundColor = selectedBackgroundColor,
                             fps = fps,
-                            width = viewModel.project.canvasWidth,
-                            height = viewModel.project.canvasHeight,
+                            width = canvasW,
+                            height = canvasH,
                             quality = selectedQuality,
                             exportAllFrames = selectedSceneScope == ExportSceneScope.ALL_SCENES || exportAllFrames,
                             rangeStart = start,
-                            rangeEnd = end
+                            rangeEnd = end,
+                            gifLoopCount = if (selectedFormat == ExportFormat.GIF) gifLoopCount else 0,
+                            manualBitrate = if (manualBitrateEnabled) (bitrateSliderValue.toInt() * 1_000_000) else null,
+                            outputWidth = outW,
+                            outputHeight = outH
                         )
                     )
                 },

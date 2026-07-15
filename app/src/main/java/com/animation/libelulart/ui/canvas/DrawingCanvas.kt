@@ -1,4 +1,4 @@
-package com.animation.libelulart.ui.canvas
+﻿package com.animation.libelulart.ui.canvas
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.clickable
@@ -42,6 +42,7 @@ import com.animation.libelulart.model.CanvasSelectionHandleLayout
 import com.animation.libelulart.model.CanvasSelectionTransformMode
 import com.animation.libelulart.timeline.TimelineActiveInteraction
 import com.animation.libelulart.model.DrawingTool
+import com.animation.libelulart.model.LayerBlendMode
 import com.animation.libelulart.ui.UiTestTags
 import com.animation.libelulart.ui.theme.CanvasBorder
 import com.animation.libelulart.ui.theme.DarkBackground
@@ -75,12 +76,24 @@ fun DrawingCanvas(
     val isDebugBuild = (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
     DisposableEffect(Unit) {
+        drawingView.onColorPicked = { color ->
+            viewModel.setBrushColor(color)
+        }
+        drawingView.onEyedropperFinished = {
+            viewModel.eyedropperActive(false)
+        }
         onDispose {
+            drawingView.onColorPicked = null
+            drawingView.onEyedropperFinished = null
             drawingView.setOnionSkinMasks(emptyList(), emptyList())
             releaseOnionSkinMaskBundle(onionMaskLeaseHolder.bundle)
             onionMaskLeaseHolder.bundle = OnionSkinMaskBundle()
             OnionSkinMaskCache.clear()
         }
+    }
+
+    LaunchedEffect(viewModel.isEyedropperActive) {
+        drawingView.isEyedropperActive = viewModel.isEyedropperActive
     }
 
     // Update touch exclusion zone when timeline height changes
@@ -186,9 +199,11 @@ fun DrawingCanvas(
             )
             drawingView.setCurrentLayerRaster(null, commitPendingSelection = false)
             drawingView.setCurrentLayerOpacity(1f)
+            drawingView.setCurrentLayerBlendMode(LayerBlendMode.NORMAL)
         } else {
             drawingView.setCurrentLayerRaster(composite.currentLayerRaster, commitPendingSelection = false)
             drawingView.setCurrentLayerOpacity(composite.currentLayerOpacity)
+            drawingView.setCurrentLayerBlendMode(viewModel.getCurrentLayer()?.blendMode ?: LayerBlendMode.NORMAL)
         }
 
     }
@@ -370,6 +385,8 @@ fun DrawingCanvas(
     LaunchedEffect(
         viewModel.currentTool,
         viewModel.brushSettings,
+        viewModel.brushSettings.pressureCurveX,
+        viewModel.brushSettings.pressureCurveY,
         viewModel.brushSize,
         viewModel.brushOpacity,
         brushTextureBitmap
@@ -385,7 +402,9 @@ fun DrawingCanvas(
             smoothing = viewModel.brushSettings.smoothing,
             brushShape = viewModel.brushSettings.shape,
             spacing = viewModel.brushSettings.spacing,
-            textureBitmap = brushTextureBitmap
+            textureBitmap = brushTextureBitmap,
+            pressureCurveX = viewModel.brushSettings.pressureCurveX,
+            pressureCurveY = viewModel.brushSettings.pressureCurveY
         )
     }
 
@@ -537,7 +556,7 @@ fun DrawingCanvas(
                 } else {
                     append("empty")
                 }
-                if (mismatch) append("  ⚠ mismatch")
+                if (mismatch) append("  âš  mismatch")
             }
 
             Text(
@@ -588,7 +607,7 @@ private fun BoxScope.TransformHud(
     ) {
         if (!hasSelection) {
             Text(
-                text = "Haz una selección con Lazo",
+                text = "Haz una selecciÃ³n con Lazo",
                 color = TextSecondary,
                 fontSize = 11.sp,
                 modifier = Modifier.padding(start = 12.dp, top = 10.dp, end = 12.dp)
@@ -619,21 +638,21 @@ private fun BoxScope.TransformHud(
         ) {
             CanvasSelectionActionChip(
                 label = "Girar -90",
-                icon = "↺",
+                icon = "â†º",
                 testTag = UiTestTags.TRANSFORM_HUD_ROTATE_CCW,
                 enabled = hasSelection,
                 onClick = onRotateCcw
             )
             CanvasSelectionActionChip(
                 label = "Girar +90",
-                icon = "↻",
+                icon = "â†»",
                 testTag = UiTestTags.TRANSFORM_HUD_ROTATE_CW,
                 enabled = hasSelection,
                 onClick = onRotateCw
             )
             CanvasSelectionActionChip(
                 label = "Voltear H",
-                icon = "⇋",
+                icon = "â‡‹",
                 testTag = UiTestTags.TRANSFORM_HUD_FLIP_HORIZONTAL,
                 enabled = hasSelection,
                 onClick = onFlipHorizontal
@@ -645,28 +664,28 @@ private fun BoxScope.TransformHud(
         ) {
             CanvasSelectionActionChip(
                 label = "Voltear V",
-                icon = "⇅",
+                icon = "â‡…",
                 testTag = UiTestTags.TRANSFORM_HUD_FLIP_VERTICAL,
                 enabled = hasSelection,
                 onClick = onFlipVertical
             )
             CanvasSelectionActionChip(
                 label = "Copiar",
-                icon = "⧉",
+                icon = "â§‰",
                 testTag = UiTestTags.TRANSFORM_HUD_COPY,
                 enabled = hasSelection,
                 onClick = onCopy
             )
             CanvasSelectionActionChip(
                 label = "Pegar",
-                icon = "⎘",
+                icon = "âŽ˜",
                 testTag = UiTestTags.TRANSFORM_HUD_PASTE,
                 enabled = isPasteEnabled,
                 onClick = onPaste
             )
             CanvasSelectionActionChip(
                 label = "Volver",
-                icon = "✕",
+                icon = "âœ•",
                 testTag = UiTestTags.TRANSFORM_HUD_CANCEL,
                 enabled = true,
                 onClick = onCancel
@@ -922,131 +941,3 @@ private fun releaseOnionSkinMaskBundle(bundle: OnionSkinMaskBundle) {
     bundle.next.forEach(OnionSkinMaskCache::release)
 }
 
-private data class OnionSkinMaskCacheKey(
-    val projectKey: String,
-    val frameIndex: Int,
-    val frameSignature: String,
-    val width: Int,
-    val height: Int
-)
-
-private data class OnionSkinMaskRequest(
-    val frameIndex: Int,
-    val frameSignature: AnimationViewModel.SceneFrameVisualSignature
-)
-
-private data class OnionSkinMaskLease(
-    val key: OnionSkinMaskCacheKey,
-    val bitmap: android.graphics.Bitmap
-)
-
-private data class OnionSkinMaskBundle(
-    val previous: List<OnionSkinMaskLease> = emptyList(),
-    val next: List<OnionSkinMaskLease> = emptyList()
-)
-
-private data class OnionSkinMaskBundleSignature(
-    val previousTokens: List<String> = emptyList(),
-    val nextTokens: List<String> = emptyList()
-)
-
-private class OnionSkinMaskLeaseHolder(
-    var bundle: OnionSkinMaskBundle = OnionSkinMaskBundle(),
-    var signature: OnionSkinMaskBundleSignature? = null
-)
-
-private data class OnionSkinMaskCacheEntry(
-    val bitmap: android.graphics.Bitmap,
-    var refCount: Int = 0
-)
-
-private object OnionSkinMaskCache {
-    private const val MAX_ENTRIES = 20
-    private val cache = LinkedHashMap<OnionSkinMaskCacheKey, OnionSkinMaskCacheEntry>(MAX_ENTRIES, 0.75f, true)
-
-    @Synchronized
-    fun acquire(key: OnionSkinMaskCacheKey): OnionSkinMaskLease? {
-        val entry = cache[key] ?: return null
-        if (entry.bitmap.isRecycled) {
-            cache.remove(key)
-            return null
-        }
-        entry.refCount += 1
-        return OnionSkinMaskLease(key = key, bitmap = entry.bitmap)
-    }
-
-    @Synchronized
-    fun putAndAcquire(key: OnionSkinMaskCacheKey, bitmap: android.graphics.Bitmap): OnionSkinMaskLease {
-        val existing = cache[key]
-        if (existing != null && !existing.bitmap.isRecycled) {
-            existing.refCount += 1
-            if (!bitmap.isRecycled) {
-                bitmap.recycle()
-            }
-            return OnionSkinMaskLease(key = key, bitmap = existing.bitmap)
-        }
-
-        val entry = OnionSkinMaskCacheEntry(bitmap = bitmap, refCount = 1)
-        cache[key] = entry
-        trimLocked()
-        return OnionSkinMaskLease(key = key, bitmap = bitmap)
-    }
-
-    @Synchronized
-    fun release(lease: OnionSkinMaskLease) {
-        val entry = cache[lease.key]
-        if (entry != null && entry.bitmap === lease.bitmap) {
-            entry.refCount = (entry.refCount - 1).coerceAtLeast(0)
-            trimLocked()
-            return
-        }
-        if (!lease.bitmap.isRecycled) {
-            lease.bitmap.recycle()
-        }
-    }
-
-    @Synchronized
-    fun pruneToProject(
-        projectKey: String,
-        width: Int,
-        height: Int
-    ) {
-        val iterator = cache.entries.iterator()
-        while (iterator.hasNext()) {
-            val (key, entry) = iterator.next()
-            val sameSignature =
-                key.projectKey == projectKey &&
-                    key.width == width &&
-                    key.height == height
-            if (sameSignature || entry.refCount > 0) continue
-            if (!entry.bitmap.isRecycled) {
-                entry.bitmap.recycle()
-            }
-            iterator.remove()
-        }
-        trimLocked()
-    }
-
-    @Synchronized
-    fun clear() {
-        cache.values.forEach { entry ->
-            if (!entry.bitmap.isRecycled) {
-                entry.bitmap.recycle()
-            }
-        }
-        cache.clear()
-    }
-
-    private fun trimLocked() {
-        if (cache.size <= MAX_ENTRIES) return
-        val iterator = cache.entries.iterator()
-        while (cache.size > MAX_ENTRIES && iterator.hasNext()) {
-            val entry = iterator.next().value
-            if (entry.refCount > 0) continue
-            if (!entry.bitmap.isRecycled) {
-                entry.bitmap.recycle()
-            }
-            iterator.remove()
-        }
-    }
-}

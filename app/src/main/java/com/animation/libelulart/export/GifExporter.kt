@@ -28,8 +28,10 @@ class GifExporter(
         return runCatching {
             val startNs = System.nanoTime()
             val scale = ExportSettingsResolver.gifScaleFor(request.quality)
-            val scaledWidth = (request.width.coerceAtLeast(1) * scale).roundToInt().coerceAtLeast(1)
-            val scaledHeight = (request.height.coerceAtLeast(1) * scale).roundToInt().coerceAtLeast(1)
+            val baseWidth = (request.outputWidth ?: request.width).coerceAtLeast(1)
+            val baseHeight = (request.outputHeight ?: request.height).coerceAtLeast(1)
+            val scaledWidth = (baseWidth * scale).roundToInt().coerceAtLeast(1)
+            val scaledHeight = (baseHeight * scale).roundToInt().coerceAtLeast(1)
             val maxLongSide = ExportSettingsResolver.gifMaxLongSideFor(request.quality)
             val (targetWidth, targetHeight) = clampDimensionsByLongSide(
                 width = scaledWidth,
@@ -51,9 +53,10 @@ class GifExporter(
 
             documentGateway.openOutputStream(context, destination.uri).use { output ->
                 val useTransparentBackground = request.backgroundMode == ExportBackgroundMode.TRANSPARENT
-                val opaqueEncoder = if (useTransparentBackground) null else GifEncoder(output, targetWidth, targetHeight, 0)
+                val loopCount = request.gifLoopCount.coerceAtLeast(0)
+                val opaqueEncoder = if (useTransparentBackground) null else GifEncoder(output, targetWidth, targetHeight, loopCount)
                 val transparentEncoder = if (useTransparentBackground) {
-                    TransparentGifEncoder(output, targetWidth, targetHeight, 0)
+                    TransparentGifEncoder(output, targetWidth, targetHeight, loopCount)
                 } else {
                     null
                 }
