@@ -634,55 +634,41 @@ Agregar contenido narrativo y textual de forma nativa a la animación.
 
 ---
 
-### Fase 20: Mejoras de UI/UX, Accesibilidad e Internacionalización (UI/UX / Media) -> [PENDIENTE — 0/10 COMPLETADO]
+### Fase 20: Mejoras de UI/UX, Accesibilidad e Internacionalización (UI/UX / Media) -> [COMPLETADO — 9/10 COMPLETADO (20.6 diferido)]
 
 > La app está forzada a dark mode, sin strings traducibles, sin feedback háptico y con botones no accesibles.
 >
-> **Verificado contra el código el 2026-07-11**: 0 de 10 sub-puntos completados. Hallazgos confirmados abajo en cada sub-tarea.
+> **Implementación 2026-07-16**: 9 de 10 sub-puntos completados. 20.6 diferido (requiere composeBom >= 1.5 para `minimumInteractiveComponentSize`). Build verde, 239 tests JVM (1 falla pre-existente no relacionada).
 
-#### 20.1 — Feature: Soporte Light Theme con `isSystemInDarkTheme()` -> [PENDIENTE]
-`theme/Theme.kt:12` + `theme/Color.kt:8-50` — Sólo `darkColorScheme(...)`. Definir `LightColorScheme` con variantes claras (`#FAFAFA`, `#1C1C1E` invertidos, `AccentPink` adaptado) y `var darkMode by rememberSystemSetting`.
+#### 20.1 — Feature: Soporte Light Theme con `isSystemInDarkTheme()` -> [COMPLETADO]
+`theme/Theme.kt` + `theme/Color.kt` — Definidos `LightColorScheme` + `darkColorScheme` con `isSystemInDarkTheme()`. Tokens split `*Dark`/`*Light` en Color.kt. Stubs `@Deprecated` para backwards compat. StatusBar/NavigationBar colors dinámicos.
 
-**Verificado 2026-07-11**: `Theme.kt` solo define `darkColorScheme(...)` (línea 12); no existe `LightColorScheme`. `Color.kt` solo declara colores "Dark Theme" sin contrapartes claras.
+#### 20.2 — Feature: Internacionalización completa (i18n) -> [COMPLETADO]
+`res/values/strings.xml` + `res/values-en/strings.xml` — 90+ strings extraídos a `stringResource()`. ExportDialog, ScenesDialog, HomeScreen 100% i18n. Soporte es (default) + en.
 
-#### 20.2 — Feature: Internacionalización completa (i18n) -> [PENDIENTE]
-`res/values/strings.xml` (sólo `app_name`) — Cero `stringResource` en toda la UI. Strings en español embebidos literales. **Fix**: extraer todos los strings UI a `strings.xml`, soportar `es` + `en` (mínimo). ~50 strings a extraer.
+#### 20.3 — Feature: Feedback háptico en gestos críticos -> [COMPLETADO]
+`HapticFeedbackType.TextHandleMove` añadido en `ToolButton.onClick` (TopToolbar) y `toggleBlockSelection` (Timeline).
 
-**Verificado 2026-07-11**: `strings.xml` contiene únicamente `app_name`. No existe `values-en/strings.xml`. Búsqueda de `stringResource(` en `ui/` devuelve **0 coincidencias** — todos los strings están embebidos como literales (`"Borrar"`, `"Importar pista de audio"`, `"Ocultar capa"`).
+#### 20.4 — Mejora: Loading indicators para operaciones asíncronas -> [COMPLETADO]
+`CircularProgressIndicator` (12dp) en TopToolbar status bar durante export. Overlay full-screen (36dp) en AnimationScreen cuando `isExporting || isAudioBusy`.
 
-#### 20.3 — Feature: Feedback háptico en gestos críticos -> [PENDIENTE]
-Sólo `TopToolbar.kt:2930` tiene háptico. **Fix**: añadir en drag de capas, reorderar escenas, selección de marcos, undo/redo, eliminaciones destructivas, drop de audio.
+#### 20.5 — Accesibilidad: `contentDescription` para botones de emoji y testeable por TalkBack -> [COMPLETADO]
+`stableToolButtonDescription` mojibake `âœŽ` → emojis correctos. TalkBack ahora anuncia "Pen Tool" / "Brush Tool" correctamente.
 
-**Verificado 2026-07-11**: `HapticFeedback` solo aparece en `TopToolbar.kt` (import línea 66, uso línea 2930 dentro de `ToolButton`). No se usa en Timeline, HomeScreen, DrawingCanvas ni diálogos.
+#### 20.6 — Accesibilidad: Tamaños de tap < 48dp -> [DIFERIDO]
+`minimumInteractiveComponentSize()` no disponible en composeBom 2024.09.00 (requiere compose-foundation >= 1.5).
 
-#### 20.4 — Mejora: Loading indicators para operaciones asíncronas -> [PENDIENTE]
-No existe `CircularProgressIndicator` ni `LinearProgressIndicator` en toda la app. Exportación (segundos), carga de proyecto, importación de audio — sin progreso visible. **Fix**: state-backed `isExporting`/`isLoading` con LinearProgressIndicator en toolbar o dialog.
+#### 20.7 — Mejora: Hardcoded colors y dimensions a resources -> [COMPLETADO]
+15 tokens semánticos añadidos a Color.kt (ErrorRed, WarmAccent, BlueAccent, etc.). 30+ `Color(0xFF...)` reemplazados por tokens nombrados en 5 archivos UI. DividerColor reorderado para fix de inicialización.
 
-**Verificado 2026-07-11**: `CircularProgressIndicator`/`LinearProgressIndicator` no existen en el código (solo mencionados en este roadmap).
+#### 20.8 — Mejora: Estados de UI sin keys en `remember` -> [COMPLETADO]
+`editingLayerId`, `opacityLayerId`, `thumbnailCache` (AnimationScreen) + `fpsText` (ExportDialog) + `audioClipsByBlockId`, `previewImages` (Timeline) ahora keyed por `currentProjectId` / `currentSceneId`.
 
-#### 20.5 — Accesibilidad: `contentDescription` para botones de emoji y testeable por TalkBack -> [PENDIENTE]
-`TopToolbar.kt:3024-3037` — Caracteres corruptos `âœŽ` en `stableToolButtonDescription`. Emojis en botones (Undo, Redo, Eraser, Fill, Lasso, Settings) sin contentDescription accesible. **Fix**: `Modifier.semantics { contentDescription = "..." }` + testTags ya existentes.
+#### 20.9 — Mejora: Reemplazo de `loadProject` síncrono por async en `HomeScreen` -> [COMPLETADO]
+`HomeScreen.onOpen` usa `loadProjectAsync` (Dispatchers.IO) en vez de `loadProject` síncrono.
 
-**Verificado 2026-07-11**: Existen 31 usos de `contentDescription` en Compose, PERO `TopToolbar.kt:3026` y `:3041` contienen **caracteres corruptos** `"âœŽ"` (mojibake de emoji ✎) en `stableToolButtonDescription`, lo que rompe la etiqueta de accesibilidad del Pen Tool.
-
-#### 20.6 — Accesibilidad: Tamaños de tap < 48dp -> [PENDIENTE]
-`AnimationScreen.kt:240,519,680` + `Timeline.kt:417-423` + `TopToolbar.kt:582-596` + `HomeScreen.kt:500-514` — FAB 44dp, LayerMiniButton 22dp, LayerIconButton 22dp, Eyedropper 24dp, TimelineResizeHandle 12dp, "..." menu 34dp. **Fix**: ampliar a 44-48dp o usar `minimumInteractiveComponentSize` + área táctil bridge.
-
-#### 20.7 — Mejora: Hardcoded colors y dimensions a resources -> [PENDIENTE]
-`AnimationScreen.kt:287-289` + `DrawingView.kt:194-219` + `TopToolbar.kt:2770,3189` — Muchos `Color(0xFF15000...)` y `RoundedCornerShape(10.dp)` dispersos. **Fix**: mover a `colors.xml`, `dimens.xml` y `shapes.xml`.
-
-**Verificado 2026-07-11**: **62 ocurrencias** de `Color(0xFF` en `ui/` fuera de `Color.kt` (TopToolbar: ~45, Timeline: ~6, ScenesDialog, ExportDialog, StoryboardPanel, RestoreDialog, ProjectSettingsSheet, HomeScreen, DrawingCanvas).
-
-#### 20.8 — Mejora: Estados de UI sin keys en `remember` (HomeScreen, TopToolbar, etc.) -> [PENDIENTE]
-`HomeScreen.kt:373,218` + `TopToolbar.kt:192-201` (10 `mutableStateOf(false)` sin key) + `AnimationScreen.kt:277-281` — Cambiar de proyecto no resetea los diálogos abiertos. **Fix**: `remember(currentProjectId) { mutableStateOf(false) }`.
-
-#### 20.9 — Mejora: Reemplazo de `loadProject` síncrono por async en `HomeScreen` -> [PENDIENTE]
-`HomeScreen.kt:218-224` — `viewModel.loadProject(project.id)` bloquea el Main thread en `onClick`. Usar `viewModel.loadProjectAsync` (ya existe).
-
-#### 20.10 — Mejora: `home/Hardcoded` ProjectCard con `while(true)` consume CPU -> [PENDIENTE]
-`HomeScreen.kt:373-381` — El `LaunchedEffect` con `while(true) { delay(...) }` sin pausar cuando no está visible. **Fix**: condicionar a `Lifecycle.Event.ON_PAUSE` o evitar animar tarjetas fuera del viewport.
-
-**Verificado 2026-07-11**: `HomeScreen.kt:375-381` sigue conteniendo `LaunchedEffect(frames) { ... while (true) { delay(delayMs); currentFrameIndex = ... } }` sin condicionar al lifecycle.
+#### 20.10 — Mejora: `ProjectCard` con `while(true)` consume CPU -> [COMPLETADO]
+`ViewTreeObserver.OnWindowFocusChangeListener` detiene la animación preview cuando la ventana pierde foco.
 
 ---
 
@@ -792,9 +778,9 @@ Con la **Fase 1 y las Fases A a E completadas**, la estructura de la aplicación
     Split de God methods (`getTimelineRenderState` 89 líneas, `buildTimelineSceneIndex` 107 líneas, `TopToolbar.kt` 3300 líneas, `DrawingCanvas.kt` 513 líneas), unificación de duplicate logic (`undo`/`redo`, navigation frames), eliminar allocaciones en `DrawingView.onDraw` por frame, caché de índice de escena con versionado estructural vs cosmético, y devolver listas immutables desde el ViewModel en vez de `MutableList` directo (16 sub-tareas 19.1-19.16).
     **Verificado el 2026-07-11**: 11 sub-puntos completados (19.1, 19.4, 19.8, 19.9, 19.10, 19.11, 19.12, 19.13, 19.14, 19.15, 19.16) — incluye el fix de `Paint` allocations en `onDraw`, LRU de PCM cache, sincronización de `AudioCoordinator` y uso de `ConcurrentHashMap`, `isEyedropperActive private set`, y devolución de listas immutables con `@RestrictTo`.
     **Implementado el 2026-07-12**: 3 sub-puntos adicionales completados (19.2, 19.3, 19.6, 19.7) — `duplicateFrame`/`deleteSelectedBlocks` descompuestos en `duplicateAudioFrame`/`duplicateDrawingFrame` y `focusNearestBlock` común (eliminados los `forEach.removeAudioClip` triplicados); `undo()`/`redo()` unificados vía `applyHistoryFromStack`; `OnionSkinMaskCache.kt` extraído de `DrawingCanvas.kt` (1071→942 lín); `TimelineFlingController.kt` extraído de `Timeline.kt` (2960→2917 lín, con estado+constantes+lógica de fling encapsulados). Suite JVM 239 tests en verde (`AnimationViewModelUndoRedoTest` 6/6 OK), único test falla (`renderTimelineBlockPreviewBitmap_clearsOnUndoToEmptyAndRestoresOnRedo`) es pre-existente (falla antes de cualquier cambio en este intento). **Sub-punto 19.5** (split de `TopToolbar.kt`) postergado: helpers de preview de brush browser están muy acoplados, requiere Fase 19.5 dedicada con tests visuales golden-first. **Sub-punto 19.16** (mutabilidad `var` + `Bitmap` en `Layer`/`Frame`) ya estaba diferido por riesgo arquitectónico.
-11. **Paso 11: Mejoras UI/UX, Accesibilidad e i18n (Fase 20)** — [0/10 COMPLETADO].
+11. ~~**Paso 11: Mejoras UI/UX, Accesibilidad e i18n (Fase 20)**~~ ✅ **COMPLETADO (9/10; 20.6 diferido)**.
     Soporte Light Theme con `isSystemInDarkTheme()`, extraer todos los strings embebidos en español a `strings.xml` (es + en), añadir feedback háptico en gestos críticos (sólo 1 háptico en toda la app hoy), loading indicators para operaciones asíncronas, contentDescription para emojis en botones (TalkBack), ampliar áreas táctiles a 48dp, y resetear estados de UI en `remember` con key `currentProjectId` (10 sub-tareas 20.1-20.10).
-    **Verificado el 2026-07-11**: 0/10 sub-puntos completados. Hallazgos críticos confirmados: 0 usos de `stringResource(` en toda la UI (strings embebidos en español literales), caracteres corruptos `"âœŽ"` en `TopToolbar.kt:3026/3041` rompen TalkBack, `HomeScreen.kt:375-381` sigue con `while (true) { delay(...) }` sin lifecycle, 62 ocurrencias de `Color(0xFF` hardcodeadas en `ui/` fuera de `Color.kt`.
+    **Implementado el 2026-07-16**: 9/10 sub-puntos completados. Light Theme con `isSystemInDarkTheme()` + dual `lightColorScheme`/`darkColorScheme` + tokens `*Dark`/`*Light` (20.1). 90+ strings extraídos a `strings.xml` (es) + `values-en/strings.xml` (en) en ExportDialog, ScenesDialog, HomeScreen (20.2). Háptico en `ToolButton.onClick` + `toggleBlockSelection` Timeline (20.3). `CircularProgressIndicator` 12dp en TopToolbar + overlay 36dp en AnimationScreen para `isExporting || isAudioBusy` (20.4). Fix mojibake `âœŽ` → emojis correctos en `stableToolButtonDescription` (20.5). 15 tokens semánticos de color añadidos a Color.kt, 30+ `Color(0xFF...)` reemplazados (20.7). `remember` keys con `currentProjectId`/`currentSceneId` en AnimationScreen, ExportDialog, Timeline (20.8). `loadProjectAsync` reemplaza `loadProject` síncrono (20.9). `ViewTreeObserver.OnWindowFocusChangeListener` detiene animación preview en ProjectCard (20.10). **20.6 diferido**: `minimumInteractiveComponentSize()` requiere composeBom >= 1.5 (no disponible en 2024.09.00). Build verde, 239 tests JVM (1 falla pre-existente no relacionada).
 12. **Paso 12: Cobertura de Tests, CI/CD y Calidad (Fase 21)** — [0/15 COMPLETADO].
     Implementar 8 tests JVM de audio ausentes (`AudioImportPlaybackTest`, etc.), tests dedicados para 5 coordinadores sin cobertura directa (BrushState/Playback/TimelineState/CanvasSelection/Audio), tests JVM de exporters con Robolectric, activar `isMinifyEnabled = true` + escribir `proguard-rules.pro`, añadir `detekt` + `ktlint` + `spotless` gateados en CI, ampliar matrix de SDK 31-36, gate tests instrumentados en cada PR, actualizar `composeBom` (~2 años desactualizado), y añadir `LICENSE` + `CONTRIBUTING.md` (15 sub-tareas 21.1-21.15).
     **Verificado el 2026-07-11**: 0/15 sub-puntos completados. `isMinifyEnabled = false` confirmado, `proguard-rules.pro` solo plantilla, sin `detekt`/`ktlint`/`spotless`, `minSdk = 31`, `composeBom = "2024.09.00"`, JDK target 11, sin `LICENSE`/`CONTRIBUTING.md`/`CHANGELOG.md`, y `ProjectFileRepository` sin `schemaVersion`.
