@@ -67,43 +67,21 @@ En Windows:
 .\gradlew.bat assembleDebug
 ```
 
-## Comandos utiles
+## Test Suites
 
-Compilacion debug:
+| Command | Description | Scope |
+|---------|-------------|-------|
+| `./gradlew qaSmoke` | Fast JVM regression | Compile + 259 unit tests |
+| `./gradlew qaDeep` | Deep regression + coverage | qaSmoke + JaCoCo report + coverage gates |
+| `./gradlew qaUi` | Instrumented UI tests | Connected device required |
+| `./gradlew qaUiExport` | Export E2E tests | PNG/GIF/MP4/Alpha pipeline |
+| `./gradlew qaUiStress` | Stress UI tests | High-load editor session |
 
-```bash
-./gradlew assembleDebug
-```
+**Coverage gates** (enforced by `qaDeep`):
+- `data.brush` ≥ 85% | `data.project` ≥ 85% | `model` ≥ 85%
+- `viewmodel` ≥ 45% | `timeline` ≥ 60% | `export` ≥ 35%
 
-Suite rapida de regresion:
-
-```bash
-./gradlew qaSmoke
-```
-
-Suite profunda con cobertura:
-
-```bash
-./gradlew qaDeep
-```
-
-Suite UI instrumentada:
-
-```bash
-./gradlew qaUi
-```
-
-Suite Android de exportacion:
-
-```bash
-./gradlew qaUiExport
-```
-
-Suite Android de estres:
-
-```bash
-./gradlew qaUiStress
-```
+**Test count**: 259 JVM unit tests (Robolectric @Config sdk=34) + instrumented E2E suite.
 
 ## Integracion continua
 
@@ -129,19 +107,17 @@ El repositorio incluye el workflow `.github/workflows/android-ci.yml`, que ejecu
 
 ## Roadmap
 
-El roadmap actual esta en `docs/roadmap-mejoras.md`. Las prioridades mas visibles hoy son:
+El roadmap completo está en [`docs/roadmap-mejoras.md`](docs/roadmap-mejoras.md) con 21 fases detalladas.
 
-- fortalecer el flujo de multiples escenas
-- mejorar la seleccion y edicion por rangos en timeline
-- seguir ampliando presets de pincel
-- sumar capas avanzadas y export avanzado sin romper estabilidad
-
-## Notas
-
-- El proyecto ignora archivos generados y caches locales para mantener el repositorio limpio.
-- La app esta orientada a uso en horizontal (`landscape`) segun la configuracion actual del `AndroidManifest`.
-- La exportacion con alpha esta marcada como experimental y depende de capacidades reales del dispositivo.
+**Progreso actual:**
+- Fases 1-6: ✅ Completadas (coordinadores, storyboard, blend modes, timeline, export, packaging)
+- Fase 8/8b/8c: ✅ Completadas (audio import, scrub, TimelineBlock nativo)
+- Fase 15: ✅ Autosave inteligente
+- Fase 18: ✅ 19/20 bug fixes críticos
+- Fase 19: ✅ 14/16 refactorización arquitectónica
+- Fase 20: ✅ 9/10 UI/UX/accesibilidad/i18n
+- Fase 21: 🔄 6/15 tests/CI/CD/calidad (en progreso)
 
 ## Licencia
 
-Por ahora este repositorio no declara una licencia publica. Si quieres abrirlo a contribuciones externas, conviene agregar un archivo `LICENSE`.
+Este proyecto está bajo la licencia MIT — ver [`LICENSE`](LICENSE).
