@@ -1840,7 +1840,7 @@ private fun BrushPresetThumbnail(
             spec = BrushPreviewSpec.fromPreset(preset, previewKind),
             widthPx = if (previewKind == BrushPreviewKind.TOOLBAR_ICON) 104 else 360,
             heightPx = if (previewKind == BrushPreviewKind.TOOLBAR_ICON) 104 else if (previewKind == BrushPreviewKind.LIVE_PREVIEW) 140 else 176
-        )
+        )?.asImageBitmap()
     } else {
         null
     }
@@ -1883,7 +1883,7 @@ private fun BrushTextureThumbnail(
             spec = BrushPreviewSpec.fromTextureEntry(entry, previewKind),
             widthPx = 360,
             heightPx = 176
-        )
+        )?.asImageBitmap()
     } else {
         null
     }
@@ -2045,292 +2045,21 @@ private fun BrushTextureThumbnailCanvas(
     }
 }
 
-private fun previewNoise(seed: Int): Float {
-    val angle = (seed * 12.9898f) % 360f
-    return ((sin(angle) + 1f) * 0.5f).coerceIn(0f, 1f)
-}
-
-private fun heroStrokePath(
-    size: Size,
-    startY: Float,
-    ctrlYOffsetA: Float,
-    ctrlYOffsetB: Float,
-    endY: Float
-): androidx.compose.ui.graphics.Path {
-    return androidx.compose.ui.graphics.Path().apply {
-        moveTo(size.width * 0.13f, size.height * startY)
-        cubicTo(
-            size.width * 0.3f,
-            size.height * ctrlYOffsetA,
-            size.width * 0.64f,
-            size.height * ctrlYOffsetB,
-            size.width * 0.88f,
-            size.height * endY
-        )
-    }
-}
-
-private fun heroRibbonPath(
-    size: Size,
-    centerY: Float,
-    thickness: Float
-): androidx.compose.ui.graphics.Path {
-    return androidx.compose.ui.graphics.Path().apply {
-        moveTo(size.width * 0.13f, size.height * centerY)
-        cubicTo(
-            size.width * 0.3f,
-            size.height * (centerY - thickness),
-            size.width * 0.64f,
-            size.height * (centerY + thickness * 0.18f),
-            size.width * 0.88f,
-            size.height * (centerY - thickness * 0.14f)
-        )
-        lineTo(size.width * 0.88f, size.height * (centerY + thickness * 0.42f))
-        cubicTo(
-            size.width * 0.64f,
-            size.height * (centerY + thickness),
-            size.width * 0.3f,
-            size.height * (centerY + thickness * 1.14f),
-            size.width * 0.13f,
-            size.height * (centerY + thickness * 0.9f)
-        )
-        close()
-    }
-}
-
-private fun browserCategoryAccent(category: BrushBrowserCategory): Color {
-    return when (category) {
-        BrushBrowserCategory.SKETCHING -> Color(0xFFC0AA76)
-        BrushBrowserCategory.INKING -> BlueAccent
-        BrushBrowserCategory.CALLIGRAPHY -> Color(0xFFAD88F6)
-        BrushBrowserCategory.MARKERS -> WarmAccentDark
-        BrushBrowserCategory.TEXTURES -> BlueAccent
-        BrushBrowserCategory.IMPORTED -> WarmAccentDark
-        BrushBrowserCategory.USER_BRUSHES -> Color(0xFF63C7D6)
-    }
-}
-
-private fun visualBrushFamily(preset: BrushPreset): BrushBrowserCategory {
-    return resolveVisualBrushFamily(preset)
-}
-
-private fun brushPreviewAccent(preset: BrushPreset): Color {
-    return browserCategoryAccent(visualBrushFamily(preset))
-}
-
-private fun brushPreviewCaption(preset: BrushPreset): String {
-    val textureLabel = brushTextureLabel(preset.customTexturePath)
-    val finishLabel = when (visualBrushFamily(preset)) {
-        BrushBrowserCategory.SKETCHING -> "dry grain"
-        BrushBrowserCategory.INKING -> "monoline"
-        BrushBrowserCategory.CALLIGRAPHY -> "ribbon nib"
-        BrushBrowserCategory.MARKERS -> "opaque fill"
-        BrushBrowserCategory.USER_BRUSHES -> "custom"
-        else -> "stroke"
-    }
-    return if (textureLabel != null) {
-        "$finishLabel - $textureLabel"
-    } else {
-        "$finishLabel - procedural"
-    }
-}
-
-private fun brushTextureLabel(texturePath: String?): String? {
-    if (texturePath.isNullOrBlank()) return null
-    val raw = texturePath.substringAfterLast('/').substringBeforeLast('.')
-    return raw
-        .replace('_', ' ')
-        .replace('-', ' ')
-        .trim()
-        .ifBlank { null }
-}
-
-private fun brushCharacterLabel(preset: BrushPreset): String {
-    return when (visualBrushFamily(preset)) {
-        BrushBrowserCategory.SKETCHING -> "Sketch"
-        BrushBrowserCategory.INKING -> "Monoline"
-        BrushBrowserCategory.CALLIGRAPHY -> "Calligraphy"
-        BrushBrowserCategory.MARKERS -> "Marker"
-        BrushBrowserCategory.USER_BRUSHES -> "Custom"
-        else -> "Brush"
-    }
-}
-
-private fun brushTextureModeShortLabel(preset: BrushPreset): String {
-    return if (preset.customTexturePath != null) "TXT" else "PRO"
-}
-
-private fun textureSourceLabel(entry: BrushTextureEntry): String {
-    return when {
-        entry.isProcedural -> "Procedural"
-        entry.reference?.startsWith("asset://") == true -> "De fabrica"
-        else -> "Importada"
-    }
-}
-
-private fun textureSourceTint(entry: BrushTextureEntry): Color {
-    return when {
-        entry.isProcedural -> TextSecondary
-        entry.reference?.startsWith("asset://") == true -> Color(0xFF8CCB9B)
-        else -> WarmAccent
-    }
-}
-
-private fun textureMoodLabel(entry: BrushTextureEntry): String {
-    val normalized = textureSubtype(entry)
-    return when {
-        entry.isProcedural -> "Clean"
-        normalized == "ink" -> "Ink"
-        normalized == "pencil" -> "Grain"
-        normalized == "charcoal" -> "Dry"
-        normalized == "wash" -> "Wash"
-        normalized == "imported" -> "Import"
-        else -> "Tip"
-    }
-}
-
-private fun textureSubtype(entry: BrushTextureEntry): String {
-    return when (resolveTexturePreviewSubtype(entry.reference, entry.name, entry.source)) {
-        com.animation.libelulart.data.brush.BrushTexturePreviewSubtype.PROCEDURAL -> "procedural"
-        com.animation.libelulart.data.brush.BrushTexturePreviewSubtype.INK_TIP -> "ink"
-        com.animation.libelulart.data.brush.BrushTexturePreviewSubtype.PENCIL_GRAIN -> "pencil"
-        com.animation.libelulart.data.brush.BrushTexturePreviewSubtype.CHARCOAL_EDGE -> "charcoal"
-        com.animation.libelulart.data.brush.BrushTexturePreviewSubtype.WASH -> "wash"
-        com.animation.libelulart.data.brush.BrushTexturePreviewSubtype.IMPORTED -> "imported"
-        else -> "generic"
-    }
-}
-
-private fun brushTextureAccent(label: String): Color {
-    val normalized = label.lowercase()
-    return when {
-        "charcoal" in normalized -> Color(0xFFD8B36A)
-        "pencil" in normalized -> Color(0xFF9CB7D9)
-        "ink" in normalized -> Color(0xFFA3E1D4)
-        "water" in normalized -> Color(0xFF7EBEE7)
-        "import" in normalized -> WarmAccent
-        else -> Color(0xFF89C2FF)
-    }
-}
-
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSketchHeroStroke(preset: BrushPreset) {
-    val variant = kotlin.math.abs(preset.id.hashCode() + (preset.spacing * 1000f).toInt()) % 3
-    val path = heroStrokePath(size, 0.74f, 0.24f, 0.82f, 0.28f)
-    drawPath(
-        path = path,
-        color = Color(0xFFF7F7F4),
-        style = Stroke(width = (size.height * (0.16f * (0.86f + (preset.size / 24f).coerceIn(0.2f, 1.4f) * 0.22f))).coerceIn(10f, 34f), cap = StrokeCap.Round)
-    )
-    repeat(64) { index ->
-        val t = index / 63f
-        val point = pointOnHeroPath(size, t)
-        val jitter = (sin((index + preset.id.hashCode()) * 0.62f) * size.height * 0.016f).toFloat()
-        drawCircle(
-            color = Color.White.copy(alpha = 0.08f + previewNoise(index + preset.id.hashCode()) * 0.18f),
-            radius = (size.height * 0.014f * (0.8f + previewNoise(index * 29 + preset.id.hashCode()))).coerceAtLeast(1f),
-            center = Offset(point.x, point.y + jitter)
-        )
-    }
-    repeat(18) { index ->
-        val t = index / 17f
-        val point = pointOnHeroPath(size, t)
-        drawCircle(
-            color = Color(0xFFEDE3CC).copy(alpha = 0.12f + previewNoise(index + 93) * 0.14f),
-            radius = size.height * 0.011f,
-            center = point
-        )
-    }
-    if (variant != 1) {
-        drawPath(
-            path = heroStrokePath(size, 0.7f, 0.48f, 0.67f, 0.46f),
-            color = Color.White.copy(alpha = 0.18f),
-            style = Stroke(width = size.height * 0.032f, cap = StrokeCap.Round)
-        )
-    }
-}
-
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawInkingHeroStroke(preset: BrushPreset) {
-    val variant = kotlin.math.abs(preset.id.hashCode() + (preset.opacity * 100f).toInt()) % 3
-    val mainPath = when (variant) {
-        0 -> heroStrokePath(size, 0.62f, 0.36f, 0.6f, 0.34f)
-        1 -> heroStrokePath(size, 0.58f, 0.34f, 0.56f, 0.32f)
-        else -> heroStrokePath(size, 0.66f, 0.42f, 0.62f, 0.38f)
-    }
-    drawPath(
-        path = mainPath,
-        color = Color(0xFFF9F9F6),
-        style = Stroke(width = (size.height * 0.1f * (0.9f + (preset.size / 28f).coerceIn(0.15f, 1.1f) * 0.18f)).coerceIn(8f, 24f), cap = StrokeCap.Round)
-    )
-    drawPath(
-        path = heroStrokePath(size, 0.68f, 0.5f, 0.64f, 0.42f + variant * 0.02f),
-        color = Color.White.copy(alpha = 0.2f),
-        style = Stroke(width = size.height * 0.035f, cap = StrokeCap.Round)
-    )
-}
-
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCalligraphyHeroStroke() {
-    drawPath(
-        path = heroRibbonPath(size, 0.68f, 0.18f),
-        color = Color(0xFFF8F8F4)
-    )
-    drawPath(
-        path = heroStrokePath(size, 0.68f, 0.18f, 0.78f, 0.26f),
-        color = Color.White.copy(alpha = 0.14f),
-        style = Stroke(width = size.height * 0.03f, cap = StrokeCap.Round)
-    )
-}
-
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawMarkerHeroStroke() {
-    drawPath(
-        path = heroRibbonPath(size, 0.72f, 0.22f),
-        color = Color(0xFFF8F8F4)
-    )
-    repeat(18) { index ->
-        drawLine(
-            color = Color.White.copy(alpha = 0.06f + previewNoise(index) * 0.08f),
-            start = Offset(size.width * (0.18f + index * 0.024f), size.height * 0.42f),
-            end = Offset(size.width * (0.4f + index * 0.024f), size.height * 0.62f),
-            strokeWidth = 1.1f
-        )
-    }
-    drawPath(
-        path = heroStrokePath(size, 0.73f, 0.54f, 0.7f, 0.48f),
-        color = Color.White.copy(alpha = 0.17f),
-        style = Stroke(width = size.height * 0.05f, cap = StrokeCap.Round)
-    )
-}
-
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawDerivedHeroStroke(preset: BrushPreset) {
-    when {
-        preset.shape == BrushShape.MARKER -> drawMarkerHeroStroke()
-        preset.shape == BrushShape.CALLIGRAPHY -> drawCalligraphyHeroStroke()
-        preset.customTexturePath?.contains("pencil", ignoreCase = true) == true -> drawSketchHeroStroke(preset)
-        preset.customTexturePath?.contains("charcoal", ignoreCase = true) == true -> drawSketchHeroStroke(preset)
-        preset.spacing > 0.42f -> drawSketchHeroStroke(preset)
-        else -> drawInkingHeroStroke(preset)
-    }
-}
-
-private fun pointOnHeroPath(size: Size, t: Float): Offset {
-    val clampedT = t.coerceIn(0f, 1f)
-    val p0 = Offset(size.width * 0.13f, size.height * 0.74f)
-    val p1 = Offset(size.width * 0.3f, size.height * 0.24f)
-    val p2 = Offset(size.width * 0.64f, size.height * 0.82f)
-    val p3 = Offset(size.width * 0.88f, size.height * 0.28f)
-    val oneMinusT = 1f - clampedT
-    return (p0 * (oneMinusT * oneMinusT * oneMinusT)) +
-        (p1 * (3f * oneMinusT * oneMinusT * clampedT)) +
-        (p2 * (3f * oneMinusT * clampedT * clampedT)) +
-        (p3 * (clampedT * clampedT * clampedT))
-}
-
 @Composable
-private fun rememberBrushPresetThumbnail(thumbnailPath: String?): androidx.compose.ui.graphics.ImageBitmap? {
-    return remember(thumbnailPath) {
-        thumbnailPath
-            ?.takeIf { File(it).exists() }
-            ?.let { BitmapFactory.decodeFile(it) }
-            ?.asImageBitmap()
+private fun rememberBrushPresetThumbnail(
+    thumbnailPath: String?
+): androidx.compose.ui.graphics.ImageBitmap? {
+    val key = thumbnailPath ?: "procedural"
+    return remember<androidx.compose.ui.graphics.ImageBitmap?>(key) {
+        runCatching {
+            if (thumbnailPath != null) {
+                val file = java.io.File(thumbnailPath)
+                if (file.exists()) {
+                    android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+                        ?.asImageBitmap()
+                } else null
+            } else null
+        }.getOrNull()
     }
 }
 
@@ -2339,40 +2068,32 @@ private fun rememberBrushPreviewBitmap(
     spec: BrushPreviewSpec,
     widthPx: Int,
     heightPx: Int
-): androidx.compose.ui.graphics.ImageBitmap {
-    val context = LocalContext.current
-    val renderer = remember(context) { BrushPreviewRenderer(context.applicationContext) }
-    return remember(spec, widthPx, heightPx) {
-        renderer.render(spec, widthPx, heightPx).asImageBitmap()
+): android.graphics.Bitmap? {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val key = "${spec.stableId}_${spec.size}_${spec.opacity}_${spec.shape}_${spec.textureReference}_${widthPx}x${heightPx}"
+    return remember<android.graphics.Bitmap?>(key) {
+        runCatching {
+            BrushPreviewRenderer(context).render(spec, widthPx, heightPx)
+        }.getOrNull()
     }
 }
 
 @Composable
 private fun BrushInfoChip(
     label: String,
-    tint: Color
+    tint: Color,
+    modifier: Modifier = Modifier
 ) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(tint.copy(alpha = 0.14f))
+    Text(
+        text = label,
+        color = tint,
+        fontSize = 9.sp,
+        fontWeight = FontWeight.Normal,
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(DarkSurfaceVariant.copy(alpha = 0.5f))
             .padding(horizontal = 6.dp, vertical = 2.dp)
-    ) {
-        Text(label, color = tint, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-private fun presetIsFactory(preset: BrushPreset): Boolean = preset.isFactoryPreset
-
-private fun brushShapeLabel(shape: BrushShape): String {
-    return when (shape) {
-        BrushShape.ROUND -> "Round"
-        BrushShape.SQUARE -> "Square"
-        BrushShape.CALLIGRAPHY -> "Calligraphy"
-        BrushShape.MARKER -> "Marker"
-        BrushShape.PENCIL -> "Pencil"
-        BrushShape.AIRBRUSH -> "Airbrush"
-    }
+    )
 }
 
 @Composable
@@ -2471,7 +2192,7 @@ private fun CompactBrushToolPreview(
         spec = BrushPreviewSpec.fromPreset(previewPreset, BrushPreviewKind.TOOLBAR_ICON),
         widthPx = 112,
         heightPx = 112
-    )
+    )?.asImageBitmap()
     Box(
         modifier = modifier
             .graphicsLayer {
@@ -2481,8 +2202,8 @@ private fun CompactBrushToolPreview(
               .clip(CircleShape)
               .background(Color(0xFF101114))
       ) {
-          Image(
-              bitmap = previewImage,
+           Image(
+               bitmap = previewImage ?: androidx.compose.ui.graphics.ImageBitmap(1, 1),
               contentDescription = "Preview ${previewPreset.name}",
               contentScale = ContentScale.Crop,
               modifier = Modifier.fillMaxSize()
