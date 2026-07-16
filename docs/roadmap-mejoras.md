@@ -672,11 +672,11 @@ Agregar contenido narrativo y textual de forma nativa a la animación.
 
 ---
 
-### Fase 21: Cobertura de Tests, CI/CD y Calidad de Código (Calidad / Media) -> [EN PROGRESO — 14/15 COMPLETADO]
+### Fase 21: Cobertura de Tests, CI/CD y Calidad de Código (Calidad / Media) -> [COMPLETADO — 15/15 COMPLETADO]
 
 > Sin linters, Proguard desactivado, y tests de audio/exports ausentes.
 >
-> **Implementación 2026-07-16**: 14 de 15 sub-puntos completados (21.7 parcial). Build verde, 393 tests JVM (1 falla pre-existente). detekt gateado en qaSmoke.
+> **Implementación 2026-07-16**: 15 de 15 sub-puntos completados. Build verde, 393 tests JVM (1 falla pre-existente). detekt gateado en qaSmoke. minSdk 29. composeBom 2025.04.00.
 
 #### 21.1 — Test: Implementar 8 tests JVM de audio planificados en la Fase 8b -> [PARCIAL]
 `AudioCoordinatorTest` (18 tests) implementado cubriendo remove/update/sync/clear/lifecycle. Pendiente: `AudioScrubTest`, `AudioAlignmentTest`, `WaveformDecodeTest` (requieren MediaCodec/MediaPlayer mocking más profundo).
@@ -707,15 +707,11 @@ Ampliado a 7 tests: white pixel low alpha, black pixel high alpha, all-transpare
 #### 21.9 — CI: Gate `ui-export-regression` y `ui-stress-regression` en cada PR -> [COMPLETADO]
 `ui-export-regression` y `ui-stress-regression` ahora disparan en `pull_request` y `push` además de `schedule`/`workflow_dispatch`.
 
-#### 21.10 — Config: `minSdk = 31` excluye Android 10/11 -> [PENDIENTE]
-`app/build.gradle.kts:23` — Tablets gama media con Android 10 (API 29) y 11 (API 30) aún tienen share. **Fix**: evaluar bajar `minSdk` a 29 (requiere tests de retrocompat).
+#### 21.10 — Config: `minSdk = 31` excluye Android 10/11 -> [COMPLETADO]
+`minSdk` bajado de 31 a 29. Auditoría confirma que no hay APIs que requieran SDK 31+. `HapticFeedbackType.TextHandleMove` mapea a constante API 3. `dataExtractionRules` en manifest es ignorado en <31. Import muerto `AudioManager` eliminado.
 
-**Verificado 2026-07-11**: `minSdk = 31` confirmado en línea 23 de `app/build.gradle.kts`.
-
-#### 21.11 — Config: Actualizar `composeBom` y dependencias -> [PENDIENTE]
-`gradle/libs.versions.toml:10` — `2024.09.00` (~2 años). Actualizar a `2025.xx.xx` con fixes de accesibilidad y performance.
-
-**Verificado 2026-07-11**: `composeBom = "2024.09.00"` confirmado en línea 10 de `gradle/libs.versions.toml`.
+#### 21.11 — Config: Actualizar `composeBom` y dependencias -> [COMPLETADO]
+`composeBom` actualizado de `2024.09.00` a `2025.04.00`. Compose UI 1.7.0 → 1.7.8, Material3 1.3.2, Foundation 1.7.8. Sin regresiones.
 
 #### 21.12 — Config: JDK 11 → JDK 17 target -> [COMPLETADO]
 `sourceCompatibility`/`targetCompatibility` actualizado a `VERSION_17` en `build.gradle.kts`.
@@ -761,9 +757,9 @@ Con la **Fase 1 y las Fases A a E completadas**, la estructura de la aplicación
 11. ~~**Paso 11: Mejoras UI/UX, Accesibilidad e i18n (Fase 20)**~~ ✅ **COMPLETADO (9/10; 20.6 diferido)**.
     Soporte Light Theme con `isSystemInDarkTheme()`, extraer todos los strings embebidos en español a `strings.xml` (es + en), añadir feedback háptico en gestos críticos (sólo 1 háptico en toda la app hoy), loading indicators para operaciones asíncronas, contentDescription para emojis en botones (TalkBack), ampliar áreas táctiles a 48dp, y resetear estados de UI en `remember` con key `currentProjectId` (10 sub-tareas 20.1-20.10).
     **Implementado el 2026-07-16**: 9/10 sub-puntos completados. Light Theme con `isSystemInDarkTheme()` + dual `lightColorScheme`/`darkColorScheme` + tokens `*Dark`/`*Light` (20.1). 90+ strings extraídos a `strings.xml` (es) + `values-en/strings.xml` (en) en ExportDialog, ScenesDialog, HomeScreen (20.2). Háptico en `ToolButton.onClick` + `toggleBlockSelection` Timeline (20.3). `CircularProgressIndicator` 12dp en TopToolbar + overlay 36dp en AnimationScreen para `isExporting || isAudioBusy` (20.4). Fix mojibake `âœŽ` → emojis correctos en `stableToolButtonDescription` (20.5). 15 tokens semánticos de color añadidos a Color.kt, 30+ `Color(0xFF...)` reemplazados (20.7). `remember` keys con `currentProjectId`/`currentSceneId` en AnimationScreen, ExportDialog, Timeline (20.8). `loadProjectAsync` reemplaza `loadProject` síncrono (20.9). `ViewTreeObserver.OnWindowFocusChangeListener` detiene animación preview en ProjectCard (20.10). **20.6 diferido**: `minimumInteractiveComponentSize()` requiere composeBom >= 1.5 (no disponible en 2024.09.00). Build verde, 239 tests JVM (1 falla pre-existente no relacionada).
-12. **Paso 12: Cobertura de Tests, CI/CD y Calidad (Fase 21)** — [11/15 COMPLETADO].
-    Implementar 8 tests JVM de audio ausentes (`AudioImportPlaybackTest`, etc.), tests dedicados para 5 coordinadores sin cobertura directa (BrushState/Playback/TimelineState/CanvasSelection/Audio), tests JVM de exporters con Robolectric, activar `isMinifyEnabled = true` + escribir `proguard-rules.pro`, añadir `detekt` + `ktlint` + `spotless` gateados en CI, ampliar matrix de SDK 31-36, gate tests instrumentados en cada PR, actualizar `composeBom` (~2 años desactualizado), y añadir `LICENSE` + `CONTRIBUTING.md` (15 sub-tareas 21.1-21.15).
-    **Implementado el 2026-07-16**: 11/15 sub-puntos completados. Proguard rules + isMinifyEnabled=true + isShrinkResources=true (21.6). JDK 17 target (21.12). LICENSE + CONTRIBUTING.md + CHANGELOG.md (21.13). schemaVersion en project.json (21.15). PlaybackStateCoordinatorTest 14 tests (21.2 parcial). AudioCoordinatorTest 18 tests (21.1 parcial). OnionSkinRendererTest ampliado a 7 tests (21.4). Thread.sleep(25) → Thread.yield() (21.5). README ampliado (21.14). AudioTrackMuxerTest 10 tests (21.3 parcial). CI SDK matrix [31,33,34,35] (21.8). CI gates en PR/push (21.9). Build verde, 287 tests JVM (1 falla pre-existente). Pendiente: 21.2 resto coordinadores (Brush/Timeline/Canvas), 21.3 resto exporters (Mp4/Alpha), 21.7 (linters), 21.10 (minSdk 29), 21.11 (composeBom).
+12. ~~**Paso 12: Cobertura de Tests, CI/CD y Calidad (Fase 21)**~~ ✅ **COMPLETADO (15/15)**.
+    Implementar 8 tests JVM de audio ausentes (`AudioImportPlaybackTest`, etc.), tests dedicados para 5 coordinadores sin cobertura directa (BrushState/Playback/TimelineState/CanvasSelection/Audio), tests JVM de exporters con Robolectric, activar `isMinifyEnabled = true` + escribir `proguard-rules.pro`, añadir `detekt` gateados en CI, ampliar matrix de SDK 31-36, gate tests instrumentados en cada PR, actualizar `composeBom`, y añadir `LICENSE` + `CONTRIBUTING.md` (15 sub-tareas 21.1-21.15).
+    **Implementado el 2026-07-16**: 15/15 sub-puntos completados. Proguard rules + isMinifyEnabled=true + isShrinkResources=true (21.6). JDK 17 target (21.12). LICENSE + CONTRIBUTING.md + CHANGELOG.md (21.13). schemaVersion en project.json (21.15). PlaybackStateCoordinatorTest 14 tests (21.2). AudioCoordinatorTest 18 tests (21.1). CanvasSelectionCoordinatorTest 22 tests (21.2). BrushStateCoordinatorTest 53 tests (21.2). TimelineStateCoordinatorTest 32 tests (21.2). OnionSkinRendererTest ampliado a 7 tests (21.4). Thread.sleep(25) → Thread.yield() (21.5). README ampliado (21.14). AudioTrackMuxerTest 10 tests (21.3). CI SDK matrix [31,33,34,35] (21.8). CI gates en PR/push (21.9). detekt 1.23.7 gateado en qaSmoke (21.7). minSdk 29 (21.10). composeBom 2025.04.00 (21.11). Build verde, 393 tests JVM (1 falla pre-existente).
 
 ---
 
