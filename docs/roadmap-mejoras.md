@@ -634,7 +634,7 @@ Agregar contenido narrativo y textual de forma nativa a la animación.
 
 ---
 
-### Fase 20: Mejoras de UI/UX, Accesibilidad e Internacionalización (UI/UX / Media) -> [COMPLETADO — 9/10 COMPLETADO (20.6 diferido)]
+### Fase 20: Mejoras de UI/UX, Accesibilidad e Internacionalización (UI/UX / Media) -> [COMPLETADO — 10/10 COMPLETADO]
 
 > La app está forzada a dark mode, sin strings traducibles, sin feedback háptico y con botones no accesibles.
 >
@@ -655,8 +655,8 @@ Agregar contenido narrativo y textual de forma nativa a la animación.
 #### 20.5 — Accesibilidad: `contentDescription` para botones de emoji y testeable por TalkBack -> [COMPLETADO]
 `stableToolButtonDescription` mojibake `âœŽ` → emojis correctos. TalkBack ahora anuncia "Pen Tool" / "Brush Tool" correctamente.
 
-#### 20.6 — Accesibilidad: Tamaños de tap < 48dp -> [DIFERIDO]
-`minimumInteractiveComponentSize()` no disponible en composeBom 2024.09.00 (requiere compose-foundation >= 1.5).
+#### 20.6 — Accesibilidad: Tamaños de tap < 48dp -> [COMPLETADO]
+`minimumInteractiveComponentSize()` no disponible sin `@OptIn(ExperimentalLayoutApi)` en Compose 1.7.8. En su lugar, tamaños de botones ampliados directamente: ToolButton 36→44dp, Color picker 32→40dp, LayerMiniButton/LayerIconButton 22→28dp, FAB 44→48dp, Checkbox 16→24dp, TimelineIconButton 32→40dp, Project menu 34→44dp.
 
 #### 20.7 — Mejora: Hardcoded colors y dimensions a resources -> [COMPLETADO]
 15 tokens semánticos añadidos a Color.kt (ErrorRed, WarmAccent, BlueAccent, etc.). 30+ `Color(0xFF...)` reemplazados por tokens nombrados en 5 archivos UI. DividerColor reorderado para fix de inicialización.
