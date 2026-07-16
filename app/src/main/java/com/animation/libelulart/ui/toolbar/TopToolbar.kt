@@ -546,7 +546,7 @@ fun TopToolbar(
             Box {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(40.dp)
                         .testTag(UiTestTags.TOOLBAR_BRUSH_COLOR)
                         .semantics { contentDescription = "Brush Color" }
                         .clip(CircleShape)
@@ -2646,7 +2646,7 @@ private fun ToolButton(
 
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(44.dp)
             .testTag(resolvedTestTag)
             .semantics(mergeDescendants = true) {
                 contentDescription = resolvedAccessibilityLabel

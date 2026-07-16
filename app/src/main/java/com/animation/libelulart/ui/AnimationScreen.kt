@@ -238,7 +238,7 @@ fun AnimationScreen(
                 androidx.compose.material3.FloatingActionButton(
                     onClick = { importAudioLauncher.launch("audio/*") },
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .testTag(UiTestTags.AUDIO_IMPORT_FAB),
                     containerColor = AccentPink,
                     contentColor = Color.White
@@ -512,7 +512,7 @@ private fun FloatingLayersPanel(
                         checked = layer.isVisible,
                         onCheckedChange = { viewModel.toggleLayerVisibility(index) },
                         modifier = Modifier
-                            .size(16.dp)
+                            .size(24.dp)
                             .testTag(UiTestTags.layerVisibility(index))
                             .semantics { contentDescription = if (layer.isVisible) "Ocultar capa" else "Mostrar capa" },
                         colors = CheckboxDefaults.colors(
@@ -661,7 +661,7 @@ private fun LayerMiniButton(
     }
     Box(
         modifier = modifier
-            .size(22.dp)
+            .size(28.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(bgColor)
             .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier),
@@ -692,7 +692,7 @@ private fun LayerIconButton(
     }
     Box(
         modifier = modifier
-            .size(22.dp)
+            .size(28.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(bgColor)
             .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)

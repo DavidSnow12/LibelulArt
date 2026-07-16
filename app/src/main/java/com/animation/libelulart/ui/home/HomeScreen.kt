@@ -539,7 +539,7 @@ private fun ProjectCard(
             Box {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(44.dp)
                         .testTag(UiTestTags.homeProjectMenuButton(project.id))
                         .clip(CircleShape)
                         .background(DarkPanel)
