@@ -681,8 +681,8 @@ Agregar contenido narrativo y textual de forma nativa a la animación.
 #### 21.1 — Test: Implementar 8 tests JVM de audio planificados en la Fase 8b -> [PARCIAL]
 `AudioCoordinatorTest` (18 tests) implementado cubriendo remove/update/sync/clear/lifecycle. Pendiente: `AudioScrubTest`, `AudioAlignmentTest`, `WaveformDecodeTest` (requieren MediaCodec/MediaPlayer mocking más profundo).
 
-#### 21.2 — Test: Tests JVM para coordinadores sin cobertura propia -> [PARCIAL — 2/5]
-`PlaybackStateCoordinatorTest` (14 tests) + `AudioCoordinatorTest` (18 tests) implementados. Pendiente: `BrushStateCoordinator`, `TimelineStateCoordinator`, `CanvasSelectionCoordinator`.
+#### 21.2 — Test: Tests JVM para coordinadores sin cobertura propia -> [PARCIAL — 3/5]
+`PlaybackStateCoordinatorTest` (14 tests) + `AudioCoordinatorTest` (18 tests) + `CanvasSelectionCoordinatorTest` (22 tests) implementados. Pendiente: `BrushStateCoordinator`, `TimelineStateCoordinator`.
 
 #### 21.3 — Test: Tests JVM para exporters (`Mp4Exporter`, `AlphaVideoExporter`, `AudioTrackMuxer`) -> [PARCIAL]
 `AudioTrackMuxerTest` (10 tests) implementado cubriendo edge cases de prepare (null/empty/muted/nonexistent/zero-duration), release idempotency, flushPending/muxAll no-op sin prepare, AudioMixClip invariants. Pendiente: Mp4Exporter + AlphaVideoExporter (requieren MediaCodec hardware mocking más profundo).
