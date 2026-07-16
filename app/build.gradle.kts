@@ -7,7 +7,15 @@ import org.gradle.testing.jacoco.tasks.JacocoReport
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.detekt)
     jacoco
+}
+
+detekt {
+    config.setFrom("config/detekt.yml")
+    buildUponDefaultConfig = true
+    parallel = true
+    ignoreFailures = true
 }
 
 android {
@@ -216,7 +224,7 @@ tasks.register<JacocoCoverageVerification>("jacocoCriticalCoverageVerification")
 tasks.register("qaSmoke") {
     group = "verification"
     description = "Runs the fast JVM regression suite."
-    dependsOn("compileDebugKotlin", "testDebugUnitTest")
+    dependsOn("compileDebugKotlin", "testDebugUnitTest", "detekt")
 }
 
 tasks.register("qaDeep") {

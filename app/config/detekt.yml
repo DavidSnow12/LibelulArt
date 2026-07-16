@@ -1,0 +1,28 @@
+build:
+  maxIssues: 0
+
+complexity:
+  active: false
+
+style:
+  active: true
+  WildcardImport:
+    active: false
+  MaxLineLength:
+    active: false
+  ReturnCount:
+    active: false
+  MagicNumber:
+    active: false
+
+naming:
+  active: true
+  FunctionNaming:
+    active: false
+  PackageNaming:
+    active: false
+
+performance:
+  active: true
+  SpreadOperator:
+    active: false
