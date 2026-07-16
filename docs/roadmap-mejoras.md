@@ -528,7 +528,7 @@ Agregar contenido narrativo y textual de forma nativa a la animación.
 
 ---
 
-### Fase 19: Refactorización Arquitectónica y Performance (Técnico / Alta prioridad) -> [15/16 COMPLETADO | 19.16 diferido]
+### Fase 19: Refactorización Arquitectónica y Performance (Técnico / Alta prioridad) -> [16/16 COMPLETADO]
 
 > God methods, duplicate lógica, y allocaciones en hot path que degradan mantenibilidad y frame rate.
 >
@@ -624,9 +624,9 @@ Agregar contenido narrativo y textual de forma nativa a la animación.
 **Verificado 2026-07-11**: `isEyedropperActive` en línea 370-371 declara `var ... by mutableStateOf(false)` con `private set`. Exposición vía `eyedropperActive(value)` y `toggleEyedropper()`.
 
 #### 19.16 — Refactor: `getBlocks()`, `getCurrentLayers()` devuelven `MutableList` directamente -> [COMPLETADO]
-`AnimationViewModel.kt:830,1296` — El caller puede mutar sin pasar por el ViewModel. **Fix**: devolver `List<Immutable>` (copia) o `SnapshotStateList`.
+`getBlocks()` retorna `List<TimelineBlock>` (copia read-only); mutable vía `getBlocksMutable()` con `@RestrictTo`. `getCurrentLayers()` retorna `List<Layer>`; mutable vía `getCurrentLayersMutable()` con `@RestrictTo`. `Layer.deepCopy()` y `Frame.deepCopy()` añadidos para mitigar aliasing de Bitmap compartido tras `copy()`.
 
-**Verificado 2026-07-11**: `getBlocks()` (875-877) retorna `List<TimelineBlock>` (copia read-only); el mutable se expone vía `getBlocksMutable()` con `@RestrictTo(LIBRARY_GROUP)` (880-882). Igual con `getCurrentLayers()` (1523-1525, tipo `List<Layer>`) vs `getCurrentLayersMutable()` (1528-1530, `@RestrictTo`).
+**Implementado 2026-07-16**: `Layer.deepCopy()` copia bitmap (ARGB_8888) y raster independientemente. `Frame.deepCopy()` mapea todas las layers a través de `deepCopy()`. `LayerDeepCopyTest` (8 tests JVM) valida independencia de bitmap/raster/strokes, preservación de metadata, y manejo de bitmap reciclado. Conversión completa `var`→`val` diferida por riesgo (~200+ callers); `deepCopy()` mitiga el bug central de aliasing.
 
 ---
 
