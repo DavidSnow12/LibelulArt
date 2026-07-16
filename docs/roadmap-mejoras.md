@@ -672,19 +672,17 @@ Agregar contenido narrativo y textual de forma nativa a la animación.
 
 ---
 
-### Fase 21: Cobertura de Tests, CI/CD y Calidad de Código (Calidad / Media) -> [EN PROGRESO — 6/15 COMPLETADO]
+### Fase 21: Cobertura de Tests, CI/CD y Calidad de Código (Calidad / Media) -> [EN PROGRESO — 8/15 COMPLETADO]
 
 > Sin linters, Proguard desactivado, y tests de audio/exports ausentes.
 >
-> **Implementación 2026-07-16**: 6 de 15 sub-puntos completados (21.2 parcial, 21.4, 21.5, 21.6, 21.12, 21.13, 21.15). Build verde, 259 tests JVM (1 falla pre-existente).
+> **Implementación 2026-07-16**: 8 de 15 sub-puntos completados (21.1 parcial, 21.2 parcial, 21.4, 21.5, 21.6, 21.12, 21.13, 21.14, 21.15). Build verde, 277 tests JVM (1 falla pre-existente).
 
-#### 21.1 — Test: Implementar 8 tests JVM de audio planificados en la Fase 8b -> [PENDIENTE]
-`AudioImportPlaybackTest`, `AudioScrubTest`, `AudioAlignmentTest`, `WaveformDecodeTest`, `TimelineAudioLaneZoomTest` (roadmap líneas 218-255). Hoy no existen. El playback de audio está reportado como buggy y sin cobertura JVM directa.
+#### 21.1 — Test: Implementar 8 tests JVM de audio planificados en la Fase 8b -> [PARCIAL]
+`AudioCoordinatorTest` (18 tests) implementado cubriendo remove/update/sync/clear/lifecycle. Pendiente: `AudioScrubTest`, `AudioAlignmentTest`, `WaveformDecodeTest` (requieren MediaCodec/MediaPlayer mocking más profundo).
 
-**Verificado 2026-07-11**: Ninguno de los 5 archivos existe en `app/src/test/`. Solo hay `AudioPersistenceLegacyTest`, `AudioClipTest` y `AudioMixTest`.
-
-#### 21.2 — Test: Tests JVM para coordinadores sin cobertura propia -> [PARCIAL — 1/5]
-`PlaybackStateCoordinatorTest` (14 tests) implementado. Pendiente: `BrushStateCoordinator`, `TimelineStateCoordinator`, `CanvasSelectionCoordinator`, `AudioCoordinator`.
+#### 21.2 — Test: Tests JVM para coordinadores sin cobertura propia -> [PARCIAL — 2/5]
+`PlaybackStateCoordinatorTest` (14 tests) + `AudioCoordinatorTest` (18 tests) implementados. Pendiente: `BrushStateCoordinator`, `TimelineStateCoordinator`, `CanvasSelectionCoordinator`.
 
 #### 21.3 — Test: Tests JVM para exporters (`Mp4Exporter`, `AlphaVideoExporter`, `AudioTrackMuxer`) -> [PENDIENTE]
 Hoy dependen 100% de instrumentados. **Fix**: tests JVM con `MediaCodec` en Robolectric @Config(sdk=34).
@@ -727,10 +725,8 @@ Ampliado a 7 tests: white pixel low alpha, black pixel high alpha, all-transpare
 #### 21.13 — Docs: Licencia, CONTRIBUTING, CHANGELOG -> [COMPLETADO]
 `LICENSE` (MIT), `CONTRIBUTING.md` con guidelines de build/test/code style, `CHANGELOG.md` con historial completo de fases.
 
-#### 21.14 — Docs: README ampliado con suites de tests y badges de build -> [PENDIENTE]
-`README.md` — Sin sección "Test" detallada que liste `qaSmoke`/`qaDeep`/`qaUi`/`qaUiStress`. Sin badges de coverage. Sin enlace al roadmap. **Fix**: badges + sección Tests + enlacesámetros.
-
-**Verificado 2026-07-11**: Confirmado en `README.md` (sin sección "Test" detallada ni badges).
+#### 21.14 — Docs: README ampliado con suites de tests y badges de build -> [COMPLETADO]
+README con tabla de test suites (qaSmoke/qaDeep/qaUi/qaUiExport/qaUiStress), coverage gates por paquete, roadmap progress summary, enlace a LICENSE.
 
 #### 21.15 — Config: Versionado explícito de `project.json` con `schemaVersion` -> [COMPLETADO]
 `CURRENT_SCHEMA_VERSION=1` añadido a `ProjectFileRepository.kt`. `schemaVersion` escrito en `saveProject` y autosave. Forward-compatible: advierte si loaded version > current pero continúa con best-effort.
@@ -767,9 +763,9 @@ Con la **Fase 1 y las Fases A a E completadas**, la estructura de la aplicación
 11. ~~**Paso 11: Mejoras UI/UX, Accesibilidad e i18n (Fase 20)**~~ ✅ **COMPLETADO (9/10; 20.6 diferido)**.
     Soporte Light Theme con `isSystemInDarkTheme()`, extraer todos los strings embebidos en español a `strings.xml` (es + en), añadir feedback háptico en gestos críticos (sólo 1 háptico en toda la app hoy), loading indicators para operaciones asíncronas, contentDescription para emojis en botones (TalkBack), ampliar áreas táctiles a 48dp, y resetear estados de UI en `remember` con key `currentProjectId` (10 sub-tareas 20.1-20.10).
     **Implementado el 2026-07-16**: 9/10 sub-puntos completados. Light Theme con `isSystemInDarkTheme()` + dual `lightColorScheme`/`darkColorScheme` + tokens `*Dark`/`*Light` (20.1). 90+ strings extraídos a `strings.xml` (es) + `values-en/strings.xml` (en) en ExportDialog, ScenesDialog, HomeScreen (20.2). Háptico en `ToolButton.onClick` + `toggleBlockSelection` Timeline (20.3). `CircularProgressIndicator` 12dp en TopToolbar + overlay 36dp en AnimationScreen para `isExporting || isAudioBusy` (20.4). Fix mojibake `âœŽ` → emojis correctos en `stableToolButtonDescription` (20.5). 15 tokens semánticos de color añadidos a Color.kt, 30+ `Color(0xFF...)` reemplazados (20.7). `remember` keys con `currentProjectId`/`currentSceneId` en AnimationScreen, ExportDialog, Timeline (20.8). `loadProjectAsync` reemplaza `loadProject` síncrono (20.9). `ViewTreeObserver.OnWindowFocusChangeListener` detiene animación preview en ProjectCard (20.10). **20.6 diferido**: `minimumInteractiveComponentSize()` requiere composeBom >= 1.5 (no disponible en 2024.09.00). Build verde, 239 tests JVM (1 falla pre-existente no relacionada).
-12. **Paso 12: Cobertura de Tests, CI/CD y Calidad (Fase 21)** — [6/15 COMPLETADO].
+12. **Paso 12: Cobertura de Tests, CI/CD y Calidad (Fase 21)** — [8/15 COMPLETADO].
     Implementar 8 tests JVM de audio ausentes (`AudioImportPlaybackTest`, etc.), tests dedicados para 5 coordinadores sin cobertura directa (BrushState/Playback/TimelineState/CanvasSelection/Audio), tests JVM de exporters con Robolectric, activar `isMinifyEnabled = true` + escribir `proguard-rules.pro`, añadir `detekt` + `ktlint` + `spotless` gateados en CI, ampliar matrix de SDK 31-36, gate tests instrumentados en cada PR, actualizar `composeBom` (~2 años desactualizado), y añadir `LICENSE` + `CONTRIBUTING.md` (15 sub-tareas 21.1-21.15).
-    **Implementado el 2026-07-16**: 6/15 sub-puntos completados. Proguard rules + isMinifyEnabled=true + isShrinkResources=true (21.6). JDK 17 target (21.12). LICENSE + CONTRIBUTING.md + CHANGELOG.md (21.13). schemaVersion en project.json (21.15). PlaybackStateCoordinatorTest 14 tests (21.2 parcial). OnionSkinRendererTest ampliado a 7 tests (21.4). Thread.sleep(25) → Thread.yield() (21.5). Build verde, 259 tests JVM (1 falla pre-existente). Pendiente: 21.1 (tests audio), 21.2 resto coordinadores, 21.3 (exporters), 21.7-21.11 (linters, CI, composeBom), 21.14 (README).
+    **Implementado el 2026-07-16**: 8/15 sub-puntos completados. Proguard rules + isMinifyEnabled=true + isShrinkResources=true (21.6). JDK 17 target (21.12). LICENSE + CONTRIBUTING.md + CHANGELOG.md (21.13). schemaVersion en project.json (21.15). PlaybackStateCoordinatorTest 14 tests (21.2 parcial). AudioCoordinatorTest 18 tests (21.1 parcial). OnionSkinRendererTest ampliado a 7 tests (21.4). Thread.sleep(25) → Thread.yield() (21.5). README ampliado con test suites + coverage gates + roadmap (21.14). Build verde, 277 tests JVM (1 falla pre-existente). Pendiente: 21.2 resto coordinadores (Brush/Timeline/Canvas), 21.3 (exporters), 21.7-21.11 (linters, CI, composeBom, minSdk).
 
 ---
 
