@@ -648,7 +648,10 @@ class DrawingViewAdvancedInteractionTest {
     }
 
     private fun waitForFillResult(): Boolean {
-        repeat(60) {
+        // 21.5: replaced Thread.sleep(25) with yield + idle polling.
+        // The fill executor runs on a background thread; we just need to
+        // pump the Main looper and check the bitmap repeatedly.
+        repeat(120) {
             shadowOf(Looper.getMainLooper()).idle()
             val bitmap = view.getCurrentBitmap()
             if (bitmap != null) {
@@ -662,7 +665,7 @@ class DrawingViewAdvancedInteractionTest {
                     bitmap.recycle()
                 }
             }
-            Thread.sleep(25)
+            Thread.yield()
         }
         shadowOf(Looper.getMainLooper()).idle()
         return false

@@ -246,6 +246,7 @@ class ProjectFileRepository(private val context: Context) {
                 framesDir.mkdirs()
 
                 val projectJson = JSONObject().apply {
+                    put("schemaVersion", CURRENT_SCHEMA_VERSION)
                     put("id", project.id)
                     put("name", project.name)
                     put("activeSceneId", project.activeSceneId)
@@ -288,6 +289,10 @@ class ProjectFileRepository(private val context: Context) {
                 if (!jsonFile.exists()) return@withProjectIoLock null
 
                 val obj = JSONObject(jsonFile.readText())
+                val schemaVersion = obj.optInt("schemaVersion", 0)
+                if (schemaVersion > CURRENT_SCHEMA_VERSION) {
+                    Log.w(TAG, "Project schemaVersion=$schemaVersion is newer than supported=$CURRENT_SCHEMA_VERSION, attempting best-effort load")
+                }
                 val geometry = geometryFromJson(obj)
                 val scenesArray = obj.optJSONArray("scenes") ?: JSONArray()
                 val scenes = mutableListOf<Scene>()
@@ -1046,6 +1051,7 @@ class ProjectFileRepository(private val context: Context) {
                 autosaveFramesDir.mkdirs()
 
                 val projectJson = JSONObject().apply {
+                    put("schemaVersion", CURRENT_SCHEMA_VERSION)
                     put("id", project.id)
                     put("name", project.name)
                     put("activeSceneId", project.activeSceneId)
@@ -1135,6 +1141,7 @@ class ProjectFileRepository(private val context: Context) {
         const val PROJECT_JSON = "project.json"
         const val PROJECT_JSON_BAK = "project.json.bak"
         const val PROJECT_JSON_TMP = "project.json.tmp"
+        const val CURRENT_SCHEMA_VERSION = 1
         private const val TAG = "ProjectFileRepository"
         private val sharedProjectIoLock = Any()
     }
