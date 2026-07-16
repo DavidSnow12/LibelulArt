@@ -896,7 +896,12 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val index = getTimelineSceneIndex()
         val (allPlacements, renderPlacements, lanePlacements) =
             resolveRenderPlacements(index)
-        val totalColumns = maxOf(index.frameCount + TIMELINE_EXTRA_COLUMNS, index.maxBlockEnd + 4)
+        val previewMaxTimeIndex = renderPlacements.maxOfOrNull { it.timeIndex } ?: 0
+        val totalColumns = maxOf(
+            index.frameCount + TIMELINE_EXTRA_COLUMNS,
+            index.maxBlockEnd + 4,
+            previewMaxTimeIndex + TIMELINE_EXTRA_COLUMNS
+        )
         val totalRows = maxOf(3, (renderPlacements.maxOfOrNull { it.laneIndex } ?: 0) + TIMELINE_EXTRA_ROWS)
         val detailMode = resolveTimelineDetailMode(slotWidthPx)
         val previewableBlockIds = if (detailMode != TimelineDetailMode.MINIMAL) {

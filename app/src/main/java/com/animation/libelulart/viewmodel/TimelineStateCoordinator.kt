@@ -266,6 +266,8 @@ internal class TimelineStateCoordinator(
                 selectedBlockIds = session.draggedBlockIds
             }
             incrementContentVersion()
+            invalidateCachedSceneIndex()
+            timelineDataVersion++
             if (layoutChanged) {
                 beforeLayout?.let(pushHistoryEntry)
             }
