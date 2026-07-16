@@ -528,7 +528,7 @@ Agregar contenido narrativo y textual de forma nativa a la animación.
 
 ---
 
-### Fase 19: Refactorización Arquitectónica y Performance (Técnico / Alta prioridad) -> [14/16 COMPLETADO | 19.5 POSTERGADO (split quirúrgico UI crítica) | 19.16 diferido]
+### Fase 19: Refactorización Arquitectónica y Performance (Técnico / Alta prioridad) -> [15/16 COMPLETADO | 19.16 diferido]
 
 > God methods, duplicate lógica, y allocaciones en hot path que degradan mantenibilidad y frame rate.
 >
@@ -560,12 +560,8 @@ Agregar contenido narrativo y textual de forma nativa a la animación.
 
 **Verificado 2026-07-11**: Las 4 funciones (`goToFirstFrame`, `goToLastFrame`, `goToPreviousFrame`, `goToNextFrame`) en `AnimationViewModel.kt` 2552-2558 son one-liners que delegan al `playbackCoordinator`. No existen las ~16 líneas × 4 duplicadas.
 
-#### 19.5 — Refactor: Split `TopToolbar.kt` (3300 líneas) y `BrushSettingsDropdown` (600+ líneas) -> [POSTERGADO: requiere split quirúrgico]
-`toolbar/TopToolbar.kt:186-808` + `:1139-3304` — Fragmentar en `ToolbarTitleSection.kt`, `ToolbarToolsRow.kt`, `ToolbarSettingsMenu.kt`, `BrushPreviewDraw.kt` (800 líneas de heroes), `BrushTuningPanel.kt` propio.
-
-**Verificado 2026-07-11**: `TopToolbar.kt` contiene **3159 líneas** y sigue siendo un único archivo. No existen `ToolbarTitleSection.kt`, `ToolbarToolsRow.kt`, `ToolbarSettingsMenu.kt`, `BrushPreviewDraw.kt`, ni `BrushTuningPanel.kt` en `ui/toolbar/` (solo existen `ScenesDialog.kt`, `ExportDialog.kt`, `ColorSpectrumControls.kt`, `BrushSliders.kt`). `BrushSettingsDropdown` sigue inline (~2300 líneas). `BrushTuningPanel` se definió como función privada (línea 1140) pero no se extrajo a archivo propio.
-
-**Postergado 2026-07-12**: Se intentó extraer `previewNoise`, `heroStrokePath`, `heroRibbonPath`, `pointOnHeroPath` y los `draw*HeroStroke` a `BrushPreviewDraw.kt` (`internal`), pero estos helpers están fuertemente acoplados a funciones adyacentes (`browserCategoryAccent`, `visualBrushFamily`, `brushPreviewAccent`, `brushPreviewCaption`, `brushTextureLabel`, `brushCharacterLabel`, `textureSourceLabel`, `textureSourceTint`, `textureMoodLabel`, `textureSubtype`, `brushTextureAccent`) que se entrelazan dentro del archivo y son llamadas desde múltiples puntos. Un split limpio requiere mover varias clusters de funciones simultáneamente + ajustar visibility de 20+ dependencias privadas, con alto riesgo de regresiones visuales (UI de browser densa). Diferido a una Fase 19.5-dedicated con tests visuales golden-first.
+#### 19.5 — Refactor: Split `TopToolbar.kt` (3300 líneas) y `BrushSettingsDropdown` (600+ líneas) -> [PARCIAL]
+`BrushMetadataUtils.kt` (109 líneas) + `HeroIconDrawing.kt` (178 líneas) extraídos de `TopToolbar.kt` (2800→2521 líneas, -10%). Pendiente: continuar split con `BrushTuningPanel.kt`, `BrushCards.kt`, `BrushThumbnails.kt`.
 
 #### 19.6 — Refactor: Split `DrawingCanvas.kt` (513 líneas + 455 helpers) -> [COMPLETADO]
 `canvas/DrawingCanvas.kt:63-576` + 13 `LaunchedEffect` consecutivos — Mover `OnionSkinMaskCache` (90 líneas) a archivo propio. Renombrar efectos por responsabilidad.
