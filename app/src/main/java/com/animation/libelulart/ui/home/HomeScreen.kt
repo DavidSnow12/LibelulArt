@@ -62,6 +62,7 @@ import com.animation.libelulart.ui.theme.DarkSurface
 import com.animation.libelulart.ui.theme.DividerColor
 import com.animation.libelulart.ui.theme.TextDimmed
 import com.animation.libelulart.ui.theme.TextPrimary
+import com.animation.libelulart.ui.theme.ErrorRed
 import com.animation.libelulart.viewmodel.AnimationViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -293,7 +294,7 @@ fun HomeScreen(
                     },
                     modifier = Modifier.testTag(UiTestTags.HOME_DELETE_CONFIRM)
                 ) {
-                    Text(stringResource(R.string.home_delete_confirm), color = Color(0xFFFF8A80))
+                    Text(stringResource(R.string.home_delete_confirm), color = ErrorRed)
                 }
             },
             dismissButton = {

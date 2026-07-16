@@ -66,6 +66,10 @@ import com.animation.libelulart.ui.theme.DarkSurfaceVariant
 import com.animation.libelulart.ui.theme.DividerColor
 import com.animation.libelulart.ui.theme.TextDimmed
 import com.animation.libelulart.ui.theme.TextPrimary
+import com.animation.libelulart.ui.theme.ErrorRed
+import com.animation.libelulart.ui.theme.ErrorRedBorder
+import com.animation.libelulart.ui.theme.ErrorRedDim
+import com.animation.libelulart.ui.theme.PlaceholderGradientEnd
 import com.animation.libelulart.ui.project.StoryboardPanel
 import com.animation.libelulart.viewmodel.AnimationViewModel
 import kotlinx.coroutines.Dispatchers
@@ -520,7 +524,7 @@ private fun StoryboardPlaceholder(sceneName: String, index: Int) {
                     colors = listOf(
                         AccentPink.copy(alpha = 0.25f),
                         DarkSurfaceVariant,
-                        Color(0xFF1E1E22)
+                        PlaceholderGradientEnd
                     )
                 )
             ),
@@ -672,17 +676,17 @@ private fun SceneActionChip(
 ) {
     val background = when {
         !enabled -> DarkSurfaceVariant.copy(alpha = 0.25f)
-        danger -> Color(0x33FF8A80)
+        danger -> ErrorRedDim
         else -> AccentPink.copy(alpha = 0.14f)
     }
     val border = when {
         !enabled -> DividerColor.copy(alpha = 0.25f)
-        danger -> Color(0x66FF8A80)
+        danger -> ErrorRedBorder
         else -> AccentPink.copy(alpha = 0.7f)
     }
     val textColor = when {
         !enabled -> TextDimmed
-        danger -> Color(0xFFFF8A80)
+        danger -> ErrorRed
         else -> AccentPink
     }
 

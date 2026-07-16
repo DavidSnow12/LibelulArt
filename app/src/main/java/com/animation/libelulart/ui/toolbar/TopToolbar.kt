@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -106,6 +107,10 @@ import com.animation.libelulart.ui.theme.SliderThumb
 import com.animation.libelulart.ui.theme.SliderTrack
 import com.animation.libelulart.ui.theme.TextPrimary
 import com.animation.libelulart.ui.theme.TextSecondary
+import com.animation.libelulart.ui.theme.ErrorRed
+import com.animation.libelulart.ui.theme.BlueAccent
+import com.animation.libelulart.ui.theme.WarmAccent
+import com.animation.libelulart.ui.theme.WarmAccentDark
 import com.animation.libelulart.viewmodel.AnimationViewModel
 import kotlinx.coroutines.delay
 import android.graphics.BitmapFactory
@@ -331,13 +336,23 @@ fun TopToolbar(
                 contentAlignment = Alignment.CenterStart
             ) {
                 when {
-                    viewModel.isExporting -> Text(
-                        text = "Exportando...",
-                        color = TextSecondary,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    viewModel.isExporting -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 1.5.dp,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = "Exportando...",
+                            color = TextSecondary,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     viewModel.lastExportLabel != null -> Text(
                         text = "Exportado: ${viewModel.lastExportLabel}",
                         color = AccentPink,
@@ -347,14 +362,14 @@ fun TopToolbar(
                     )
                     viewModel.exportError != null -> Text(
                         text = viewModel.exportError ?: "Error de export",
-                        color = Color(0xFFFF8A80),
+                        color = ErrorRed,
                         fontSize = 10.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     viewModel.brushPresetFeedbackMessage != null -> Text(
                         text = viewModel.brushPresetFeedbackMessage ?: "",
-                        color = if (viewModel.brushPresetFeedbackIsError) Color(0xFFFF8A80) else AccentPink,
+                        color = if (viewModel.brushPresetFeedbackIsError) ErrorRed else AccentPink,
                         fontSize = 10.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -753,7 +768,7 @@ fun TopToolbar(
             },
             confirmButton = {
                 TextButton(onClick = viewModel::confirmDeletePreset) {
-                    Text("Borrar", color = Color(0xFFFF8A80))
+                    Text("Borrar", color = ErrorRed)
                 }
             }
         )
@@ -1327,7 +1342,7 @@ private fun BrushTextureVerticalList(
                 title = title,
                 subtitle = subtitle,
                 count = entries.size,
-                accent = Color(0xFFE1A36C),
+                accent = WarmAccent,
                 modifier = Modifier.weight(1f)
             )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1906,7 +1921,7 @@ private fun BrushPresetThumbnailCanvas(
         val corner = size.minDimension * 0.14f
         drawRoundRect(
             brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                colors = listOf(Color(0xFF3A3A3C), Color(0xFF2C2C2E))
+                colors = listOf(DarkSurfaceVariant, DarkSurface)
             ),
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(corner, corner)
         )
@@ -1948,7 +1963,7 @@ private fun BrushTextureThumbnailCanvas(
         val corner = size.minDimension * 0.14f
         drawRoundRect(
             brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                colors = listOf(Color(0xFF3A3A3C), Color(0xFF2C2C2E))
+                colors = listOf(DarkSurfaceVariant, DarkSurface)
             ),
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(corner, corner)
         )
@@ -2086,11 +2101,11 @@ private fun heroRibbonPath(
 private fun browserCategoryAccent(category: BrushBrowserCategory): Color {
     return when (category) {
         BrushBrowserCategory.SKETCHING -> Color(0xFFC0AA76)
-        BrushBrowserCategory.INKING -> Color(0xFF5798FF)
+        BrushBrowserCategory.INKING -> BlueAccent
         BrushBrowserCategory.CALLIGRAPHY -> Color(0xFFAD88F6)
-        BrushBrowserCategory.MARKERS -> Color(0xFFF09A54)
-        BrushBrowserCategory.TEXTURES -> Color(0xFF5798FF)
-        BrushBrowserCategory.IMPORTED -> Color(0xFFF09A54)
+        BrushBrowserCategory.MARKERS -> WarmAccentDark
+        BrushBrowserCategory.TEXTURES -> BlueAccent
+        BrushBrowserCategory.IMPORTED -> WarmAccentDark
         BrushBrowserCategory.USER_BRUSHES -> Color(0xFF63C7D6)
     }
 }
@@ -2157,7 +2172,7 @@ private fun textureSourceTint(entry: BrushTextureEntry): Color {
     return when {
         entry.isProcedural -> TextSecondary
         entry.reference?.startsWith("asset://") == true -> Color(0xFF8CCB9B)
-        else -> Color(0xFFE1A36C)
+        else -> WarmAccent
     }
 }
 
@@ -2193,7 +2208,7 @@ private fun brushTextureAccent(label: String): Color {
         "pencil" in normalized -> Color(0xFF9CB7D9)
         "ink" in normalized -> Color(0xFFA3E1D4)
         "water" in normalized -> Color(0xFF7EBEE7)
-        "import" in normalized -> Color(0xFFE1A36C)
+        "import" in normalized -> WarmAccent
         else -> Color(0xFF89C2FF)
     }
 }
@@ -2423,7 +2438,7 @@ private fun BrushPresetNameDialog(
                 label = { Text("Nombre", color = TextSecondary) },
                 isError = errorMessage != null,
                 supportingText = errorMessage?.let { message ->
-                    { Text(message, color = Color(0xFFFF8A80)) }
+                    { Text(message, color = ErrorRed) }
                 },
                 modifier = Modifier.fillMaxWidth()
             )

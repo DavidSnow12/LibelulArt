@@ -99,6 +99,7 @@ import com.animation.libelulart.ui.theme.DarkSurfaceVariant
 import com.animation.libelulart.ui.theme.DividerColor
 import com.animation.libelulart.ui.theme.TextDimmed
 import com.animation.libelulart.ui.theme.TextPrimary
+import com.animation.libelulart.ui.theme.ErrorRed
 import com.animation.libelulart.viewmodel.AnimationViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
@@ -678,13 +679,13 @@ private fun TimelineIconButton(
         else -> DarkSurface
     }
     val borderColor = when {
-        isDestructive && active -> Color(0xFFFF8A80)
+        isDestructive && active -> ErrorRed
         isDestructive -> Color(0xCCFF6B6B)
         active -> AccentPink.copy(alpha = 0.95f)
         else -> DividerColor.copy(alpha = 0.35f)
     }
     val iconTint = when {
-        isDestructive -> Color(0xFFFF8A80)
+        isDestructive -> ErrorRed
         active -> AccentPink
         else -> TextPrimary
     }
@@ -1375,7 +1376,7 @@ private fun TimelineSurface(
     val geometry = TimelineGeometry(slotWidthPx, rowHeightPx, rowSpacingPx, paddingPx)
     val latestPlacements by rememberUpdatedState(placements)
     val latestBlocksById by rememberUpdatedState(blocksById)
-    val audioClipsByBlockId = remember(viewModel.timelineVersion) {
+    val audioClipsByBlockId = remember(viewModel.currentProjectId, viewModel.currentSceneId, viewModel.timelineVersion) {
         viewModel.getAudioClipsForCurrentScene().associateBy { it.id }
     }
     val latestTotalColumns by rememberUpdatedState(totalColumns)
@@ -1401,7 +1402,7 @@ private fun TimelineSurface(
         availableHeightPx = (rowHeightPx - (previewContentInsetPx * 2f)).coerceAtLeast(1f)
     )
     var boxSelectionSession by remember { mutableStateOf<TimelineBoxSelectionSession?>(null) }
-    val previewImages = remember { mutableStateMapOf<Long, TimelinePreviewImageState>() }
+    val previewImages = remember(viewModel.currentProjectId) { mutableStateMapOf<Long, TimelinePreviewImageState>() }
     val visiblePreviewRequests = if (detailMode == TimelineDetailMode.MINIMAL) {
         emptyList()
     } else {
@@ -2189,7 +2190,7 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                     drawRect(
                         color = if (block.isAudio) {
                             if (isActive) AudioTealDim.copy(alpha = 0.85f) else AudioTealDim.copy(alpha = 0.55f)
-                        } else if (isActive) Color(0xFF3A3A3C) else Color(0xFF2C2C2E),
+                        } else if (isActive) DarkSurfaceVariant else DarkSurface,
                         topLeft = Offset(blockLeftPx, blockTopPx),
                         size = Size(blockWidthPx, rowHeightPx)
                     )
@@ -2331,7 +2332,7 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                     drawRect(
                         color = if (block.isAudio) {
                             if (isActive) AudioTeal else AudioTeal.copy(alpha = 0.45f)
-                        } else if (isActive) Color(0xFFFF2D55) else Color(0xFF48484A),
+                        } else if (isActive) Color(0xFFFF2D55) else DividerColor,
                         topLeft = Offset(blockLeftPx, blockTopPx),
                         size = Size(blockWidthPx, rowHeightPx),
                         style = Stroke(width = if (isActive) 3f else 2f)

@@ -54,6 +54,7 @@ import com.animation.libelulart.ui.theme.DarkSurface
 import com.animation.libelulart.ui.theme.DarkSurfaceVariant
 import com.animation.libelulart.ui.theme.TextPrimary
 import com.animation.libelulart.ui.theme.TextSecondary
+import com.animation.libelulart.ui.theme.ErrorRed
 import com.animation.libelulart.viewmodel.AnimationViewModel
 
 @Composable
@@ -69,7 +70,7 @@ fun ExportDialog(
         mutableStateOf(viewModel.project.canvasColor)
     }
     var selectedQuality by remember { mutableStateOf(ExportQualityPreset.MEDIUM) }
-    var fpsText by remember { mutableStateOf(viewModel.project.fps.toString()) }
+    var fpsText by remember(viewModel.currentProjectId, viewModel.project.fps) { mutableStateOf(viewModel.project.fps.toString()) }
     var exportAllFrames by remember { mutableStateOf(true) }
     val totalFrames = viewModel.getExportFrameCount(selectedSceneScope)
     var startFrameText by remember(selectedSceneScope, totalFrames) { mutableStateOf("1") }
@@ -559,7 +560,7 @@ fun ExportDialog(
                 if (errorMessage != null) {
                     Text(
                         text = errorMessage,
-                        color = Color(0xFFFF8A80),
+                        color = ErrorRed,
                         fontSize = 11.sp,
                         modifier = Modifier.testTag(UiTestTags.EXPORT_DIALOG_ERROR)
                     )

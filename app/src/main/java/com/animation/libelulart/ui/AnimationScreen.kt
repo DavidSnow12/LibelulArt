@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -248,10 +249,25 @@ fun AnimationScreen(
                     )
                 }
             }
+
+            // Loading overlay for async operations (export, audio import)
+            if (viewModel.isExporting || viewModel.isAudioBusy) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.35f))
+                        .zIndex(10f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(36.dp),
+                        strokeWidth = 3.dp,
+                        color = AccentPink
+                    )
+                }
+            }
         }
     }
-
-    // Recovery dialog — shown when an autosave backup is available
     val restoreInfo = viewModel.pendingRestoreProjectInfo
     if (restoreInfo != null && !restoreInfo.isStartupRestore) {
         RestoreDialog(
@@ -274,12 +290,12 @@ private fun FloatingLayersPanel(
     var compactMode by remember { mutableStateOf(false) }
     val rowHeight = if (compactMode) 36.dp else 46.dp
     val rowStepPx = with(density) { (rowHeight + LAYER_ROW_GAP).toPx() }
-    var draggedLayerIndex by remember(layers.size) { mutableStateOf(-1) }
+    var draggedLayerIndex by remember(viewModel.currentProjectId, layers.size) { mutableStateOf(-1) }
     var dragOffsetY by remember { mutableStateOf(0f) }
     var isDragging by remember { mutableStateOf(false) }
-    var editingLayerId by remember(layers.size) { mutableStateOf<Long?>(null) }
-    var opacityLayerId by remember(layers.size) { mutableStateOf<Long?>(null) }
-    val thumbnailCache = remember { mutableStateMapOf<String, androidx.compose.ui.graphics.ImageBitmap>() }
+    var editingLayerId by remember(viewModel.currentProjectId, layers.size) { mutableStateOf<Long?>(null) }
+    var opacityLayerId by remember(viewModel.currentProjectId, layers.size) { mutableStateOf<Long?>(null) }
+    val thumbnailCache = remember(viewModel.currentProjectId) { mutableStateMapOf<String, androidx.compose.ui.graphics.ImageBitmap>() }
 
     Column(
         modifier = modifier
