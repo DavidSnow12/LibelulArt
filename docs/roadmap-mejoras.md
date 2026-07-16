@@ -672,17 +672,17 @@ Agregar contenido narrativo y textual de forma nativa a la animación.
 
 ---
 
-### Fase 21: Cobertura de Tests, CI/CD y Calidad de Código (Calidad / Media) -> [EN PROGRESO — 11/15 COMPLETADO]
+### Fase 21: Cobertura de Tests, CI/CD y Calidad de Código (Calidad / Media) -> [EN PROGRESO — 12/15 COMPLETADO]
 
 > Sin linters, Proguard desactivado, y tests de audio/exports ausentes.
 >
-> **Implementación 2026-07-16**: 11 de 15 sub-puntos completados. Build verde, 287 tests JVM (1 falla pre-existente).
+> **Implementación 2026-07-16**: 12 de 15 sub-puntos completados. Build verde, 380 tests JVM (1 falla pre-existente).
 
 #### 21.1 — Test: Implementar 8 tests JVM de audio planificados en la Fase 8b -> [PARCIAL]
 `AudioCoordinatorTest` (18 tests) implementado cubriendo remove/update/sync/clear/lifecycle. Pendiente: `AudioScrubTest`, `AudioAlignmentTest`, `WaveformDecodeTest` (requieren MediaCodec/MediaPlayer mocking más profundo).
 
-#### 21.2 — Test: Tests JVM para coordinadores sin cobertura propia -> [PARCIAL — 3/5]
-`PlaybackStateCoordinatorTest` (14 tests) + `AudioCoordinatorTest` (18 tests) + `CanvasSelectionCoordinatorTest` (22 tests) implementados. Pendiente: `BrushStateCoordinator`, `TimelineStateCoordinator`.
+#### 21.2 — Test: Tests JVM para coordinadores sin cobertura propia -> [PARCIAL — 4/5]
+`PlaybackStateCoordinatorTest` (14 tests) + `AudioCoordinatorTest` (18 tests) + `CanvasSelectionCoordinatorTest` (22 tests) + `BrushStateCoordinatorTest` (53 tests) implementados. Pendiente: `TimelineStateCoordinator`.
 
 #### 21.3 — Test: Tests JVM para exporters (`Mp4Exporter`, `AlphaVideoExporter`, `AudioTrackMuxer`) -> [PARCIAL]
 `AudioTrackMuxerTest` (10 tests) implementado cubriendo edge cases de prepare (null/empty/muted/nonexistent/zero-duration), release idempotency, flushPending/muxAll no-op sin prepare, AudioMixClip invariants. Pendiente: Mp4Exporter + AlphaVideoExporter (requieren MediaCodec hardware mocking más profundo).
