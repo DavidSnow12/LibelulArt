@@ -61,7 +61,13 @@ data class Layer(
     var isLocked: Boolean = false,
     var sourceRef: LayerSourceRef? = null,
     var blendMode: LayerBlendMode = LayerBlendMode.NORMAL
-)
+) {
+    fun deepCopy(): Layer = copy(
+        strokes = strokes.toMutableList(),
+        bitmap = bitmap?.takeIf { !it.isRecycled }?.copy(Bitmap.Config.ARGB_8888, true),
+        raster = raster?.deepCopy()
+    )
+}
 
 
 /**
@@ -73,7 +79,12 @@ data class Frame(
     var activeLayerId: Long? = layers.firstOrNull()?.id,
     val durationMs: Long = 125L, // 8 FPS default
     var durationMultiplier: Float = 1f // 1 = normal width, 2 = double, etc.
-)
+) {
+    fun deepCopy(): Frame = copy(
+        layers = layers.map { it.deepCopy() }.toMutableList(),
+        activeLayerId = activeLayerId
+    )
+}
 
 /**
  * Legacy timeline track kept for migration only.
