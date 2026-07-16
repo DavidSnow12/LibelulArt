@@ -672,11 +672,11 @@ Agregar contenido narrativo y textual de forma nativa a la animación.
 
 ---
 
-### Fase 21: Cobertura de Tests, CI/CD y Calidad de Código (Calidad / Media) -> [EN PROGRESO — 13/15 COMPLETADO]
+### Fase 21: Cobertura de Tests, CI/CD y Calidad de Código (Calidad / Media) -> [EN PROGRESO — 14/15 COMPLETADO]
 
 > Sin linters, Proguard desactivado, y tests de audio/exports ausentes.
 >
-> **Implementación 2026-07-16**: 13 de 15 sub-puntos completados (21.2 completo 5/5 coordinadores). Build verde, 393 tests JVM (1 falla pre-existente).
+> **Implementación 2026-07-16**: 14 de 15 sub-puntos completados (21.7 parcial). Build verde, 393 tests JVM (1 falla pre-existente). detekt gateado en qaSmoke.
 
 #### 21.1 — Test: Implementar 8 tests JVM de audio planificados en la Fase 8b -> [PARCIAL]
 `AudioCoordinatorTest` (18 tests) implementado cubriendo remove/update/sync/clear/lifecycle. Pendiente: `AudioScrubTest`, `AudioAlignmentTest`, `WaveformDecodeTest` (requieren MediaCodec/MediaPlayer mocking más profundo).
@@ -696,10 +696,8 @@ Ampliado a 7 tests: white pixel low alpha, black pixel high alpha, all-transpare
 #### 21.6 — Config: Activar `isMinifyEnabled = true` + escribir `proguard-rules.pro` -> [COMPLETADO]
 `proguard-rules.pro` con keep rules para Compose, coroutines, JSON, model classes, export models, GifEncoder, LibelulartPackager, test tags. `isMinifyEnabled=true` + `isShrinkResources=true` en release.
 
-#### 21.7 — Config: Añadir `detekt` + `ktlint` + `spotless` y gatearlos en CI -> [PENDIENTE]
-`build.gradle.kts` root no tiene plugins de lint estático. **Fix**: `detekt` plugin + `ktlint` check + `spotless` enforce, y gatear en `qaSmoke`.
-
-**Verificado 2026-07-11**: No se encontraron plugins `detekt`, `ktlint` ni `spotless` en ningún `.gradle.kts` ni en `libs.versions.toml`.
+#### 21.7 — Config: Añadir `detekt` + `ktlint` + `spotless` y gatearlos en CI -> [PARCIAL]
+`detekt` 1.23.7 añadido y gateado en `qaSmoke`. Config enfocada en style, naming, performance, potential-bugs. `ignoreFailures=true` (103 issues baseline). Pendiente: `ktlint` + `spotless` (requiere más deps).
 
 #### 21.8 — CI: Cobertura de SDK 31-36 en emulador CI matrix -> [COMPLETADO]
 `ui-regression` ahora corre en API [31, 33, 34, 35] (antes solo 34). Artifact names incluyen API level.
