@@ -1,3 +1,103 @@
 <resources>
     <string name="app_name">LibelulArt</string>
+
+    <!-- Export Dialog -->
+    <string name="export_title">Exportar animación</string>
+    <string name="export_resolution_label">Resolución: %1$d x %2$d</string>
+    <string name="export_section_format">Formato</string>
+    <string name="export_format_mp4">MP4</string>
+    <string name="export_format_mp4_transparent">MP4 Transparente</string>
+    <string name="export_format_gif">GIF</string>
+    <string name="export_format_png">PNG</string>
+    <string name="export_alpha_checking">Comprobando compatibilidad de MP4 Transparente…</string>
+    <string name="export_alpha_experimental_note">MP4 Transparente es experimental. Conserva transparencia si este dispositivo lo soporta.</string>
+    <string name="export_mp4_compatible_note">MP4: compatible y estable. No conserva transparencia.</string>
+    <string name="export_mp4_transparent_note">MP4 Transparente: experimental. Conserva transparencia si este dispositivo lo soporta.</string>
+    <string name="export_section_scenes">Escenas</string>
+    <string name="export_section_background">Fondo</string>
+    <string name="export_mp4_no_alpha_note">MP4 estándar usa una ruta sin alpha. Solo admite Color.</string>
+    <string name="export_alpha_transparent_attempt">MP4 Transparente intentará conservar transparencia real si el codec validado del dispositivo la soporta.</string>
+    <string name="export_alpha_solid_fallback">MP4 Transparente exportará un video experimental usando el color de fondo elegido.</string>
+    <string name="export_gif_transparency_note">GIF mantiene transparencia real en píxeles totalmente transparentes.</string>
+    <string name="export_png_transparency_note">PNG se exportará con alpha real y sin fondo de color.</string>
+    <string name="export_gif_partial_alpha_note">La transparencia parcial se ajusta al límite binario propio del formato GIF.</string>
+    <string name="export_background_color_label">Color de fondo</string>
+    <string name="export_fps_label">FPS (1-60)</string>
+    <string name="export_section_quality">Calidad</string>
+    <string name="export_section_range">Rango</string>
+    <string name="export_range_all">Todo</string>
+    <string name="export_range_manual">Manual</string>
+    <string name="export_range_start_label">Inicio</string>
+    <string name="export_range_end_label">Fin</string>
+    <string name="export_all_scenes_full_note">Todas las escenas se exportan completas en el orden actual del proyecto.</string>
+    <string name="export_png_sequence_folder_note">Se abrirá una carpeta principal con subcarpetas por escena.</string>
+    <string name="export_alpha_all_scenes_note">Se guardará un MP4 experimental con alpha real concatenando todas las escenas.</string>
+    <string name="export_alpha_current_scene_note">Se guardará un MP4 experimental con alpha real.</string>
+    <string name="export_png_folder_picker_note">Se abrirá el selector de carpeta para guardar la secuencia PNG.</string>
+    <string name="export_mp4_all_scenes_note">Se guardará un MP4 estándar sin alpha concatenando todas las escenas.</string>
+    <string name="export_gif_all_scenes_note">Se exportará un solo GIF concatenando todas las escenas.</string>
+    <string name="export_mp4_current_scene_note">Se guardará un MP4 estándar sin alpha.</string>
+    <string name="export_gif_file_picker_note">Se abrirá el selector de archivo para guardar el GIF.</string>
+    <string name="export_advanced_section">Avanzado</string>
+    <string name="export_gif_loop_section">Repeticiones GIF</string>
+    <string name="export_gif_loop_infinite">Infinito</string>
+    <string name="export_bitrate_section">Bitrate</string>
+    <string name="export_bitrate_auto">Auto</string>
+    <string name="export_bitrate_manual">Manual</string>
+    <string name="export_bitrate_value">%1$d Mbps</string>
+    <string name="export_output_resolution_section">Resolución de salida</string>
+    <string name="export_error_invalid_fps">Ingresa un FPS válido</string>
+    <string name="export_error_start_frame_positive">El frame inicial debe ser mayor que 0</string>
+    <string name="export_error_end_frame_positive">El frame final debe ser mayor que 0</string>
+    <string name="export_confirm_button">Elegir destino</string>
+    <string name="export_cancel_button">Cancelar</string>
+
+    <!-- Common -->
+    <string name="common_close">Cerrar</string>
+
+    <!-- Scenes Dialog -->
+    <string name="scenes_title">Storyboard &amp; Escenas</string>
+    <string name="scenes_subtitle">Arrastra para reordenar las escenas de tu animación.</string>
+    <string name="scenes_view_list">Lista</string>
+    <string name="scenes_view_grid">Mosaico</string>
+    <string name="scenes_close_symbol">✕</string>
+    <string name="scenes_drag_handle">☰</string>
+    <string name="scenes_active_badge">Activa</string>
+    <string name="scenes_thumbnail_desc">Miniatura %1$s</string>
+    <string name="scenes_card_meta">Escena %1$d · %2$d bloques</string>
+    <string name="scenes_actions_title">Acciones</string>
+    <string name="scenes_action_new">Nueva</string>
+    <string name="scenes_action_duplicate">Duplicar</string>
+    <string name="scenes_action_delete">Borrar</string>
+    <string name="scenes_name_section">Nombre de escena</string>
+    <string name="scenes_name_input_label">Nombre</string>
+    <string name="scenes_save_name_button">Guardar nombre</string>
+
+    <!-- Home Screen -->
+    <string name="home_title">Tus proyectos</string>
+    <string name="home_subtitle">Organiza y abre tus animaciones rápido.</string>
+    <string name="home_app_name">LibelulArt</string>
+    <string name="home_import_button">Importar (.libelulart)</string>
+    <string name="home_reload_button">Recargar</string>
+    <string name="home_new_project_default">Nuevo Proyecto</string>
+    <string name="home_delete_title">Borrar proyecto</string>
+    <string name="home_delete_message">Se borrará \'%1$s\' junto con todas sus escenas y frames.</string>
+    <string name="home_delete_confirm">Borrar</string>
+    <string name="home_delete_cancel">Cancelar</string>
+    <string name="home_empty_title">Aún no tienes proyectos</string>
+    <string name="home_empty_subtitle">Crea uno nuevo para empezar a animar con una vista en cuadrícula.</string>
+    <string name="home_thumbnail_desc">Miniatura del proyecto %1$s</string>
+    <string name="home_active_badge">Actual</string>
+    <string name="home_active_scene">Activa: %1$s</string>
+    <string name="home_updated_label">Actualizado: %1$s</string>
+    <string name="home_edit_project">Editar proyecto</string>
+    <string name="home_export_button">Exportar (.libelulart)</string>
+    <string name="home_export_success">Proyecto exportado con éxito</string>
+    <string name="home_export_error">Error al exportar proyecto</string>
+    <string name="home_import_success">Proyecto importado con éxito</string>
+    <string name="home_import_error">Error al importar el archivo .libelulart</string>
+    <string name="home_scene_count_singular">1 escena</string>
+    <string name="home_scene_count_plural">%1$d escenas</string>
+    <string name="home_project_meta">%1$dx%2$d | %3$d FPS</string>
+    <string name="home_new_project_button">+ Nuevo proyecto</string>
 </resources>

@@ -44,10 +44,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.animation.libelulart.R
 import com.animation.libelulart.data.project.ProjectSummary
 import com.animation.libelulart.ui.UiTestTags
 import com.animation.libelulart.ui.project.ProjectSettingsMode
@@ -98,9 +100,9 @@ fun HomeScreen(
                     viewModel.exportProject(id, out)
                 } ?: false
                 if (success) {
-                    Toast.makeText(context, "Proyecto exportado con éxito", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, context.getString(R.string.home_export_success), Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(context, "Error al exportar proyecto", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, context.getString(R.string.home_export_error), Toast.LENGTH_SHORT).show()
                 }
                 exportProjectId = null
             }
@@ -119,9 +121,9 @@ fun HomeScreen(
                     viewModel.importProject(input)
                 } ?: false
                 if (success) {
-                    Toast.makeText(context, "Proyecto importado con éxito", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, context.getString(R.string.home_import_success), Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(context, "Error al importar el archivo .libelulart", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, context.getString(R.string.home_import_error), Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -140,20 +142,20 @@ fun HomeScreen(
         ) {
             Column {
                 Text(
-                    text = "Tus proyectos",
+                    text = stringResource(R.string.home_title),
                     color = TextPrimary,
                     fontSize = 28.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Organiza y abre tus animaciones rapido.",
+                    text = stringResource(R.string.home_subtitle),
                     color = TextDimmed,
                     fontSize = 13.sp
                 )
             }
             Spacer(modifier = Modifier.weight(1f))
             Text(
-                text = "LibelulArt",
+                text = stringResource(R.string.home_app_name),
                 color = AccentPink,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
@@ -167,18 +169,18 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             ActionChip(
-                text = "+ Nuevo proyecto",
+                text = stringResource(R.string.home_new_project_button),
                 testTag = UiTestTags.HOME_CREATE_BUTTON,
                 onClick = { showCreateSheet = true }
             )
             ActionChip(
-                text = "Importar (.libelulart)",
+                text = stringResource(R.string.home_import_button),
                 testTag = "home:importProjectButton",
                 onClick = { importLauncher.launch("*/*") },
                 emphasized = false
             )
             ActionChip(
-                text = "Recargar",
+                text = stringResource(R.string.home_reload_button),
                 testTag = UiTestTags.HOME_REFRESH_BUTTON,
                 onClick = { viewModel.refreshProjectList() },
                 emphasized = false
@@ -244,14 +246,15 @@ fun HomeScreen(
     }
 
     if (showCreateSheet) {
+        val defaultProjectName = stringResource(R.string.home_new_project_default)
         ProjectSettingsSheet(
             mode = ProjectSettingsMode.CREATE,
-            initialName = "Nuevo Proyecto",
+            initialName = defaultProjectName,
             initialFps = 8,
             onDismiss = { showCreateSheet = false },
             onSubmit = { name, fps, width, height, canvasColor ->
                 viewModel.createNewProject(
-                    name = name.ifBlank { "Nuevo Proyecto" },
+                    name = name.ifBlank { defaultProjectName },
                     fps = fps,
                     projectWidth = width ?: 1920,
                     projectHeight = height ?: 1080,
@@ -280,8 +283,8 @@ fun HomeScreen(
     deleteTarget?.let { project ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("Borrar proyecto") },
-            text = { Text("Se borrara '${project.name}' junto con todas sus escenas y frames.") },
+            title = { Text(stringResource(R.string.home_delete_title)) },
+            text = { Text(stringResource(R.string.home_delete_message, project.name)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -290,7 +293,7 @@ fun HomeScreen(
                     },
                     modifier = Modifier.testTag(UiTestTags.HOME_DELETE_CONFIRM)
                 ) {
-                    Text("Borrar", color = Color(0xFFFF8A80))
+                    Text(stringResource(R.string.home_delete_confirm), color = Color(0xFFFF8A80))
                 }
             },
             dismissButton = {
@@ -298,7 +301,7 @@ fun HomeScreen(
                     onClick = { deleteTarget = null },
                     modifier = Modifier.testTag(UiTestTags.HOME_DELETE_CANCEL)
                 ) {
-                    Text("Cancelar")
+                    Text(stringResource(R.string.home_delete_cancel))
                 }
             }
         )
@@ -334,13 +337,13 @@ private fun EmptyProjectsState(modifier: Modifier = Modifier) {
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "Aun no tienes proyectos",
+                text = stringResource(R.string.home_empty_title),
                 color = TextPrimary,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 18.sp
             )
             Text(
-                text = "Crea uno nuevo para empezar a animar con una vista en cuadricula.",
+                text = stringResource(R.string.home_empty_subtitle),
                 color = TextDimmed,
                 fontSize = 13.sp
             )
@@ -449,7 +452,7 @@ private fun ProjectCard(
             if (displayBitmap != null) {
                 Image(
                     bitmap = displayBitmap,
-                    contentDescription = "Miniatura del proyecto ${project.name}",
+                    contentDescription = stringResource(R.string.home_thumbnail_desc, project.name),
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Fit
                 )
@@ -466,7 +469,7 @@ private fun ProjectCard(
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text(
-                        text = "Actual",
+                        text = stringResource(R.string.home_active_badge),
                         color = TextPrimary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
@@ -483,7 +486,7 @@ private fun ProjectCard(
                     .padding(horizontal = 9.dp, vertical = 5.dp)
             ) {
                 Text(
-                    text = if (project.sceneCount == 1) "1 escena" else "${project.sceneCount} escenas",
+                    text = if (project.sceneCount == 1) stringResource(R.string.home_scene_count_singular) else stringResource(R.string.home_scene_count_plural, project.sceneCount),
                     color = TextPrimary,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Medium
@@ -510,13 +513,13 @@ private fun ProjectCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${project.canvasWidth}x${project.canvasHeight} | ${project.fps} FPS",
+                    text = stringResource(R.string.home_project_meta, project.canvasWidth, project.canvasHeight, project.fps),
                     color = TextDimmed,
                     fontSize = 12.sp,
                     maxLines = 1
                 )
                 Text(
-                    text = "Activa: ${project.activeSceneName}",
+                    text = stringResource(R.string.home_active_scene, project.activeSceneName),
                     color = AccentPink.copy(alpha = 0.88f),
                     fontSize = 11.sp,
                     modifier = Modifier.testTag(UiTestTags.homeProjectActiveScene(project.id)),
@@ -524,7 +527,7 @@ private fun ProjectCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Actualizado: $date",
+                    text = stringResource(R.string.home_updated_label, date),
                     color = TextDimmed,
                     fontSize = 11.sp,
                     maxLines = 1,
@@ -557,7 +560,7 @@ private fun ProjectCard(
                 ) {
                     DropdownMenuItem(
                         modifier = Modifier.testTag(UiTestTags.homeProjectEditAction(project.id)),
-                        text = { Text("Editar proyecto") },
+                        text = { Text(stringResource(R.string.home_edit_project)) },
                         onClick = {
                             showMenu = false
                             onEdit()
@@ -565,7 +568,7 @@ private fun ProjectCard(
                     )
                     DropdownMenuItem(
                         modifier = Modifier.testTag("homeProjectExportAction_${project.id}"),
-                        text = { Text("Exportar (.libelulart)") },
+                        text = { Text(stringResource(R.string.home_export_button)) },
                         onClick = {
                             showMenu = false
                             onExport()
@@ -573,7 +576,7 @@ private fun ProjectCard(
                     )
                     DropdownMenuItem(
                         modifier = Modifier.testTag(UiTestTags.homeProjectDeleteAction(project.id)),
-                        text = { Text("Borrar") },
+                        text = { Text(stringResource(R.string.home_delete_confirm)) },
                         onClick = {
                             showMenu = false
                             onDelete()

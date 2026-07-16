@@ -30,7 +30,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
@@ -38,6 +40,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.animation.libelulart.R
 import com.animation.libelulart.export.AlphaVideoCapability
 import com.animation.libelulart.export.ExportBackgroundMode
 import com.animation.libelulart.export.ExportFormat
@@ -109,7 +112,7 @@ fun ExportDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Exportar animacion") },
+        title = { Text(stringResource(R.string.export_title)) },
         text = {
             Column(
                 modifier = Modifier
@@ -119,15 +122,15 @@ fun ExportDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Resolucion: ${viewModel.project.canvasWidth} x ${viewModel.project.canvasHeight}",
+                    text = stringResource(R.string.export_resolution_label, viewModel.project.canvasWidth, viewModel.project.canvasHeight),
                     color = TextSecondary,
                     fontSize = 12.sp
                 )
 
-                ExportSectionTitle("Formato")
+                ExportSectionTitle(stringResource(R.string.export_section_format))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ExportChoiceChip(
-                        label = "MP4",
+                        label = stringResource(R.string.export_format_mp4),
                         selected = selectedFormat == ExportFormat.MP4_H264,
                         testTag = UiTestTags.exportDialogFormat("mp4"),
                         modifier = Modifier.weight(1f)
@@ -136,7 +139,7 @@ fun ExportDialog(
                         localError = null
                     }
                     ExportChoiceChip(
-                        label = "MP4 Transparente",
+                        label = stringResource(R.string.export_format_mp4_transparent),
                         selected = selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL,
                         enabled = alphaVideoCapability is AlphaVideoCapability.Supported,
                         testTag = UiTestTags.exportDialogFormat("mp4_transparent"),
@@ -150,7 +153,7 @@ fun ExportDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ExportChoiceChip(
-                        label = "GIF",
+                        label = stringResource(R.string.export_format_gif),
                         selected = selectedFormat == ExportFormat.GIF,
                         testTag = UiTestTags.exportDialogFormat("gif"),
                         modifier = Modifier.weight(1f)
@@ -159,7 +162,7 @@ fun ExportDialog(
                         localError = null
                     }
                     ExportChoiceChip(
-                        label = "PNG",
+                        label = stringResource(R.string.export_format_png),
                         selected = selectedFormat == ExportFormat.PNG_SEQUENCE,
                         testTag = UiTestTags.exportDialogFormat("png"),
                         modifier = Modifier.weight(1f)
@@ -171,7 +174,7 @@ fun ExportDialog(
 
                 when (alphaVideoCapability) {
                     AlphaVideoCapability.Checking -> Text(
-                        text = "Comprobando compatibilidad de MP4 Transparente...",
+                        text = stringResource(R.string.export_alpha_checking),
                         color = TextSecondary,
                         fontSize = 11.sp
                     )
@@ -183,7 +186,7 @@ fun ExportDialog(
                     is AlphaVideoCapability.Supported -> {
                         if (selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL) {
                             Text(
-                                text = "MP4 Transparente es experimental. Conserva transparencia si este dispositivo lo soporta.",
+                                text = stringResource(R.string.export_alpha_experimental_note),
                                 color = TextSecondary,
                                 fontSize = 11.sp
                             )
@@ -194,7 +197,7 @@ fun ExportDialog(
 
                 if (selectedFormat == ExportFormat.MP4_H264) {
                     Text(
-                        text = "MP4: compatible y estable. No conserva transparencia.",
+                        text = stringResource(R.string.export_mp4_compatible_note),
                         color = TextSecondary,
                         fontSize = 11.sp
                     )
@@ -202,13 +205,13 @@ fun ExportDialog(
                     alphaVideoCapability is AlphaVideoCapability.Supported
                 ) {
                     Text(
-                        text = "MP4 Transparente: experimental. Conserva transparencia si este dispositivo lo soporta.",
+                        text = stringResource(R.string.export_mp4_transparent_note),
                         color = TextSecondary,
                         fontSize = 11.sp
                     )
                 }
 
-                ExportSectionTitle("Escenas")
+                ExportSectionTitle(stringResource(R.string.export_section_scenes))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ExportChoiceChip(
                         label = ExportSceneScope.CURRENT_SCENE.label,
@@ -236,7 +239,7 @@ fun ExportDialog(
                     }
                 }
 
-                ExportSectionTitle("Fondo")
+                ExportSectionTitle(stringResource(R.string.export_section_background))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ExportChoiceChip(
                         label = ExportBackgroundMode.SOLID_COLOR.label,
@@ -263,7 +266,7 @@ fun ExportDialog(
 
                 if (!supportsTransparentBackground) {
                     Text(
-                        text = "MP4 estandar usa una ruta sin alpha. Solo admite Color.",
+                        text = stringResource(R.string.export_mp4_no_alpha_note),
                         color = TextSecondary,
                         fontSize = 11.sp
                     )
@@ -272,9 +275,9 @@ fun ExportDialog(
                 if (selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL) {
                     Text(
                         text = if (selectedBackgroundMode == ExportBackgroundMode.TRANSPARENT) {
-                            "MP4 Transparente intentara conservar transparencia real si el codec validado del dispositivo la soporta."
+                            stringResource(R.string.export_alpha_transparent_attempt)
                         } else {
-                            "MP4 Transparente exportara un video experimental usando el color de fondo elegido."
+                            stringResource(R.string.export_alpha_solid_fallback)
                         },
                         color = TextSecondary,
                         fontSize = 11.sp
@@ -284,16 +287,16 @@ fun ExportDialog(
                 if (selectedBackgroundMode == ExportBackgroundMode.TRANSPARENT) {
                     Text(
                         text = if (selectedFormat == ExportFormat.GIF) {
-                            "GIF mantiene transparencia real en pixeles totalmente transparentes."
+                            stringResource(R.string.export_gif_transparency_note)
                         } else {
-                            "PNG se exportara con alpha real y sin fondo de color."
+                            stringResource(R.string.export_png_transparency_note)
                         },
                         color = TextSecondary,
                         fontSize = 11.sp
                     )
                     if (selectedFormat == ExportFormat.GIF) {
                         Text(
-                            text = "La transparencia parcial se ajusta al limite binario propio del formato GIF.",
+                            text = stringResource(R.string.export_gif_partial_alpha_note),
                             color = TextSecondary,
                             fontSize = 11.sp
                         )
@@ -308,7 +311,7 @@ fun ExportDialog(
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "Color de fondo",
+                                text = stringResource(R.string.export_background_color_label),
                                 color = TextPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
@@ -349,14 +352,14 @@ fun ExportDialog(
                         localError = null
                     },
                     singleLine = true,
-                    label = { Text("FPS (1-60)") },
+                    label = { Text(stringResource(R.string.export_fps_label)) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag(UiTestTags.EXPORT_DIALOG_FPS_INPUT)
                 )
 
                 if (selectedFormat != ExportFormat.PNG_SEQUENCE) {
-                    ExportSectionTitle("Calidad")
+                    ExportSectionTitle(stringResource(R.string.export_section_quality))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ExportQualityPreset.entries.forEach { preset ->
                             ExportChoiceChip(
@@ -370,10 +373,10 @@ fun ExportDialog(
                 }
 
                 if (selectedSceneScope == ExportSceneScope.CURRENT_SCENE) {
-                    ExportSectionTitle("Rango")
+                    ExportSectionTitle(stringResource(R.string.export_section_range))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ExportChoiceChip(
-                            label = "Todo",
+                            label = stringResource(R.string.export_range_all),
                             selected = exportAllFrames,
                             testTag = UiTestTags.EXPORT_DIALOG_ALL_RANGE,
                             modifier = Modifier.weight(1f)
@@ -383,7 +386,7 @@ fun ExportDialog(
                             endFrameText = totalFrames.toString()
                         }
                         ExportChoiceChip(
-                            label = "Manual",
+                            label = stringResource(R.string.export_range_manual),
                             selected = !exportAllFrames,
                             testTag = UiTestTags.EXPORT_DIALOG_MANUAL_RANGE,
                             modifier = Modifier.weight(1f)
@@ -399,7 +402,7 @@ fun ExportDialog(
                                     localError = null
                                 },
                                 singleLine = true,
-                                label = { Text("Inicio") },
+                                label = { Text(stringResource(R.string.export_range_start_label)) },
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag(UiTestTags.EXPORT_DIALOG_START_INPUT)
@@ -411,7 +414,7 @@ fun ExportDialog(
                                     localError = null
                                 },
                                 singleLine = true,
-                                label = { Text("Fin") },
+                                label = { Text(stringResource(R.string.export_range_end_label)) },
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag(UiTestTags.EXPORT_DIALOG_END_INPUT)
@@ -420,7 +423,7 @@ fun ExportDialog(
                     }
                 } else {
                     Text(
-                        text = "Todas las escenas se exportan completas en el orden actual del proyecto.",
+                        text = stringResource(R.string.export_all_scenes_full_note),
                         color = TextSecondary,
                         fontSize = 11.sp
                     )
@@ -430,31 +433,31 @@ fun ExportDialog(
                     text = when {
                         selectedFormat == ExportFormat.PNG_SEQUENCE &&
                             selectedSceneScope == ExportSceneScope.ALL_SCENES -> {
-                            "Se abrira una carpeta principal con subcarpetas por escena."
+                            stringResource(R.string.export_png_sequence_folder_note)
                         }
                         selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL &&
                             selectedSceneScope == ExportSceneScope.ALL_SCENES -> {
-                            "Se guardara un MP4 experimental con alpha real concatenando todas las escenas."
+                            stringResource(R.string.export_alpha_all_scenes_note)
                         }
                         selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL -> {
-                            "Se guardara un MP4 experimental con alpha real."
+                            stringResource(R.string.export_alpha_current_scene_note)
                         }
                         selectedFormat == ExportFormat.PNG_SEQUENCE -> {
-                            "Se abrira el selector de carpeta para guardar la secuencia PNG."
+                            stringResource(R.string.export_png_folder_picker_note)
                         }
                         selectedFormat == ExportFormat.MP4_H264 &&
                             selectedSceneScope == ExportSceneScope.ALL_SCENES -> {
-                            "Se guardara un MP4 estandar sin alpha concatenando todas las escenas."
+                            stringResource(R.string.export_mp4_all_scenes_note)
                         }
                         selectedFormat == ExportFormat.GIF &&
                             selectedSceneScope == ExportSceneScope.ALL_SCENES -> {
-                            "Se exportara un solo GIF concatenando todas las escenas."
+                            stringResource(R.string.export_gif_all_scenes_note)
                         }
                         selectedFormat == ExportFormat.MP4_H264 -> {
-                            "Se guardara un MP4 estandar sin alpha."
+                            stringResource(R.string.export_mp4_current_scene_note)
                         }
                         else -> {
-                            "Se abrira el selector de archivo para guardar el GIF."
+                            stringResource(R.string.export_gif_file_picker_note)
                         }
                     },
                     color = TextSecondary,
@@ -471,7 +474,7 @@ fun ExportDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Avanzado",
+                        text = stringResource(R.string.export_advanced_section),
                         color = AccentPink,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
@@ -487,9 +490,10 @@ fun ExportDialog(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         // GIF Loop Count
                         if (selectedFormat == ExportFormat.GIF) {
-                            ExportSectionTitle("Repeticiones GIF")
+                            ExportSectionTitle(stringResource(R.string.export_gif_loop_section))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                val loopPresets = listOf(0 to "Infinito", 1 to "1x", 2 to "2x", 3 to "3x", 5 to "5x", 10 to "10x")
+                                val infiniteLabel = stringResource(R.string.export_gif_loop_infinite)
+                                val loopPresets = listOf(0 to infiniteLabel, 1 to "1x", 2 to "2x", 3 to "3x", 5 to "5x", 10 to "10x")
                                 loopPresets.forEach { (count, label) ->
                                     ExportChoiceChip(
                                         label = label,
@@ -503,16 +507,16 @@ fun ExportDialog(
 
                         // Bitrate (for MP4 and Alpha Video)
                         if (selectedFormat == ExportFormat.MP4_H264 || selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL) {
-                            ExportSectionTitle("Bitrate")
+                            ExportSectionTitle(stringResource(R.string.export_bitrate_section))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 ExportChoiceChip(
-                                    label = "Auto",
+                                    label = stringResource(R.string.export_bitrate_auto),
                                     selected = !manualBitrateEnabled,
                                     testTag = "export_bitrate_auto",
                                     modifier = Modifier.weight(1f)
                                 ) { manualBitrateEnabled = false }
                                 ExportChoiceChip(
-                                    label = "Manual",
+                                    label = stringResource(R.string.export_bitrate_manual),
                                     selected = manualBitrateEnabled,
                                     testTag = "export_bitrate_manual",
                                     modifier = Modifier.weight(1f)
@@ -520,7 +524,7 @@ fun ExportDialog(
                             }
                             if (manualBitrateEnabled) {
                                 Text(
-                                    text = "${bitrateSliderValue.toInt()} Mbps",
+                                    text = stringResource(R.string.export_bitrate_value, bitrateSliderValue.toInt()),
                                     color = TextPrimary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
@@ -536,7 +540,7 @@ fun ExportDialog(
                         }
 
                         // Output Resolution
-                        ExportSectionTitle("Resolución de salida")
+                        ExportSectionTitle(stringResource(R.string.export_output_resolution_section))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             val resPresets = listOf("Original", "720p", "1080p", "4K")
                             resPresets.forEach { preset ->
@@ -563,11 +567,14 @@ fun ExportDialog(
             }
         },
         confirmButton = {
+            val invalidFpsError = stringResource(R.string.export_error_invalid_fps)
+            val startFrameError = stringResource(R.string.export_error_start_frame_positive)
+            val endFrameError = stringResource(R.string.export_error_end_frame_positive)
             TextButton(
                 onClick = {
                     val fps = fpsText.toIntOrNull()
                     if (fps == null) {
-                        localError = "Ingresa un FPS valido"
+                        localError = invalidFpsError
                         return@TextButton
                     }
 
@@ -576,7 +583,7 @@ fun ExportDialog(
                     } else {
                         val parsed = startFrameText.toIntOrNull()
                         if (parsed == null || parsed <= 0) {
-                            localError = "El frame inicial debe ser mayor que 0"
+                            localError = startFrameError
                             return@TextButton
                         }
                         parsed - 1
@@ -587,7 +594,7 @@ fun ExportDialog(
                     } else {
                         val parsed = endFrameText.toIntOrNull()
                         if (parsed == null || parsed <= 0) {
-                            localError = "El frame final debe ser mayor que 0"
+                            localError = endFrameError
                             return@TextButton
                         }
                         parsed - 1
@@ -625,13 +632,13 @@ fun ExportDialog(
                     )
                 },
                 modifier = Modifier.testTag(UiTestTags.EXPORT_DIALOG_CONFIRM)
-            ) { Text("Elegir destino") }
+            ) { Text(stringResource(R.string.export_confirm_button)) }
         },
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
                 modifier = Modifier.testTag(UiTestTags.EXPORT_DIALOG_CANCEL)
-            ) { Text("Cancelar") }
+            ) { Text(stringResource(R.string.export_cancel_button)) }
         },
         containerColor = DarkSurface,
         titleContentColor = TextPrimary,

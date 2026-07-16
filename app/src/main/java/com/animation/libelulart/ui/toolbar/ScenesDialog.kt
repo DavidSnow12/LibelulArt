@@ -49,6 +49,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -57,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
+import com.animation.libelulart.R
 import com.animation.libelulart.ui.UiTestTags
 import com.animation.libelulart.ui.theme.AccentPink
 import com.animation.libelulart.ui.theme.DarkSurface
@@ -121,13 +123,13 @@ fun ScenesDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Storyboard & Escenas",
+                            text = stringResource(R.string.scenes_title),
                             color = TextPrimary,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Arrastra para reordenar las escenas de tu animación.",
+                            text = stringResource(R.string.scenes_subtitle),
                             color = TextDimmed,
                             fontSize = 12.sp
                         )
@@ -147,7 +149,7 @@ fun ScenesDialog(
                                 .clickable { isGridView = false }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            Text("Lista", color = if (!isGridView) AccentPink else TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.scenes_view_list), color = if (!isGridView) AccentPink else TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                         Box(
                             modifier = Modifier
@@ -156,7 +158,7 @@ fun ScenesDialog(
                                 .clickable { isGridView = true }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            Text("Mosaico", color = if (isGridView) AccentPink else TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.scenes_view_grid), color = if (isGridView) AccentPink else TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
 
@@ -172,7 +174,7 @@ fun ScenesDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "✕",
+                            text = stringResource(R.string.scenes_close_symbol),
                             color = TextPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
@@ -277,7 +279,7 @@ fun ScenesDialog(
                         onClick = onDismiss,
                         modifier = Modifier.testTag(UiTestTags.SCENE_DIALOG_CLOSE)
                     ) {
-                        Text("Cerrar", color = AccentPink)
+                        Text(stringResource(R.string.common_close), color = AccentPink)
                     }
                 }
             }
@@ -436,7 +438,7 @@ private fun StoryboardCard(
             if (thumbnail != null) {
                 Image(
                     bitmap = thumbnail!!,
-                    contentDescription = "Miniatura ${scene.name}",
+                    contentDescription = stringResource(R.string.scenes_thumbnail_desc, scene.name),
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Fit
                 )
@@ -467,7 +469,7 @@ private fun StoryboardCard(
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = "Activa",
+                            text = stringResource(R.string.scenes_active_badge),
                             color = AccentPink,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.SemiBold
@@ -477,7 +479,7 @@ private fun StoryboardCard(
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Escena ${index + 1} · ${scene.blocks.size} bloques",
+                text = stringResource(R.string.scenes_card_meta, index + 1, scene.blocks.size),
                 color = TextDimmed,
                 fontSize = 12.sp
             )
@@ -490,7 +492,7 @@ private fun StoryboardCard(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "☰",
+                text = stringResource(R.string.scenes_drag_handle),
                 color = if (isDragging) AccentPink else TextDimmed.copy(alpha = 0.6f),
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold
@@ -563,7 +565,7 @@ private fun InspectorPanel(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "Acciones",
+            text = stringResource(R.string.scenes_actions_title),
             color = TextPrimary,
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold
@@ -575,7 +577,7 @@ private fun InspectorPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             SceneActionChip(
-                text = "Nueva",
+                text = stringResource(R.string.scenes_action_new),
                 testTag = UiTestTags.SCENE_DIALOG_CREATE,
                 modifier = Modifier.weight(1f),
                 onClick = {
@@ -587,7 +589,7 @@ private fun InspectorPanel(
                 }
             )
             SceneActionChip(
-                text = "Duplicar",
+                text = stringResource(R.string.scenes_action_duplicate),
                 testTag = UiTestTags.SCENE_DIALOG_DUPLICATE,
                 modifier = Modifier.weight(1f),
                 enabled = selectedSceneId != null,
@@ -600,7 +602,7 @@ private fun InspectorPanel(
                 }
             )
             SceneActionChip(
-                text = "Borrar",
+                text = stringResource(R.string.scenes_action_delete),
                 testTag = UiTestTags.SCENE_DIALOG_DELETE,
                 modifier = Modifier.weight(1f),
                 enabled = scenes.size > 1 && selectedSceneId != null,
@@ -620,7 +622,7 @@ private fun InspectorPanel(
 
         // Rename Fields
         Text(
-            text = "Nombre de escena",
+            text = stringResource(R.string.scenes_name_section),
             color = TextDimmed,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium
@@ -633,7 +635,7 @@ private fun InspectorPanel(
                 .fillMaxWidth()
                 .testTag(UiTestTags.SCENE_DIALOG_NAME_INPUT),
             singleLine = true,
-            label = { Text("Nombre") }
+            label = { Text(stringResource(R.string.scenes_name_input_label)) }
         )
 
         TextButton(
@@ -654,7 +656,7 @@ private fun InspectorPanel(
                     shape = RoundedCornerShape(8.dp)
                 )
         ) {
-            Text("Guardar nombre", color = if (selectedSceneId != null && draftName.isNotBlank()) AccentPink else TextDimmed)
+            Text(stringResource(R.string.scenes_save_name_button), color = if (selectedSceneId != null && draftName.isNotBlank()) AccentPink else TextDimmed)
         }
     }
 }
