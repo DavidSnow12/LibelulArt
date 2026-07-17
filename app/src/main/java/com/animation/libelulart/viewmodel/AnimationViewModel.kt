@@ -156,7 +156,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         getProjectFps = { project.fps },
         incrementTimelineVersion = { timelineVersion++ },
         incrementFrameVersion = { frameVersion++ },
-        scheduleAutosave = { scheduleAutosave() }
+        scheduleAutosave = { scheduleAutosave() },
+        invalidateTimelineStructure = {
+            timelineCoordinator.invalidateTimelineStructure()
+        }
     )
 
     private val playbackCoordinator = PlaybackStateCoordinator(

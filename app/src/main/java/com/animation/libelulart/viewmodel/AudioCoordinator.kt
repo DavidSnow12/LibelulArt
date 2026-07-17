@@ -53,7 +53,8 @@ class AudioCoordinator(
     private val getProjectFps: () -> Int,
     private val incrementTimelineVersion: () -> Unit,
     private val incrementFrameVersion: () -> Unit,
-    private val scheduleAutosave: () -> Unit
+    private val scheduleAutosave: () -> Unit,
+    private val invalidateTimelineStructure: () -> Unit = {}
 ) {
 
     /**
@@ -197,6 +198,7 @@ class AudioCoordinator(
                 scene.blocks.add(block)
                 incrementTimelineVersion()
                 incrementFrameVersion()
+                invalidateTimelineStructure()
                 scheduleAutosave()
                 ensurePlayerFor(clip, projectId)
                 decodePeaksAsync(clipId, destFile)
@@ -255,6 +257,7 @@ class AudioCoordinator(
         applyClipSettingsToPlayer(updated)
         incrementTimelineVersion()
         incrementFrameVersion()
+        invalidateTimelineStructure()
         scheduleAutosave()
     }
 
@@ -298,6 +301,7 @@ class AudioCoordinator(
         ensurePlayerFor(newClip, projectId)
         incrementTimelineVersion()
         incrementFrameVersion()
+        invalidateTimelineStructure()
         scheduleAutosave()
         return newClipId
     }
@@ -313,6 +317,7 @@ class AudioCoordinator(
         pcmDecodingInFlight.remove(clipId)
         incrementTimelineVersion()
         incrementFrameVersion()
+        invalidateTimelineStructure()
         scheduleAutosave()
     }
 
@@ -351,6 +356,7 @@ class AudioCoordinator(
         scene.audioClips[index] = updated
         incrementTimelineVersion()
         incrementFrameVersion()
+        invalidateTimelineStructure()
         scheduleAutosave()
     }
 
