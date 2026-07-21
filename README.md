@@ -10,7 +10,7 @@ El proyecto esta construido con Kotlin + Jetpack Compose y actualmente vive como
 - Lenguaje principal: Kotlin
 - UI: Jetpack Compose
 - Namespace / applicationId: `com.animation.libelulart`
-- Min SDK: 31
+- Min SDK: 29
 - Target SDK: 36
 - Version actual: `1.0`
 
@@ -32,7 +32,7 @@ El proyecto esta construido con Kotlin + Jetpack Compose y actualmente vive como
 - Kotlin `2.2.10`
 - Android Gradle Plugin `9.1.0`
 - Gradle Wrapper `9.3.1`
-- Compose BOM `2024.09.00`
+- Compose BOM `2025.04.00`
 - Material 3
 - Robolectric + JUnit + AndroidX Test
 - JaCoCo para reportes y verificacion minima de cobertura
@@ -71,7 +71,7 @@ En Windows:
 
 | Command | Description | Scope |
 |---------|-------------|-------|
-| `./gradlew qaSmoke` | Fast JVM regression | Compile + 259 unit tests |
+| `./gradlew qaSmoke` | Fast JVM regression | Compile + ~393 unit tests |
 | `./gradlew qaDeep` | Deep regression + coverage | qaSmoke + JaCoCo report + coverage gates |
 | `./gradlew qaUi` | Instrumented UI tests | Connected device required |
 | `./gradlew qaUiExport` | Export E2E tests | PNG/GIF/MP4/Alpha pipeline |
@@ -81,7 +81,7 @@ En Windows:
 - `data.brush` ≥ 85% | `data.project` ≥ 85% | `model` ≥ 85%
 - `viewmodel` ≥ 45% | `timeline` ≥ 60% | `export` ≥ 35%
 
-**Test count**: 259 JVM unit tests (Robolectric @Config sdk=34) + instrumented E2E suite.
+**Test count**: ~393 JVM unit tests (Robolectric @Config sdk=34) + instrumented E2E suite.
 
 ## Integracion continua
 
@@ -113,10 +113,10 @@ El roadmap completo está en [`docs/roadmap-mejoras.md`](docs/roadmap-mejoras.md
 - Fases 1-6: ✅ Completadas (coordinadores, storyboard, blend modes, timeline, export, packaging)
 - Fase 8/8b/8c: ✅ Completadas (audio import, scrub, TimelineBlock nativo)
 - Fase 15: ✅ Autosave inteligente
-- Fase 18: ✅ 19/20 bug fixes críticos
-- Fase 19: ✅ 14/16 refactorización arquitectónica
+- Fase 18: ✅ 19/20 bug fixes críticos (18.16 diferido indefinidamente, mitigado por `deepCopy()`)
+- Fase 19: ✅ 16/16 refactorización arquitectónica (19.5 completado en 2026-07-21 con extracción de BrushSettingsDropdown.kt)
 - Fase 20: ✅ 9/10 UI/UX/accesibilidad/i18n
-- Fase 21: 🔄 6/15 tests/CI/CD/calidad (en progreso)
+- Fase 21: ✅ 15/15 tests/CI/CD/calidad + 1 test pre-existente anteriormente fallido ahora FIXED (2026-07-21)
 
 ## Licencia
 

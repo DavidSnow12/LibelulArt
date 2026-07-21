@@ -1793,6 +1793,14 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun applyHistoryEntry(entry: RasterHistoryEntry, target: RasterHistoryTarget) {
         selectHistoryTarget(target)
+        // Same rationale as in `refreshLayerCaches`: a raster restore
+        // via undo/redo can flip the layer's "has stored content" status
+        // (e.g. going from a red bitmap back to an empty raster). That
+        // membership drives `previewableBlockIds` in `TimelineSceneIndex`,
+        // and since the 19.9 cache only invalidates on `timelineDataVersion`,
+        // we need to bump it when the membership toggles so `canRenderBlockPreview`
+        // reflects the restored state.
+        val hadStoredContentBefore = layerHasStoredContent(target.layer)
         target.layer.raster?.recycle()
         // BUG-18.17: copy the snapshot instead of aliasing the same
         // TiledLayerRaster reference. Previously the live layer shared
@@ -1803,6 +1811,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         target.layer.raster = entry.snapshot.deepCopy()
         target.layer.sourceRef = null
         WorkspaceCompositor.refreshLayerStageCache(target.layer, project)
+        if (layerHasStoredContent(target.layer) != hadStoredContentBefore) {
+            timelineDataVersion++
+        }
         markBlockVisualChanged(target.block.id)
         frameVersion++
         contentVersion++
@@ -2424,6 +2435,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun replaceCurrentLayerStageBitmap(bitmap: Bitmap) {
         val layer = getCurrentLayer() ?: return
+        val hadStoredContentBefore = layerHasStoredContent(layer)
         WorkspaceCompositor.ensureLayerRaster(layer, project)
         val normalized = if (bitmap.width == canvasWidth && bitmap.height == canvasHeight) {
             bitmap
@@ -2434,14 +2446,40 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         if (normalized !== bitmap && !normalized.isRecycled) {
             normalized.recycle()
         }
-        refreshLayerCaches(layer, currentBlockId)
+        refreshLayerCaches(layer, currentBlockId, hadStoredContentBefore)
         scheduleAutosave()
     }
 
-    private fun refreshLayerCaches(layer: Layer, blockId: Long?) {
+    private fun refreshLayerCaches(layer: Layer, blockId: Long?, hadStoredContentBefore: Boolean = layerHasStoredContent(layer)) {
+        // Detect whether this mutation can flip the layer's
+        // "has stored content" status — that membership is what
+        // `previewableBlockIds` in `TimelineSceneIndex` captures, and
+        // since the 19.9 cache only invalidates on `timelineDataVersion`,
+        // failing to bump it here would leave the index stale after a
+        // stroke/clear/undo that toggles the block between empty and
+        // populated (see `AnimationViewModelTimelineFlowTest
+        // #renderTimelineBlockPreviewBitmap_clearsOnUndoToEmptyAndRestoresOnRedo`).
+        //
+        // The `hadStoredContentBefore` parameter exists so callers that
+        // mutate the raster BEFORE entering this helper (e.g.
+        // `replaceCurrentLayerStageBitmap` which calls
+        // `WorkspaceCompositor.ensureLayerRaster` + `replaceRect`)
+        // can capture the pre-mutation snapshot. Otherwise the before
+        // measurement would already see the post-mutation state and the
+        // empty → non-empty transition would never bump `timelineDataVersion`,
+        // leaving `previewableBlockIds` stale.
         WorkspaceCompositor.ensureLayerRaster(layer, project)
         layer.sourceRef = null
         WorkspaceCompositor.refreshLayerStageCache(layer, project)
+        if (layerHasStoredContent(layer) != hadStoredContentBefore) {
+            // Bumping timelineDataVersion forces `getTimelineSceneIndex()`
+            // to rebuild `previewableBlockIds` instead of returning the
+            // cached set, so `canRenderBlockPreview` reflects the new
+            // membership. This is still cheaper than rebuilding every
+            // frame because raster mutations that don't cross the
+            // empty/non-empty boundary leave the cache untouched.
+            timelineDataVersion++
+        }
         markBlockVisualChanged(blockId)
         frameVersion++
         contentVersion++
