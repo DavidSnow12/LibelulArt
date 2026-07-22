@@ -738,6 +738,12 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     fun setBrushColor(color: Int) = brushCoordinator.setBrushColor(color)
     fun addColorToPalette(color: Int) = brushCoordinator.addColorToPalette(color)
     fun removeColorFromPalette(color: Int) = brushCoordinator.removeColorFromPalette(color)
+    fun addColorsToPalette(colors: List<Int>) = brushCoordinator.addColorsToPalette(colors)
+    fun applyHarmonyToPalette(baseColor: Int, type: com.animation.libelulart.model.ColorHarmonyType) =
+        brushCoordinator.applyHarmonyToPalette(baseColor, type)
+    fun importGplPalette(text: String): Int = brushCoordinator.importGplPalette(text)
+    fun harmonicColors(baseColor: Int, type: com.animation.libelulart.model.ColorHarmonyType): List<Int> =
+        com.animation.libelulart.model.ColorHarmony.generate(baseColor, type)
     fun importBrushTexture(sourceUri: Uri) = brushCoordinator.importBrushTexture(sourceUri)
     fun clearBrushTexture() = brushCoordinator.clearBrushTexture()
     fun selectBrushBrowserCategory(category: BrushBrowserCategory) = brushCoordinator.selectBrushBrowserCategory(category)

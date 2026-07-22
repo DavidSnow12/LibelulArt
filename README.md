@@ -113,6 +113,7 @@ El roadmap completo está en [`docs/roadmap-mejoras.md`](docs/roadmap-mejoras.md
 - Fases 1-6: ✅ Completadas (coordinadores, storyboard, blend modes, timeline, export, packaging)
 - Fase 8/8b/8c: ✅ Completadas (audio import, scrub, TimelineBlock nativo)
 - Fase 15: ✅ Autosave inteligente
+- Fase 11: ✅ Paletas armónicas + gestor de paleta en color picker
 - Fase 16: ✅ Estabilizador EMA + cola visual Lazy Mouse
 - Fase 18: ✅ 19/20 bug fixes críticos (18.16 diferido indefinidamente, mitigado por `deepCopy()`)
 - Fase 19: ✅ 16/16 refactorización arquitectónica (19.5 completado en 2026-07-21 con extracción de BrushSettingsDropdown.kt)

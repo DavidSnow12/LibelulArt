@@ -140,7 +140,7 @@ class BrushStateCoordinator(
 
     fun addColorToPalette(color: Int) {
         if (color !in paletteColors) {
-            paletteColors = (paletteColors + color).take(16)
+            paletteColors = (paletteColors + color).takeLast(16)
         }
     }
 
@@ -150,6 +150,33 @@ class BrushStateCoordinator(
 
     fun addColorToRecent(color: Int) {
         recentColors = (listOf(color) + recentColors.filter { it != color }).take(8)
+    }
+
+    /**
+     * Fase 11: append a list of harmony/imported colors to the user palette,
+     * preserving uniqueness and the 16-slot cap (newest kept).
+     */
+    fun addColorsToPalette(colors: List<Int>) {
+        if (colors.isEmpty()) return
+        var next = paletteColors
+        colors.forEach { color ->
+            if (color !in next) {
+                next = (next + color).takeLast(16)
+            }
+        }
+        paletteColors = next
+    }
+
+    fun applyHarmonyToPalette(baseColor: Int, type: com.animation.libelulart.model.ColorHarmonyType) {
+        val generated = com.animation.libelulart.model.ColorHarmony.generate(baseColor, type)
+        addColorsToPalette(generated)
+    }
+
+    fun importGplPalette(text: String): Int {
+        val parsed = com.animation.libelulart.model.ColorHarmony.parseGpl(text)
+        if (parsed.isEmpty()) return 0
+        addColorsToPalette(parsed)
+        return parsed.size
     }
 
     private var brushPresetFeedbackJob: Job? = null

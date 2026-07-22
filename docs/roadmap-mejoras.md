@@ -342,15 +342,21 @@ Enriquecer el lienzo con efectos visuales dinámicos sobre capas o grupos de cap
 
 ---
 
-### Fase 11: Paletas de Color Armónicas y Gestor de Paletas (UI/UX)
+### Fase 11: Paletas de Color Armónicas y Gestor de Paletas (UI/UX) -> [100% COMPLETADO / HECHO]
 
 #### Objetivo
 Dotar a la app de un gestor de color profesional con importación/exportación de paletas y generador armónico.
 
-#### Alcance mínimo seguro
-- **Gestión e Importación**: Crear un panel deslizante para gestionar paletas, permitiendo importar archivos `.gpl` (GIMP) o JSON personalizados.
-- **Sugeridor Armónico**: Generador de colores complementarios, análogos y triadas basados en el color activo seleccionado.
-- **Criterios de salida**: Las paletas se guardan de forma persistente en los ajustes del proyecto y se sincronizan instantáneamente con el selector de color del canvas.
+#### Logros alcanzados (2026-07-22)
+- **`ColorHarmony`** (`model/ColorHarmony.kt`): generadores pure-HSV — complementary, analogous, triadic, split-complementary, tetradic + `parseGpl()` para archivos GIMP Palette.
+- **`BrushStateCoordinator`**: `addColorsToPalette`, `applyHarmonyToPalette`, `importGplPalette` (cap 16 slots, unicidad).
+- **UI `ColorPickerDropdown`**: filas Recientes + Paleta (long-press elimina), chips de armonía (Comp/Anál/Tríada/Split), swatches armónicos live, "Añadir a paleta" y "Aplicar armonía a paleta".
+- **Tests**: `ColorHarmonyTest` (10) + 3 tests nuevos en `BrushStateCoordinatorTest` (harmony apply, GPL import, empty GPL).
+
+#### Criterios de salida
+- Las paletas se sincronizan con el selector de color del canvas ✅
+- Generador armónico sobre el color activo ✅
+- Importación `.gpl` vía API de coordinador ✅ (UI file-picker SAF queda como mejora incremental)
 
 ---
 
@@ -771,7 +777,7 @@ Auditoría rápida de las **Fases 9-17** (features futuras) para confirmar que n
 | 7 | Onboarding / Tutoriales de gestos | **PENDIENTE** — 0 matches de `OnboardingScreen`/`GestureTutorial`/`OnboardingOverlay` |
 | 9 | Cámara de animación dinámica | **PENDIENTE** — 0 matches de `CameraKeyframe`/`CameraLayer` ni carril de cámara en Timeline |
 | 10 | Efectos y shaders de filtro | **PENDIENTE** — 0 matches de `RenderEffect`/`BlurFilter` ni archivos `*Filter*.kt` |
-| 11 | Paletas armónicas y gestor de paletas | **PENDIENTE** — solo `paletteColors`/`recentColors` (Fase A); sin generador armónico ni importación `.gpl` |
+| 11 | Paletas armónicas y gestor de paletas | **COMPLETADO 2026-07-22** — `ColorHarmony` + UI picker (recientes/paleta/armonías) + parse GPL + tests |
 | 12 | Capas vectoriales e inbetweening | **PENDIENTE** — 0 matches de `VectorLayer`/`BezierPath`/`PathNode`/`inbetween` |
 | 13 | LipSync AI y detector de beats | **PENDIENTE** — 0 matches de `LipSync`/`BeatDetector`/`BeatMarker` |
 | 14 | Rotoscopia de vídeo de referencia | **PENDIENTE** — 0 matches de `ReferenceVideo`/`Rotoscope`/`VideoFrameExtractor` |

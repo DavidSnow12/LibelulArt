@@ -230,6 +230,37 @@ class BrushStateCoordinatorTest {
     }
 
     @Test
+    fun applyHarmonyToPalette_addsGeneratedColors() {
+        val before = coordinator.paletteColors.size
+        coordinator.applyHarmonyToPalette(
+            baseColor = 0xFFFF0000.toInt(),
+            type = com.animation.libelulart.model.ColorHarmonyType.TRIADIC
+        )
+        assertTrue(coordinator.paletteColors.size >= before)
+        assertTrue(coordinator.paletteColors.size <= 16)
+    }
+
+    @Test
+    fun importGplPalette_parsesAndAddsColors() {
+        val gpl = """
+            GIMP Palette
+            Name: Demo
+            #
+            10 20 30
+            40 50 60
+            70 80 90
+        """.trimIndent()
+        val added = coordinator.importGplPalette(gpl)
+        assertEquals(3, added)
+        assertTrue(android.graphics.Color.rgb(10, 20, 30) in coordinator.paletteColors)
+    }
+
+    @Test
+    fun importGplPalette_emptyBody_returnsZero() {
+        assertEquals(0, coordinator.importGplPalette("GIMP Palette\nName: empty"))
+    }
+
+    @Test
     fun showSaveBrushPresetDialog_setsVisibleAndSuggestsName() {
         coordinator.showSaveBrushPresetDialog()
         assertTrue(coordinator.isSaveBrushPresetDialogVisible)

@@ -10,6 +10,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -62,6 +63,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -560,7 +562,14 @@ fun TopToolbar(
                     onColorSelected = { color ->
                         viewModel.setBrushColor(color)
                     },
-                    onDismiss = { showColorPicker = false }
+                    onDismiss = { showColorPicker = false },
+                    paletteColors = viewModel.paletteColors,
+                    recentColors = viewModel.recentColors,
+                    onAddToPalette = { viewModel.addColorToPalette(viewModel.brushSettings.color) },
+                    onRemoveFromPalette = { color -> viewModel.removeColorFromPalette(color) },
+                    onApplyHarmony = { type ->
+                        viewModel.applyHarmonyToPalette(viewModel.brushSettings.color, type)
+                    }
                 )
             }
         }
@@ -1105,20 +1114,170 @@ private fun ColorPickerDropdown(
     expanded: Boolean,
     currentColor: Int,
     onColorSelected: (Int) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    paletteColors: List<Int> = emptyList(),
+    recentColors: List<Int> = emptyList(),
+    onAddToPalette: (() -> Unit)? = null,
+    onRemoveFromPalette: ((Int) -> Unit)? = null,
+    onApplyHarmony: ((com.animation.libelulart.model.ColorHarmonyType) -> Unit)? = null
 ) {
+    var harmonyType by remember {
+        mutableStateOf(com.animation.libelulart.model.ColorHarmonyType.COMPLEMENTARY)
+    }
+    val harmonyColors = remember(currentColor, harmonyType) {
+        com.animation.libelulart.model.ColorHarmony.generate(currentColor, harmonyType)
+    }
+
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
         modifier = Modifier
+            .widthIn(min = 260.dp, max = 320.dp)
             .background(DarkSurface, RoundedCornerShape(12.dp))
             .padding(12.dp)
     ) {
-        ColorSpectrumControls(
-            currentColor = currentColor,
-            onColorSelected = onColorSelected
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ColorSpectrumControls(
+                currentColor = currentColor,
+                onColorSelected = onColorSelected
+            )
+
+            if (recentColors.isNotEmpty()) {
+                ColorSwatchRow(
+                    title = "Recientes",
+                    colors = recentColors,
+                    selectedColor = currentColor,
+                    onSelect = onColorSelected
+                )
+            }
+
+            ColorSwatchRow(
+                title = "Paleta",
+                colors = paletteColors,
+                selectedColor = currentColor,
+                onSelect = onColorSelected,
+                onLongPress = onRemoveFromPalette
+            )
+
+            if (onAddToPalette != null) {
+                BrushActionChip(
+                    label = "Añadir a paleta",
+                    accent = true,
+                    onClick = onAddToPalette
+                )
+            }
+
+            Text(
+                text = "Armonías",
+                color = TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                HarmonyTypeChip(
+                    label = "Comp",
+                    selected = harmonyType == com.animation.libelulart.model.ColorHarmonyType.COMPLEMENTARY,
+                    onClick = { harmonyType = com.animation.libelulart.model.ColorHarmonyType.COMPLEMENTARY }
+                )
+                HarmonyTypeChip(
+                    label = "Anál",
+                    selected = harmonyType == com.animation.libelulart.model.ColorHarmonyType.ANALOGOUS,
+                    onClick = { harmonyType = com.animation.libelulart.model.ColorHarmonyType.ANALOGOUS }
+                )
+                HarmonyTypeChip(
+                    label = "Tríada",
+                    selected = harmonyType == com.animation.libelulart.model.ColorHarmonyType.TRIADIC,
+                    onClick = { harmonyType = com.animation.libelulart.model.ColorHarmonyType.TRIADIC }
+                )
+                HarmonyTypeChip(
+                    label = "Split",
+                    selected = harmonyType == com.animation.libelulart.model.ColorHarmonyType.SPLIT_COMPLEMENTARY,
+                    onClick = { harmonyType = com.animation.libelulart.model.ColorHarmonyType.SPLIT_COMPLEMENTARY }
+                )
+            }
+
+            ColorSwatchRow(
+                title = null,
+                colors = harmonyColors,
+                selectedColor = currentColor,
+                onSelect = onColorSelected
+            )
+
+            if (onApplyHarmony != null) {
+                BrushActionChip(
+                    label = "Aplicar armonía a paleta",
+                    onClick = { onApplyHarmony(harmonyType) }
+                )
+            }
+        }
     }
+}
+
+@Composable
+private fun ColorSwatchRow(
+    title: String?,
+    colors: List<Int>,
+    selectedColor: Int,
+    onSelect: (Int) -> Unit,
+    onLongPress: ((Int) -> Unit)? = null
+) {
+    if (colors.isEmpty() && title == null) return
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (title != null) {
+            Text(title, color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            colors.take(12).forEach { color ->
+                val selected = color == selectedColor
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color(color))
+                        .border(
+                            width = if (selected) 2.dp else 1.dp,
+                            color = if (selected) AccentPink else Color.White.copy(alpha = 0.25f),
+                            shape = CircleShape
+                        )
+                        .clickable { onSelect(color) }
+                        .then(
+                            if (onLongPress != null) {
+                                Modifier.pointerInput(color) {
+                                    detectTapGestures(onLongPress = { onLongPress(color) })
+                                }
+                            } else Modifier
+                        )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HarmonyTypeChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Text(
+        text = label,
+        color = if (selected) Color.White else TextSecondary,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) AccentPink.copy(alpha = 0.35f) else DarkSurfaceVariant)
+            .border(
+                1.dp,
+                if (selected) AccentPink else DividerColor.copy(alpha = 0.3f),
+                RoundedCornerShape(8.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+    )
 }
 
 
