@@ -100,4 +100,22 @@
     <string name="home_scene_count_plural">%1$d escenas</string>
     <string name="home_project_meta">%1$dx%2$d | %3$d FPS</string>
     <string name="home_new_project_button">+ Nuevo proyecto</string>
+
+    <!-- Onboarding (Fase 7) -->
+    <string name="onboarding_skip">Omitir</string>
+    <string name="onboarding_next">Siguiente</string>
+    <string name="onboarding_done">Empezar a dibujar</string>
+    <string name="onboarding_menu_show">Ver tutorial de gestos</string>
+    <string name="onboarding_step_pan_title">Paneo del lienzo</string>
+    <string name="onboarding_step_pan_body">Usa dos dedos y arrastra para moverte por el workspace. El escenario (marco blanco) es tu área de exportación.</string>
+    <string name="onboarding_step_zoom_title">Zoom</string>
+    <string name="onboarding_step_zoom_body">Pellizca con dos dedos para acercar o alejar. El dibujo se mantiene nítido al hacer zoom.</string>
+    <string name="onboarding_step_draw_title">Dibujo y herramientas</string>
+    <string name="onboarding_step_draw_body">Elige lápiz, pincel o goma en la barra superior. Mantén pulsado el lápiz o pincel para abrir la biblioteca y ajustar estabilización (Lazy Mouse).</string>
+    <string name="onboarding_step_timeline_title">Timeline</string>
+    <string name="onboarding_step_timeline_body">Arrastra bloques para mover cels, estira el borde para cambiar duración y desliza el playhead para scrub. Importa audio con el botón musical.</string>
+    <string name="onboarding_step_select_title">Selección múltiple</string>
+    <string name="onboarding_step_select_body">En el timeline, entra en modo selección para marcar varios bloques, arrastrarlos juntos o duplicarlos. El lazo selecciona en el lienzo.</string>
+    <string name="onboarding_step_menu_title">Menú y exportación</string>
+    <string name="onboarding_step_menu_body">El engranaje abre guardar, escenas, exportar (GIF/MP4/PNG) y este tutorial. Puedes reabrirlo cuando quieras desde Ajustes.</string>
 </resources>

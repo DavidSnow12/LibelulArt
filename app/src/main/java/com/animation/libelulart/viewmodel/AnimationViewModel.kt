@@ -193,6 +193,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     private val animationExporter = AnimationExporter(application.applicationContext)
     private val alphaVideoCapabilityProbe = AlphaVideoCapabilityProbe(application.applicationContext)
     private val libelulartPackager = LibelulartPackager(application.applicationContext)
+    private val onboardingPreferences =
+        com.animation.libelulart.data.onboarding.OnboardingPreferences(application.applicationContext)
 
     private val autosaveCoordinator: AutosaveCoordinator = AutosaveCoordinator(
         coroutineScope = viewModelScope,
@@ -344,6 +346,24 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     val brushPresetFeedbackMessage: String? get() = brushCoordinator.brushPresetFeedbackMessage
     val brushPresetFeedbackIsError: Boolean get() = brushCoordinator.brushPresetFeedbackIsError
     val lastBrushPresetImportResult: ImportResult? get() = brushCoordinator.lastBrushPresetImportResult
+
+    // Fase 7: editor gesture tutorial (first-run + manual replay)
+    var showEditorOnboarding by mutableStateOf(!onboardingPreferences.hasCompletedEditorOnboarding())
+        private set
+
+    fun completeEditorOnboarding() {
+        onboardingPreferences.markEditorOnboardingCompleted()
+        showEditorOnboarding = false
+    }
+
+    fun showEditorOnboardingTutorial() {
+        showEditorOnboarding = true
+    }
+
+    fun resetEditorOnboardingForTesting() {
+        onboardingPreferences.resetEditorOnboarding()
+        showEditorOnboarding = true
+    }
 
     // Brush sliders
     val brushSize: Float get() = brushCoordinator.brushSize

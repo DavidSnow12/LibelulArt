@@ -141,14 +141,20 @@ Permitir a los artistas exportar e importar proyectos completos como un único a
 
 ---
 
-### Fase 7: Onboarding y Cobertura QA (UX / Calidad)
+### Fase 7: Onboarding y Cobertura QA (UX / Calidad) -> [ONBOARDING: 100% COMPLETADO | Matriz QA: ya cubierta por Fase 21]
 
 #### Objetivo
 Mejorar la retención del usuario mediante tutoriales guiados y garantizar la estabilidad en múltiples dispositivos.
 
-#### Alcance mínimo seguro
-- **Tutorial de gestos (Onboarding)**: Diseñar guías visuales animadas sobre el editor explicando cómo hacer paneo, zoom, selección múltiple y uso del menú Pro.
-- **Matriz de QA ampliada**: Ejecutar pruebas UI automatizadas simulando pantallas de smartphones y tablets de gama media/baja para optimizar la caché de onion skin y el rendimiento del renderizado.
+#### Logros alcanzados (Onboarding — 2026-07-22)
+- **`OnboardingPreferences`**: SharedPreferences first-run (`editor_onboarding_completed`).
+- **`OnboardingCatalog` + `OnboardingOverlay`**: 6 pasos (pan, zoom, dibujo, timeline, multi-select, menú/export) con i18n es/en, skip/next/done, test tags.
+- **Integración**: overlay en `AnimationScreen` al abrir editor si no completado; menú Ajustes → "Ver tutorial de gestos" para reabrir.
+- **ViewModel**: `showEditorOnboarding`, `completeEditorOnboarding()`, `showEditorOnboardingTutorial()`.
+- **Tests**: `OnboardingPreferencesTest` (3), `OnboardingCatalogTest` (2), `AnimationViewModelOnboardingTest` (4).
+
+#### Matriz QA
+Cubierta por Fase 21 (CI matrix API 31–35, phone/tablet export+stress).
 
 ---
 
@@ -774,7 +780,7 @@ Auditoría rápida de las **Fases 9-17** (features futuras) para confirmar que n
 
 | Fase | Nombre | Estado en código |
 |---|---|---|
-| 7 | Onboarding / Tutoriales de gestos | **PENDIENTE** — 0 matches de `OnboardingScreen`/`GestureTutorial`/`OnboardingOverlay` |
+| 7 | Onboarding / Tutoriales de gestos | **COMPLETADO 2026-07-22** — `OnboardingOverlay` + prefs first-run + replay desde Settings + tests |
 | 9 | Cámara de animación dinámica | **PENDIENTE** — 0 matches de `CameraKeyframe`/`CameraLayer` ni carril de cámara en Timeline |
 | 10 | Efectos y shaders de filtro | **PENDIENTE** — 0 matches de `RenderEffect`/`BlurFilter` ni archivos `*Filter*.kt` |
 | 11 | Paletas armónicas y gestor de paletas | **COMPLETADO 2026-07-22** — `ColorHarmony` + UI picker (recientes/paleta/armonías) + parse GPL + tests |

@@ -143,6 +143,17 @@ object UiTestTags {
 
     fun timelineAudioClip(clipId: Long): String = "timeline:audioClip:$clipId"
 
+    // ── Onboarding (Fase 7) ───────────────────────────────────────────────
+    const val ONBOARDING_OVERLAY = "onboarding:overlay"
+    const val ONBOARDING_CARD = "onboarding:card"
+    const val ONBOARDING_TITLE = "onboarding:title"
+    const val ONBOARDING_BODY = "onboarding:body"
+    const val ONBOARDING_NEXT = "onboarding:next"
+    const val ONBOARDING_SKIP = "onboarding:skip"
+    const val TOOLBAR_SHOW_ONBOARDING = "toolbar:menu:showOnboarding"
+
+    fun onboardingStepGlyph(index: Int): String = "onboarding:glyph:$index"
+
     private fun String.toTagSegment(): String {
         return lowercase()
             .replace(Regex("[^a-z0-9]+"), "_")

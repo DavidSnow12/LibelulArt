@@ -100,4 +100,22 @@
     <string name="home_scene_count_plural">%1$d scenes</string>
     <string name="home_project_meta">%1$dx%2$d | %3$d FPS</string>
     <string name="home_new_project_button">+ New project</string>
+
+    <!-- Onboarding (Phase 7) -->
+    <string name="onboarding_skip">Skip</string>
+    <string name="onboarding_next">Next</string>
+    <string name="onboarding_done">Start drawing</string>
+    <string name="onboarding_menu_show">Show gesture tutorial</string>
+    <string name="onboarding_step_pan_title">Pan the canvas</string>
+    <string name="onboarding_step_pan_body">Use two fingers and drag to move around the workspace. The white stage frame is your export area.</string>
+    <string name="onboarding_step_zoom_title">Zoom</string>
+    <string name="onboarding_step_zoom_body">Pinch with two fingers to zoom in or out. Drawing stays sharp at any zoom level.</string>
+    <string name="onboarding_step_draw_title">Drawing tools</string>
+    <string name="onboarding_step_draw_body">Pick pen, brush, or eraser in the top bar. Long-press pen or brush to open the library and tune stabilization (Lazy Mouse).</string>
+    <string name="onboarding_step_timeline_title">Timeline</string>
+    <string name="onboarding_step_timeline_body">Drag blocks to move cels, stretch the edge to change duration, and scrub the playhead. Import audio with the music button.</string>
+    <string name="onboarding_step_select_title">Multi-select</string>
+    <string name="onboarding_step_select_body">Enter timeline selection mode to mark several blocks, drag them together, or duplicate. Use the lasso to select on the canvas.</string>
+    <string name="onboarding_step_menu_title">Menu and export</string>
+    <string name="onboarding_step_menu_body">The gear opens save, scenes, export (GIF/MP4/PNG), and this tutorial. Reopen it anytime from Settings.</string>
 </resources>

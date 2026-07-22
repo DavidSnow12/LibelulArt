@@ -81,6 +81,7 @@ import com.animation.libelulart.ui.toolbar.BrushSliders
 import com.animation.libelulart.ui.toolbar.TopToolbar
 import com.animation.libelulart.viewmodel.AnimationViewModel
 import com.animation.libelulart.model.LayerBlendMode
+import com.animation.libelulart.ui.onboarding.OnboardingOverlay
 import com.animation.libelulart.ui.project.RestoreDialog
 import kotlin.math.roundToInt
 
@@ -274,6 +275,12 @@ fun AnimationScreen(
             projectName = restoreInfo.projectName,
             onRestore = { viewModel.restoreProjectAutosave(restoreInfo.projectId) },
             onDiscard = { viewModel.discardProjectAutosave(restoreInfo.projectId) }
+        )
+    }
+
+    if (viewModel.showEditorOnboarding) {
+        OnboardingOverlay(
+            onFinished = { viewModel.completeEditorOnboarding() }
         )
     }
 }

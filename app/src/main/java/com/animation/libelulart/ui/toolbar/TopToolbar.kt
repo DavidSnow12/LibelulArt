@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
 import com.animation.libelulart.data.brush.BrushPresetRepository
 import com.animation.libelulart.data.brush.BrushPreviewKind
 import com.animation.libelulart.data.brush.BrushPreviewRenderer
@@ -643,6 +644,19 @@ fun TopToolbar(
                         viewModel.clearExportFeedback()
                         showExportDialog = true
                         showSettingsMenu = false
+                    }
+                )
+                DropdownMenuItem(
+                    modifier = Modifier.testTag(UiTestTags.TOOLBAR_SHOW_ONBOARDING),
+                    text = {
+                        Text(
+                            text = stringResource(com.animation.libelulart.R.string.onboarding_menu_show),
+                            color = TextPrimary
+                        )
+                    },
+                    onClick = {
+                        showSettingsMenu = false
+                        viewModel.showEditorOnboardingTutorial()
                     }
                 )
 
