@@ -161,6 +161,15 @@ class DrawingView @JvmOverloads constructor(
     private var lastDrawY = 0f
     private var lastRawDrawX = 0f
     private var lastRawDrawY = 0f
+    // Fase 16 Lazy Mouse: raw pointer tip (bitmap space) while drawing with
+    // stabilization/smoothing active. Used only for the visual guide line
+    // from the filtered stroke tip to the finger/stylus — never baked into
+    // the raster. Cleared on stroke end / cancel.
+    private var lazyMouseGuideVisible = false
+    private var lazyMouseRawX = 0f
+    private var lazyMouseRawY = 0f
+    private var lazyMouseTipX = 0f
+    private var lazyMouseTipY = 0f
     private var lastDrawPressure = 1f
     private var lastStampRemainder = 0f
     private var strokeHasInitialStamp = false
@@ -309,6 +318,20 @@ class DrawingView @JvmOverloads constructor(
         strokeWidth = 3f
         isAntiAlias = true
     }
+    // Fase 16: Lazy Mouse guide (thin dashed line + tip dot). Preallocated
+    // so onDraw does not allocate Paint/Path per frame while drawing.
+    private val lazyMouseGuidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.argb(170, 255, 120, 170)
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(8f, 6f), 0f)
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val lazyMouseTipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.argb(210, 255, 120, 170)
+        style = Paint.Style.FILL
+    }
+    private val lazyMouseGuidePath = Path()
 
     // 19.8: Reusable Paint instances for layer compositing in onDraw.
     // Previously a new Paint was allocated per layer per frame (up to 3
@@ -703,6 +726,32 @@ class DrawingView @JvmOverloads constructor(
     fun getSelectionPanelAnchorForTesting(): RectF? = selectionPanelAnchorRect()
 
     fun isFillInProgressForTesting(): Boolean = fillInProgress
+
+    fun isLazyMouseGuideVisibleForTesting(): Boolean = lazyMouseGuideVisible
+
+    fun getLazyMouseGuideEndpointsForTesting(): Pair<PointF, PointF>? {
+        if (!lazyMouseGuideVisible) return null
+        return PointF(lazyMouseTipX, lazyMouseTipY) to PointF(lazyMouseRawX, lazyMouseRawY)
+    }
+
+    fun getStabilizationAmountForTesting(): Float = stabilizationAmount
+
+    fun getSmoothingAmountForTesting(): Float = smoothingAmount
+
+    /**
+     * Exposes [filteredStrokePoint] for JVM tests of the EMA stabilizer /
+     * Lazy Mouse lag without going through the full touch pipeline.
+     */
+    fun filteredStrokePointForTesting(rawX: Float, rawY: Float, finishing: Boolean = false): PointF {
+        return filteredStrokePoint(rawX, rawY, finishing)
+    }
+
+    fun seedStrokeFilterStateForTesting(x: Float, y: Float) {
+        lastDrawX = x
+        lastDrawY = y
+        lastRawDrawX = x
+        lastRawDrawY = y
+    }
 
     fun resetZoom() {
         viewportMatrix.reset()
@@ -2074,7 +2123,55 @@ class DrawingView @JvmOverloads constructor(
             }
         }
 
+        // Fase 16: Lazy Mouse visual guide — thin dashed line from the
+        // filtered stroke tip to the raw finger/stylus position so the
+        // artist can see the lag introduced by stabilization/smoothing.
+        if (lazyMouseGuideVisible && isDrawing) {
+            drawLazyMouseGuide(canvas)
+        }
+
         canvas.restore()
+    }
+
+    private fun drawLazyMouseGuide(canvas: Canvas) {
+        val dx = lazyMouseRawX - lazyMouseTipX
+        val dy = lazyMouseRawY - lazyMouseTipY
+        val distanceSq = dx * dx + dy * dy
+        // Skip tiny lags (< ~1.5 px) — the guide would just look like noise.
+        if (distanceSq < 2.25f) return
+
+        // Keep stroke width roughly constant in screen space across zoom.
+        viewportMatrix.getValues(viewportMatrixValues)
+        val vScale = viewportMatrixValues[android.graphics.Matrix.MSCALE_X].coerceAtLeast(0.1f)
+        val savedStroke = lazyMouseGuidePaint.strokeWidth
+        lazyMouseGuidePaint.strokeWidth = (2f / vScale).coerceIn(0.5f, 4f)
+
+        lazyMouseGuidePath.reset()
+        lazyMouseGuidePath.moveTo(lazyMouseTipX, lazyMouseTipY)
+        lazyMouseGuidePath.lineTo(lazyMouseRawX, lazyMouseRawY)
+        canvas.drawPath(lazyMouseGuidePath, lazyMouseGuidePaint)
+
+        val tipRadius = (3.5f / vScale).coerceIn(1.5f, 6f)
+        canvas.drawCircle(lazyMouseRawX, lazyMouseRawY, tipRadius, lazyMouseTipPaint)
+
+        lazyMouseGuidePaint.strokeWidth = savedStroke
+    }
+
+    private fun updateLazyMouseGuide(rawX: Float, rawY: Float, tipX: Float, tipY: Float) {
+        val lagActive = stabilizationAmount > 0.02f || smoothingAmount > 0.02f
+        if (!lagActive) {
+            clearLazyMouseGuide()
+            return
+        }
+        lazyMouseGuideVisible = true
+        lazyMouseRawX = rawX
+        lazyMouseRawY = rawY
+        lazyMouseTipX = tipX
+        lazyMouseTipY = tipY
+    }
+
+    private fun clearLazyMouseGuide() {
+        lazyMouseGuideVisible = false
     }
 
     private fun drawBitmapFit(canvas: Canvas, bitmap: Bitmap, paint: Paint?, dstRect: RectF) {
@@ -2381,6 +2478,12 @@ class DrawingView @JvmOverloads constructor(
                     lastDrawX = filteredPoint.x
                     lastDrawY = filteredPoint.y
                     lastDrawPressure = pressure
+                    updateLazyMouseGuide(
+                        rawX = rawPoint.x,
+                        rawY = rawPoint.y,
+                        tipX = filteredPoint.x,
+                        tipY = filteredPoint.y
+                    )
                     invalidate(); return true
                 }
 
@@ -2484,7 +2587,10 @@ class DrawingView @JvmOverloads constructor(
                             drawStamp(raster, bp.x, bp.y, paint, stampAngle)
                         }
                     }
-                    isDrawing = false; invalidate(); notifyDrawingFinished()
+                    isDrawing = false
+                    clearLazyMouseGuide()
+                    invalidate()
+                    notifyDrawingFinished()
                     lastStampRemainder = 0f
                     strokeHasInitialStamp = false
                 } else if (!multiTouchMoved && multiTouchMaxFingers >= 2) {
@@ -2507,6 +2613,8 @@ class DrawingView @JvmOverloads constructor(
                 strokeHasInitialStamp = false
                 multiTouchMaxFingers = 0
                 multiTouchMoved = false
+                clearLazyMouseGuide()
+                invalidate()
                 return true
             }
         }

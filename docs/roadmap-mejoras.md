@@ -402,21 +402,20 @@ Garantizar que el artista nunca pierda su trabajo por falta de batería, cierres
 
 > **Estado verificado contra el código el 2026-07-11.** Previamente esta fase figuraba como "pendiente" en este documento sin justificación; la auditoría confirma que ya estaba totalmente implementada.
 
-### Fase 16: Estabilizador de Trazo Avanzado (Streamline / Lazy Mouse) -> [PARCIAL: EMA Base 100% | Lazy Mouse/Cola Visual PENDIENTE]
+### Fase 16: Estabilizador de Trazo Avanzado (Streamline / Lazy Mouse) -> [100% COMPLETADO / HECHO]
 
 #### Objetivo
 Lograr un entintado ultra-preciso, suave y profesional eliminando el temblor natural del pulso táctil.
-#### Logros alcanzados (Estabilizador EMA base)
-- **`BrushSettings.stabilization: Float`** en `AnimationModels.kt:243` — factor de suavizado configurable 0.0–1.0.
-- **Slider expuesto** en `TopToolbar.kt:1236` dentro de `BrushTuningPanel`.
-- **Aplicación en `DrawingView.smoothCoordinate()`** (línea 1448): filtro exponencial (EMA) aplicado a `stabilizedX/Y` + `smoothedX/Y` con `smoothingAmount` derivado de `BrushSettings.stabilization`.
-- **Persistencia**: serializado en `ProjectFileRepository.kt:918/944` y preservado en `BrushPreset.kt`.
-- **Tests**: suite JVM valida valores (0.07, 0.22, 0.36, 0.41, 0.42…).
-#### Pendiente (Cola visual / Lazy Mouse propiamente dicho)
-- **Guía visual dinámica**: Renderizar una fina línea guía que sigue al dedo/lápiz con un pequeño retraso controlado (efecto "cola" visible del lápiz perezoso al estilo Procreate/Clip Studio Paint). La implementación EMA actual suaviza la trayectoria internamente pero no dibuja esa guía en el canvas.
-- **Filtro exponencial configurado como algoritmo explícito**: La implementación actual ya cumple el rol matemático de suavizado; este sub-punto queda absorbido por la base EMA y solo resta decidir si se expone como control avanzado (parámetros smoothingAmount/queue length) en la UI de ajuste.
 
-> **Estado verificado contra el código el 2026-07-11.** Previamente esta fase figuraba como "pendiente"; la auditoría confirma que la funcionalidad base de estabilización EMA ya está integrada y testeada, faltando únicamente la cola visual (Lazy Mouse UI) y los parámetros avanzados.
+#### Logros alcanzados
+- **`BrushSettings.stabilization: Float`** — factor de suavizado configurable 0.0–1.0.
+- **Slider expuesto** en `BrushTuningPanel` como "Stabilization (Lazy Mouse)".
+- **Aplicación en `DrawingView.smoothCoordinate()` / `filteredStrokePoint()`**: filtro EMA en cascada (stabilization → smoothing) con `releaseAssist` al soltar el trazo.
+- **Cola visual Lazy Mouse (2026-07-22)**: guía punteada + punto en el dedo/stylus dibujada en `onDraw` mientras hay lag (`stabilization > 0.02` o `smoothing > 0.02`). Paints/Path preallocados (cero allocs por frame). Se limpia en ACTION_UP/CANCEL. No se bakea al raster.
+- **Persistencia**: serializado en `ProjectFileRepository` y preservado en `BrushPreset`.
+- **Tests**: `DrawingViewLazyMouseTest` (7 tests JVM) — lag EMA, lag proporcional a stabilization, guía visible solo con lag activo, limpieza en UP/CANCEL, zero-stab tracks raw.
+
+> **Completado 2026-07-22.** Base EMA (preexistente) + cola visual Lazy Mouse.
 
 ### Fase 17: Herramienta de Texto y Bocadillos de Diálogo Dinámicos
 #### Objetivo
@@ -776,7 +775,7 @@ Auditoría rápida de las **Fases 9-17** (features futuras) para confirmar que n
 | 12 | Capas vectoriales e inbetweening | **PENDIENTE** — 0 matches de `VectorLayer`/`BezierPath`/`PathNode`/`inbetween` |
 | 13 | LipSync AI y detector de beats | **PENDIENTE** — 0 matches de `LipSync`/`BeatDetector`/`BeatMarker` |
 | 14 | Rotoscopia de vídeo de referencia | **PENDIENTE** — 0 matches de `ReferenceVideo`/`Rotoscope`/`VideoFrameExtractor` |
-| 16 | Estabilizador de trazo avanzado | **PARCIAL** — `BrushSettings.stabilization` + `DrawingView.smoothCoordinate()` EMA ya implementados, con slider, persistencia y tests. Falta la cola visual "Lazy Mouse" y parámetros avanzados. |
+| 16 | Estabilizador de trazo avanzado | **COMPLETADO 2026-07-22** — EMA base + cola visual Lazy Mouse en `DrawingView` (guía punteada + tip), tests `DrawingViewLazyMouseTest` (7). |
 | 17 | Texto y bocadillos de diálogo | **PENDIENTE** — 0 matches de `TextLayer`/`SpeechBubble`/herramienta de texto |
 
 > Excepción destacable: la **Fase 16** (Estabilizador) ya tiene la funcionalidad base EMA operativa — solo resta añadir la cola visual opcional del lápiz perezoso. Esta fase estaba marcada como "Pendiente" en el roadmap pero la auditoría confirma que está mayormente completada.

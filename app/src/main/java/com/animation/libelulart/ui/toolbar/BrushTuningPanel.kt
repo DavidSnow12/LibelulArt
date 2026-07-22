@@ -99,7 +99,7 @@ internal fun BrushTuningPanel(
             )
 
             BrushSliderRow(
-                label = "Stabilization",
+                label = "Stabilization (Lazy Mouse)",
                 value = viewModel.brushSettings.stabilization,
                 onValueChange = viewModel::updateBrushStabilization
             )
