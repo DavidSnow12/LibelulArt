@@ -1028,7 +1028,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             index.maxBlockEnd + 4,
             previewMaxTimeIndex + TIMELINE_EXTRA_COLUMNS
         )
-        val totalRows = maxOf(3, (renderPlacements.maxOfOrNull { it.laneIndex } ?: 0) + TIMELINE_EXTRA_ROWS)
+        // Tight row count: only occupied lanes + 1 empty for drop targets (no wasted chrome).
+        val totalRows = maxOf(2, (renderPlacements.maxOfOrNull { it.laneIndex } ?: 0) + 1 + TIMELINE_EXTRA_ROWS)
         val detailMode = resolveTimelineDetailMode(slotWidthPx)
         val previewableBlockIds = if (detailMode != TimelineDetailMode.MINIMAL) {
             index.previewableBlockIds
@@ -3289,7 +3290,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         const val AUTOSAVE_DELAY_MS = 1500L
         const val BRUSH_PRESET_FEEDBACK_DURATION_MS = 2400L
         const val TIMELINE_EXTRA_COLUMNS = 6
-        const val TIMELINE_EXTRA_ROWS = 3
+        /** One spare empty lane for drop targets — not a wall of empty rows. */
+        const val TIMELINE_EXTRA_ROWS = 1
         const val TIMELINE_VIEWPORT_OVERSCAN_COLUMNS = 2
         const val TIMELINE_VIEWPORT_OVERSCAN_ROWS = 1
     }

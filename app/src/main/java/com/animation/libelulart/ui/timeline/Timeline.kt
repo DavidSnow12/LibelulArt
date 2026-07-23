@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -111,13 +112,15 @@ import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-private val RULER_HEIGHT = 34.dp
-private val MARKER_LANE_HEIGHT = 20.dp
-private val CAMERA_LANE_HEIGHT = 20.dp
-private val AUDIO_LANE_HEIGHT = 36.dp
-private val TIMELINE_ROW_HEIGHT = 64.dp
-private val TIMELINE_GRID_PADDING = 12.dp
-private val TIMELINE_VERTICAL_SPACING = 8.dp
+// Unified timeline (Dreams-like): one ruler + one free block surface.
+// Markers/camera are drawn on the ruler; audio/frames share TimelineSurface lanes.
+private val RULER_HEIGHT = 40.dp
+private val MARKER_LANE_HEIGHT = 0.dp
+private val CAMERA_LANE_HEIGHT = 0.dp
+private val AUDIO_LANE_HEIGHT = 0.dp
+private val TIMELINE_ROW_HEIGHT = 56.dp
+private val TIMELINE_GRID_PADDING = 8.dp
+private val TIMELINE_VERTICAL_SPACING = 4.dp
 private val FPS_PRESETS = listOf(8, 12, 24, 30)
 private val TIMELINE_BUTTON_SIZE = 40.dp
 private val PLAYHEAD_HIT_WIDTH = 38.dp
@@ -269,9 +272,8 @@ fun Timeline(
             val bodyViewportWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
             val bodyViewportHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
             val rulerHeightPx = with(density) { RULER_HEIGHT.toPx() }
-            val markerLaneHeightPx = with(density) { MARKER_LANE_HEIGHT.toPx() }
-            val audioLaneHeightPx = with(density) { AUDIO_LANE_HEIGHT.toPx() }
-            val surfaceViewportHeightPx = (bodyViewportHeightPx - rulerHeightPx - markerLaneHeightPx - audioLaneHeightPx).coerceAtLeast(1f)
+            // All chrome lanes collapsed — surface gets full remaining height.
+            val surfaceViewportHeightPx = (bodyViewportHeightPx - rulerHeightPx).coerceAtLeast(1f)
             val renderState = viewModel.getTimelineRenderState(
                 viewport = displayViewport,
                 slotWidthPx = with(density) { frameSlotWidth.toPx() },
@@ -314,33 +316,8 @@ fun Timeline(
                     onCancelPanFling = cancelPanFling,
                     modifier = Modifier.fillMaxWidth().height(RULER_HEIGHT).background(DarkBackground)
                 )
-                TimelineMarkerLane(
-                    viewModel = viewModel,
-                    frameSlotWidth = frameSlotWidth,
-                    viewport = displayViewport,
-                    renderOffsetX = displayRenderOffsetX,
-                    firstVisibleColumn = renderState.firstVisibleColumn,
-                    lastVisibleColumn = renderState.lastVisibleColumn,
-                    modifier = Modifier.fillMaxWidth().height(MARKER_LANE_HEIGHT).background(DarkBackground.copy(alpha = 0.7f))
-                )
-                TimelineCameraLane(
-                    viewModel = viewModel,
-                    frameSlotWidth = frameSlotWidth,
-                    viewport = displayViewport,
-                    renderOffsetX = displayRenderOffsetX,
-                    firstVisibleColumn = renderState.firstVisibleColumn,
-                    lastVisibleColumn = renderState.lastVisibleColumn,
-                    modifier = Modifier.fillMaxWidth().height(CAMERA_LANE_HEIGHT).background(DarkBackground.copy(alpha = 0.65f))
-                )
-                TimelineAudioLane(
-                    viewModel = viewModel,
-                    frameSlotWidth = frameSlotWidth,
-                    viewport = displayViewport,
-                    renderOffsetX = displayRenderOffsetX,
-                    firstVisibleColumn = renderState.firstVisibleColumn,
-                    lastVisibleColumn = renderState.lastVisibleColumn,
-                    modifier = Modifier.fillMaxWidth().height(AUDIO_LANE_HEIGHT).background(DarkBackground.copy(alpha = 0.5f))
-                )
+                // Markers + camera keyframes live on the ruler; audio/drawing
+                // blocks share the single TimelineSurface (unified NLE layout).
                 TimelineSurface(
                     viewModel = viewModel,
                     blocksById = blocksById,
@@ -781,6 +758,7 @@ private fun OnionColorRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TimelineRuler(
     viewModel: AnimationViewModel,
@@ -1042,6 +1020,16 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                     }
                 }
         ) {
+            val markers = viewModel.getMarkersForCurrentScene()
+            val markersBySlot = remember(markers, viewModel.timelineVersion) {
+                markers.associateBy { it.timeSlot }
+            }
+            val cameraKeys = viewModel.getCameraKeyframesForCurrentScene()
+            val cameraBySlot = remember(cameraKeys, viewModel.timelineVersion) {
+                cameraKeys.associateBy { it.timeSlot }
+            }
+            val cameraColor = Color(0xFF4FC3F7)
+
             Canvas(modifier = Modifier.fillMaxSize()) {
                 for (column in firstVisibleColumn..lastVisibleColumn) {
                     val x = paddingPx + (column * slotWidthPx) - effectiveScrollX
@@ -1058,16 +1046,102 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                         .semantics {
                             contentDescription = "Ruler Frame ${column + 1}"
                         },
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.TopCenter
                 ) {
-                    Text(
-                        text = "${column + 1}",
-                        color = if (column == viewModel.currentFrameIndex) AccentPink else TextDimmed,
-                        fontSize = 10.sp,
-                        fontWeight = if (column == viewModel.currentFrameIndex) FontWeight.SemiBold else FontWeight.Normal
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
+                        Text(
+                            text = "${column + 1}",
+                            color = if (column == viewModel.currentFrameIndex) AccentPink else TextDimmed,
+                            fontSize = 10.sp,
+                            fontWeight = if (column == viewModel.currentFrameIndex) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                        // Compact marker (gold) / camera (cyan) diamonds on ruler
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.height(10.dp)
+                        ) {
+                            val marker = markersBySlot[column]
+                            val cam = cameraBySlot[column]
+                            if (marker != null) {
+                                Canvas(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .testTag(UiTestTags.timelineMarker(marker.id))
+                                        .combinedClickable(
+                                            onClick = { },
+                                            onLongClick = { viewModel.removeMarker(marker.id) }
+                                        )
+                                ) {
+                                    val cx = size.width / 2f
+                                    val cy = size.height / 2f
+                                    val r = size.width / 2f
+                                    val path = androidx.compose.ui.graphics.Path().apply {
+                                        moveTo(cx, cy - r)
+                                        lineTo(cx + r, cy)
+                                        lineTo(cx, cy + r)
+                                        lineTo(cx - r, cy)
+                                        close()
+                                    }
+                                    drawPath(path, Color(marker.color))
+                                }
+                            }
+                            if (cam != null) {
+                                Canvas(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .testTag(UiTestTags.timelineCameraKeyframe(cam.id))
+                                        .combinedClickable(
+                                            onClick = { },
+                                            onLongClick = { viewModel.removeCameraKeyframe(cam.id) }
+                                        )
+                                ) {
+                                    val cx = size.width / 2f
+                                    val cy = size.height / 2f
+                                    val r = size.width / 2f
+                                    val path = androidx.compose.ui.graphics.Path().apply {
+                                        moveTo(cx, cy - r)
+                                        lineTo(cx + r, cy)
+                                        lineTo(cx, cy + r)
+                                        lineTo(cx - r, cy)
+                                        close()
+                                    }
+                                    drawPath(path, cameraColor)
+                                }
+                            }
+                        }
+                    }
                 }
             }
+            // Tap empty ruler slot (bottom strip) to add marker; long empty not needed
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(14.dp)
+                    .align(Alignment.BottomCenter)
+                    .zIndex(1f)
+                    .pointerInput(slotWidthPx, paddingPx, effectiveScrollX) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val up = waitForUpOrCancellation()
+                            if (up != null) {
+                                val tapContentX = effectiveScrollX + up.position.x
+                                val slot = ((tapContentX - paddingPx) / slotWidthPx).toInt()
+                                    .coerceAtLeast(0)
+                                if (markersBySlot[slot] == null) {
+                                    viewModel.addMarker(timeSlot = slot)
+                                } else if (cameraBySlot[slot] == null) {
+                                    // Second tap on marked slot without camera → add camera key
+                                    viewModel.addCameraKeyframe(timeSlot = slot)
+                                }
+                            }
+                        }
+                    }
+                    .testTag(UiTestTags.TIMELINE_MARKER_LANE)
+            )
             Box(
                 modifier = Modifier.offset { IntOffset((playheadX - 1f).roundToInt(), 0) }
                     .width(2.dp).fillMaxSize().background(AccentPink).zIndex(2f)
