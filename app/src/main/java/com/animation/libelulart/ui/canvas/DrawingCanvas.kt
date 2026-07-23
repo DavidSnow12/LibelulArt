@@ -43,6 +43,7 @@ import com.animation.libelulart.model.CanvasSelectionTransformMode
 import com.animation.libelulart.timeline.TimelineActiveInteraction
 import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.LayerBlendMode
+import com.animation.libelulart.model.LayerFilter
 import com.animation.libelulart.ui.UiTestTags
 import com.animation.libelulart.ui.theme.CanvasBorder
 import com.animation.libelulart.ui.theme.DarkBackground
@@ -217,10 +218,16 @@ fun DrawingCanvas(
             drawingView.setCurrentLayerRaster(null, commitPendingSelection = false)
             drawingView.setCurrentLayerOpacity(1f)
             drawingView.setCurrentLayerBlendMode(LayerBlendMode.NORMAL)
+            drawingView.setCurrentLayerFilter(LayerFilter.NONE)
         } else {
             drawingView.setCurrentLayerRaster(composite.currentLayerRaster, commitPendingSelection = false)
             drawingView.setCurrentLayerOpacity(composite.currentLayerOpacity)
             drawingView.setCurrentLayerBlendMode(viewModel.getCurrentLayer()?.blendMode ?: LayerBlendMode.NORMAL)
+            drawingView.setCurrentLayerFilter(
+                composite.currentLayerFilter.takeIf { it.isActive }
+                    ?: viewModel.getCurrentLayer()?.filter
+                    ?: LayerFilter.NONE
+            )
         }
 
     }

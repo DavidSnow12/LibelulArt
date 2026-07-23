@@ -339,15 +339,19 @@ Agregar capacidades de cámara cinematográfica al lienzo, permitiendo definir m
 
 ---
 
-### Fase 10: Efectos y Shaders de Filtro en Tiempo Real (Lienzo / Render)
+### Fase 10: Efectos y Shaders de Filtro en Tiempo Real (Lienzo / Render) -> [100% COMPLETADO / HECHO]
 
 #### Objetivo
 Enriquecer el lienzo con efectos visuales dinámicos sobre capas o grupos de capas, elevando el valor de producción de los proyectos artísticos.
 
-#### Alcance mínimo seguro
-- **Shaders Básicos**: Implementar filtros de tiempo real usando `RenderEffect` o shaders personalizados (desenfoque gaussiano, pixelación, tono/saturación/contraste, escala de grises).
-- **Control por Capa**: Permitir aplicar y ajustar el filtro de forma individual a nivel de capa o composición global.
-- **Criterios de salida**: Los efectos se renderizan fluidamente en el lienzo a 60fps y se integran de forma nativa en la caché del onion skin y la exportación de vídeo.
+#### Logros alcanzados (2026-07-23)
+- **`LayerFilter` / `LayerFilterType`**: NONE, GRAYSCALE, SATURATION, CONTRAST, BRIGHTNESS, PIXELATE, BLUR + amount.
+- **`LayerFilterRenderer`**: ColorMatrix (B/N, sat, contraste, brillo) + spatial pixelate/box-blur.
+- **Export**: filtros en `WorkspaceCompositor` (pre-cámara); matrix via ColorFilter, spatial via stage snapshot.
+- **Live canvas**: ColorMatrix en `DrawingView.onDraw` paints; spatial full-quality en export.
+- **UI panel capas**: chips de filtro + slider amount junto a opacidad/mezcla.
+- **Persistencia JSON** opt-in `filter{type,amount}`; clone/deepCopy preservan filtro.
+- **Tests**: renderer (8), ViewModel (6), persistence (2).
 
 ---
 

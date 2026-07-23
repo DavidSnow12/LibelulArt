@@ -80,6 +80,8 @@ import com.animation.libelulart.model.TextLayerRenderer
 import com.animation.libelulart.model.CameraKeyframe
 import com.animation.libelulart.model.CameraSample
 import com.animation.libelulart.model.CameraMath
+import com.animation.libelulart.model.LayerFilter
+import com.animation.libelulart.model.LayerFilterType
 import com.animation.libelulart.timeline.TimelineActiveInteraction
 import com.animation.libelulart.timeline.TimelineBoxSelection
 import com.animation.libelulart.timeline.TimelineBlockPlacement
@@ -584,7 +586,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 isLocked = source.isLocked,
                 sourceRef = sourceRef,
                 blendMode = source.blendMode,
-                textContent = source.textContent
+                textContent = source.textContent,
+                filter = source.filter
             )
         }
         if (source.raster == null && (source.bitmap == null || source.bitmap?.isRecycled == true)) {
@@ -594,7 +597,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 isVisible = source.isVisible,
                 isLocked = source.isLocked,
                 blendMode = source.blendMode,
-                textContent = source.textContent
+                textContent = source.textContent,
+                filter = source.filter
             )
         }
         WorkspaceCompositor.ensureLayerRaster(source, project)
@@ -605,7 +609,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             isVisible = source.isVisible,
             isLocked = source.isLocked,
             blendMode = source.blendMode,
-            textContent = source.textContent
+            textContent = source.textContent,
+            filter = source.filter
         )
         WorkspaceCompositor.refreshLayerStageCache(clone, project)
         return clone
@@ -2794,6 +2799,48 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         timelineVersion++
         contentVersion++
         scheduleAutosave()
+    }
+
+    /** Fase 10: set per-layer visual filter (NONE / grayscale / sat / contrast / brightness / pixelate / blur). */
+    fun setLayerFilter(layerIndex: Int, filter: LayerFilter) {
+        val frame = getCurrentFrame() ?: return
+        val layer = frame.layers.getOrNull(layerIndex) ?: return
+        val normalized = filter.copy(
+            amount = when (filter.type) {
+                LayerFilterType.SATURATION, LayerFilterType.CONTRAST ->
+                    filter.amount.coerceIn(0f, 2f)
+                LayerFilterType.NONE, LayerFilterType.GRAYSCALE -> filter.amount
+                else -> filter.amount.coerceIn(0f, 1f)
+            }
+        )
+        if (layer.filter == normalized) return
+        layer.filter = normalized
+        markBlockVisualChanged(currentBlockId)
+        frameVersion++
+        timelineVersion++
+        contentVersion++
+        scheduleAutosave()
+    }
+
+    fun setLayerFilterType(layerIndex: Int, type: LayerFilterType) {
+        val frame = getCurrentFrame() ?: return
+        val layer = frame.layers.getOrNull(layerIndex) ?: return
+        val defaultAmount = when (type) {
+            LayerFilterType.NONE -> 1f
+            LayerFilterType.GRAYSCALE -> 1f
+            LayerFilterType.SATURATION -> 1f
+            LayerFilterType.CONTRAST -> 1f
+            LayerFilterType.BRIGHTNESS -> 0.5f
+            LayerFilterType.PIXELATE -> 0.35f
+            LayerFilterType.BLUR -> 0.35f
+        }
+        setLayerFilter(layerIndex, LayerFilter(type = type, amount = defaultAmount))
+    }
+
+    fun setLayerFilterAmount(layerIndex: Int, amount: Float) {
+        val frame = getCurrentFrame() ?: return
+        val layer = frame.layers.getOrNull(layerIndex) ?: return
+        setLayerFilter(layerIndex, layer.filter.copy(amount = amount))
     }
 
     fun addLayer() {

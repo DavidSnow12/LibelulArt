@@ -19,6 +19,8 @@ import android.graphics.PorterDuffXfermode
 import com.animation.libelulart.model.LayerBlendMode
 import com.animation.libelulart.model.CompositedLayer
 import com.animation.libelulart.model.CameraMath
+import com.animation.libelulart.model.LayerFilter
+import com.animation.libelulart.model.LayerFilterRenderer
 import java.util.concurrent.ConcurrentHashMap
 
 internal data class SceneCompositeLayerRef(
@@ -28,13 +30,15 @@ internal data class SceneCompositeLayerRef(
     val layerIndex: Int,
     val opacity: Float,
     val raster: TiledLayerRaster,
-    val blendMode: LayerBlendMode = LayerBlendMode.NORMAL
+    val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
+    val filter: LayerFilter = LayerFilter.NONE
 )
 
 internal data class SceneCompositeSlice(
     val layersBelowCurrent: List<CompositedLayer> = emptyList(),
     val currentLayerRaster: TiledLayerRaster? = null,
     val currentLayerOpacity: Float = 1f,
+    val currentLayerFilter: LayerFilter = LayerFilter.NONE,
     val showCurrentLayer: Boolean = false,
     val layersAboveCurrent: List<CompositedLayer> = emptyList()
 )
@@ -95,7 +99,9 @@ object WorkspaceCompositor {
         visibleLayers.forEach { layer ->
             paint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255).toInt()
             paint.xfermode = blendModeToPorterDuffXfermode(layer.blendMode)
+            paint.colorFilter = LayerFilterRenderer.colorFilterFor(layer.filter)
             hasVisibleContent = drawLayerStage(layer, project, canvas, stageRect, paint) || hasVisibleContent
+            paint.colorFilter = null
             paint.xfermode = null
             paint.alpha = 255
         }
@@ -197,10 +203,26 @@ object WorkspaceCompositor {
             }
             paint.alpha = (layerRef.opacity.coerceIn(0f, 1f) * 255).toInt()
             paint.xfermode = blendModeToPorterDuffXfermode(layerRef.blendMode)
-            layerCanvas.save()
-            layerCanvas.translate(-stageRect.left.toFloat(), -stageRect.top.toFloat())
-            layerRef.raster.renderOnto(layerCanvas, paint = paint, clipRect = stageRect)
-            layerCanvas.restore()
+            // Fase 10: matrix filters via ColorFilter; spatial via stage snapshot.
+            val spatial = layerRef.filter.isActive &&
+                LayerFilterRenderer.isSpatialFilter(layerRef.filter.type)
+            if (spatial) {
+                val stageBmp = layerRef.raster.snapshot(stageRect)
+                val filtered = LayerFilterRenderer.applySpatial(stageBmp, layerRef.filter)
+                try {
+                    layerCanvas.drawBitmap(filtered, 0f, 0f, paint)
+                } finally {
+                    if (filtered !== stageBmp && !filtered.isRecycled) filtered.recycle()
+                    if (!stageBmp.isRecycled) stageBmp.recycle()
+                }
+            } else {
+                paint.colorFilter = LayerFilterRenderer.colorFilterFor(layerRef.filter)
+                layerCanvas.save()
+                layerCanvas.translate(-stageRect.left.toFloat(), -stageRect.top.toFloat())
+                layerRef.raster.renderOnto(layerCanvas, paint = paint, clipRect = stageRect)
+                layerCanvas.restore()
+                paint.colorFilter = null
+            }
             paint.xfermode = null
             hasVisibleContent = true
         }
@@ -244,7 +266,8 @@ object WorkspaceCompositor {
                     layerIndex = layerIndex,
                     opacity = layer.opacity,
                     raster = raster,
-                    blendMode = layer.blendMode
+                    blendMode = layer.blendMode,
+                    filter = layer.filter
                 )
             }
         }
@@ -257,7 +280,9 @@ object WorkspaceCompositor {
     ): SceneCompositeSlice {
         if (compositeLayers.isEmpty() || currentBlockId == null) {
             return SceneCompositeSlice(
-                layersBelowCurrent = compositeLayers.map { CompositedLayer(it.raster, it.opacity, it.blendMode) }
+                layersBelowCurrent = compositeLayers.map {
+                    CompositedLayer(it.raster, it.opacity, it.blendMode, it.filter)
+                }
             )
         }
 
@@ -266,7 +291,9 @@ object WorkspaceCompositor {
         }
         if (currentIndex == -1) {
             return SceneCompositeSlice(
-                layersBelowCurrent = compositeLayers.map { CompositedLayer(it.raster, it.opacity, it.blendMode) }
+                layersBelowCurrent = compositeLayers.map {
+                    CompositedLayer(it.raster, it.opacity, it.blendMode, it.filter)
+                }
             )
         }
 
@@ -274,13 +301,14 @@ object WorkspaceCompositor {
         return SceneCompositeSlice(
             layersBelowCurrent = compositeLayers
                 .subList(0, currentIndex)
-                .map { CompositedLayer(it.raster, it.opacity, it.blendMode) },
+                .map { CompositedLayer(it.raster, it.opacity, it.blendMode, it.filter) },
             currentLayerRaster = current.raster,
             currentLayerOpacity = current.opacity,
+            currentLayerFilter = current.filter,
             showCurrentLayer = true,
             layersAboveCurrent = compositeLayers
                 .subList(currentIndex + 1, compositeLayers.size)
-                .map { CompositedLayer(it.raster, it.opacity, it.blendMode) }
+                .map { CompositedLayer(it.raster, it.opacity, it.blendMode, it.filter) }
         )
     }
 

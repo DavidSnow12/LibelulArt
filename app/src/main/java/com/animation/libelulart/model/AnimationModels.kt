@@ -42,6 +42,43 @@ enum class LayerBlendMode {
 }
 
 /**
+ * Per-layer visual filter (Fase 10).
+ * - [NONE]: passthrough
+ * - [GRAYSCALE]: desaturate fully (amount ignored / treated as 1)
+ * - [SATURATION]: 0 = gray, 1 = original, >1 boosts (clamped in UI to 0..2)
+ * - [CONTRAST]: 0 = flat mid-gray, 1 = original, >1 higher contrast
+ * - [BRIGHTNESS]: additive lift; 0 = black crush, 0.5 = original, 1 = white crush (mapped -1..+1)
+ * - [PIXELATE]: block size grows with amount (0 = off, 1 = large blocks)
+ * - [BLUR]: box-blur radius grows with amount
+ */
+enum class LayerFilterType {
+    NONE,
+    GRAYSCALE,
+    SATURATION,
+    CONTRAST,
+    BRIGHTNESS,
+    PIXELATE,
+    BLUR
+}
+
+/**
+ * Serializable filter settings on a [Layer] (Fase 10).
+ * [amount] is typically 0f..1f (SATURATION/CONTRAST may use 0f..2f).
+ */
+data class LayerFilter(
+    val type: LayerFilterType = LayerFilterType.NONE,
+    val amount: Float = 1f
+) {
+    val isActive: Boolean
+        get() = type != LayerFilterType.NONE &&
+            (type == LayerFilterType.GRAYSCALE || amount > 0.001f)
+
+    companion object {
+        val NONE: LayerFilter = LayerFilter()
+    }
+}
+
+/**
  * Horizontal text alignment for editable text layers (Fase 17).
  */
 enum class TextAlignMode {
@@ -105,7 +142,8 @@ data class TextLayerContent(
 data class CompositedLayer(
     val raster: TiledLayerRaster,
     val opacity: Float,
-    val blendMode: LayerBlendMode
+    val blendMode: LayerBlendMode,
+    val filter: LayerFilter = LayerFilter.NONE
 )
 
 /**
@@ -123,13 +161,15 @@ data class Layer(
     var isLocked: Boolean = false,
     var sourceRef: LayerSourceRef? = null,
     var blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
-    var textContent: TextLayerContent? = null
+    var textContent: TextLayerContent? = null,
+    var filter: LayerFilter = LayerFilter.NONE
 ) {
     fun deepCopy(): Layer = copy(
         strokes = strokes.toMutableList(),
         bitmap = bitmap?.takeIf { !it.isRecycled }?.copy(Bitmap.Config.ARGB_8888, true),
         raster = raster?.deepCopy(),
-        textContent = textContent
+        textContent = textContent,
+        filter = filter
     )
 }
 

@@ -27,6 +27,8 @@ import com.animation.libelulart.model.CanvasSelectionTransformMode
 import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.TiledLayerRaster
 import com.animation.libelulart.model.LayerBlendMode
+import com.animation.libelulart.model.LayerFilter
+import com.animation.libelulart.model.LayerFilterRenderer
 import com.animation.libelulart.model.CompositedLayer
 import com.animation.libelulart.export.WorkspaceCompositor
 import java.util.concurrent.Executors
@@ -92,6 +94,7 @@ class DrawingView @JvmOverloads constructor(
     private var showCurrentLayerBitmap: Boolean = true
     private var currentLayerOpacity: Float = 1f
     private var currentLayerBlendMode: LayerBlendMode = LayerBlendMode.NORMAL
+    private var currentLayerFilter: LayerFilter = LayerFilter.NONE
     private var currentPath = Path()
     private var currentPaint = Paint()
     private var projectCanvasWidth: Int = 0
@@ -642,6 +645,10 @@ class DrawingView @JvmOverloads constructor(
 
     fun setCurrentLayerBlendMode(blendMode: LayerBlendMode) {
         currentLayerBlendMode = blendMode
+    }
+
+    fun setCurrentLayerFilter(filter: LayerFilter) {
+        currentLayerFilter = filter
         invalidate()
     }
 
@@ -2027,24 +2034,31 @@ class DrawingView @JvmOverloads constructor(
         visibleLayersBelowCurrent.forEach { layer ->
             layerBelowPaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255).toInt()
             layerBelowPaint.xfermode = WorkspaceCompositor.blendModeToPorterDuffXfermode(layer.blendMode)
+            // Fase 10: ColorMatrix filters on paint (spatial filters apply fully in export)
+            layerBelowPaint.colorFilter = LayerFilterRenderer.colorFilterFor(layer.filter)
             layer.raster.renderOnto(canvas, paint = layerBelowPaint)
         }
 
         if (showCurrentLayerBitmap) {
             currentLayerPaint.alpha = (currentLayerOpacity.coerceIn(0f, 1f) * 255).toInt()
             currentLayerPaint.xfermode = WorkspaceCompositor.blendModeToPorterDuffXfermode(currentLayerBlendMode)
+            currentLayerPaint.colorFilter = LayerFilterRenderer.colorFilterFor(currentLayerFilter)
             currentLayerRaster?.renderOnto(canvas, paint = currentLayerPaint)
         }
 
         visibleLayersAboveCurrent.forEach { layer ->
             layerAbovePaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255).toInt()
             layerAbovePaint.xfermode = WorkspaceCompositor.blendModeToPorterDuffXfermode(layer.blendMode)
+            layerAbovePaint.colorFilter = LayerFilterRenderer.colorFilterFor(layer.filter)
             layer.raster.renderOnto(canvas, paint = layerAbovePaint)
         }
-        // Reset xfermode for subsequent draws in the same onDraw pass
+        // Reset xfermode/colorFilter for subsequent draws in the same onDraw pass
         layerBelowPaint.xfermode = null
+        layerBelowPaint.colorFilter = null
         currentLayerPaint.xfermode = null
+        currentLayerPaint.colorFilter = null
         layerAbovePaint.xfermode = null
+        layerAbovePaint.colorFilter = null
 
         // Lasso overlay (in viewport/bitmap space, drawn inside viewportMatrix)
         if (isSelectionToolActive() || hasSelection) {

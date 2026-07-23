@@ -81,6 +81,7 @@ import com.animation.libelulart.ui.toolbar.BrushSliders
 import com.animation.libelulart.ui.toolbar.TopToolbar
 import com.animation.libelulart.viewmodel.AnimationViewModel
 import com.animation.libelulart.model.LayerBlendMode
+import com.animation.libelulart.model.LayerFilterType
 import com.animation.libelulart.model.TextLayerContent
 import com.animation.libelulart.ui.onboarding.OnboardingOverlay
 import com.animation.libelulart.ui.project.RestoreDialog
@@ -648,6 +649,83 @@ private fun FloatingLayersPanel(
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(2.dp))
+                            }
+                        }
+
+                        // Fase 10: layer filter type chips + amount slider
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Filtro",
+                                color = TextDimmed,
+                                fontSize = 9.sp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(UiTestTags.layerFilter(index)),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(
+                                LayerFilterType.NONE to "Off",
+                                LayerFilterType.GRAYSCALE to "B/N",
+                                LayerFilterType.SATURATION to "Sat",
+                                LayerFilterType.CONTRAST to "Con",
+                                LayerFilterType.BRIGHTNESS to "Bri",
+                                LayerFilterType.PIXELATE to "Pix",
+                                LayerFilterType.BLUR to "Blur"
+                            ).forEach { (type, label) ->
+                                val selected = layer.filter.type == type
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (selected) AccentPink else Color.Transparent)
+                                        .clickable { viewModel.setLayerFilterType(index, type) }
+                                        .padding(vertical = 2.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (selected) Color.White else TextDimmed,
+                                        fontSize = 7.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                            }
+                        }
+                        if (layer.filter.type != LayerFilterType.NONE &&
+                            layer.filter.type != LayerFilterType.GRAYSCALE
+                        ) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Amt", color = TextDimmed, fontSize = 9.sp)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                val maxAmt =
+                                    if (layer.filter.type == LayerFilterType.SATURATION ||
+                                        layer.filter.type == LayerFilterType.CONTRAST
+                                    ) 2f else 1f
+                                Slider(
+                                    value = layer.filter.amount.coerceIn(0f, maxAmt),
+                                    onValueChange = { viewModel.setLayerFilterAmount(index, it) },
+                                    valueRange = 0f..maxAmt,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag(UiTestTags.layerFilterAmount(index)),
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = AccentPink,
+                                        activeTrackColor = AccentPink,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.1f)
+                                    )
+                                )
                             }
                         }
                     }

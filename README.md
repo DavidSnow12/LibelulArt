@@ -114,6 +114,7 @@ El roadmap completo está en [`docs/roadmap-mejoras.md`](docs/roadmap-mejoras.md
 - Fase 7: ✅ Onboarding de gestos del editor (first-run + replay)
 - Fase 8/8b/8c: ✅ Completadas (audio import, scrub, TimelineBlock nativo)
 - Fase 9: ✅ Cámara dinámica (keyframes pan/zoom/rot + export + preview)
+- Fase 10: ✅ Filtros por capa (B/N, sat, contraste, brillo, pixelate, blur)
 - Fase 11: ✅ Paletas armónicas + gestor de paleta en color picker
 - Fase 15: ✅ Autosave inteligente
 - Fase 16: ✅ Estabilizador EMA + cola visual Lazy Mouse

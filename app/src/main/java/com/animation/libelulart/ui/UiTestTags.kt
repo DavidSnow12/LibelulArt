@@ -146,6 +146,8 @@ object UiTestTags {
     fun layerRow(layerIndex: Int): String = "layerPanel:row:$layerIndex"
     fun layerVisibility(layerIndex: Int): String = "layerPanel:visibility:$layerIndex"
     fun layerOpacity(layerIndex: Int): String = "layerPanel:opacity:$layerIndex"
+    fun layerFilter(layerIndex: Int): String = "layerPanel:filter:$layerIndex"
+    fun layerFilterAmount(layerIndex: Int): String = "layerPanel:filterAmount:$layerIndex"
     fun layerLock(layerIndex: Int): String = "layerPanel:lock:$layerIndex"
     fun layerName(layerIndex: Int): String = "layerPanel:name:$layerIndex"
 

@@ -30,6 +30,8 @@ import com.animation.libelulart.model.TextAlignMode
 import com.animation.libelulart.model.BubbleShape
 import com.animation.libelulart.model.BubbleTailAnchor
 import com.animation.libelulart.model.CameraKeyframe
+import com.animation.libelulart.model.LayerFilter
+import com.animation.libelulart.model.LayerFilterType
 import com.animation.libelulart.export.ExportBackgroundMode
 import com.animation.libelulart.ui.preview.PreviewBitmapCache
 import org.json.JSONArray
@@ -556,6 +558,12 @@ class ProjectFileRepository(private val context: Context) {
             put("isVisible", layer.isVisible)
             put("isLocked", layer.isLocked)
             put("blendMode", layer.blendMode.name)
+            if (layer.filter.isActive || layer.filter.type != LayerFilterType.NONE) {
+                put("filter", JSONObject().apply {
+                    put("type", layer.filter.type.name)
+                    put("amount", layer.filter.amount.toDouble())
+                })
+            }
             when {
                 sourceRef is LayerBitmapSource -> {
                     put("bitmapPath", sourceRef.relativePath)
@@ -977,6 +985,18 @@ class ProjectFileRepository(private val context: Context) {
             LayerBlendMode.NORMAL
         }
 
+        val filterObj = obj.optJSONObject("filter")
+        val filter = if (filterObj != null) {
+            val typeStr = filterObj.optString("type", LayerFilterType.NONE.name)
+            val type = runCatching { LayerFilterType.valueOf(typeStr) }.getOrDefault(LayerFilterType.NONE)
+            LayerFilter(
+                type = type,
+                amount = filterObj.optDouble("amount", 1.0).toFloat()
+            )
+        } else {
+            LayerFilter.NONE
+        }
+
         return Layer(
             id = obj.optLong("id", System.nanoTime()),
             name = obj.optString("name", "Drawing"),
@@ -985,7 +1005,8 @@ class ProjectFileRepository(private val context: Context) {
             isLocked = obj.optBoolean("isLocked", false),
             sourceRef = sourceRef,
             blendMode = blendMode,
-            textContent = textContentFromJson(obj)
+            textContent = textContentFromJson(obj),
+            filter = filter
         )
     }
 
