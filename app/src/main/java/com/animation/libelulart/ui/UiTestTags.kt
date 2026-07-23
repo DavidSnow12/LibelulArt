@@ -151,6 +151,8 @@ object UiTestTags {
 
     // ── Timeline markers ─────────────────────────────────────────────────
     const val TIMELINE_MARKER_LANE = "timeline:markerLane"
+    const val TIMELINE_CAMERA_LANE = "timeline:cameraLane"
+    fun timelineCameraKeyframe(id: Long): String = "timeline:cameraKeyframe:$id"
 
     fun timelineMarker(markerId: Long): String = "timeline:marker:$markerId"
 

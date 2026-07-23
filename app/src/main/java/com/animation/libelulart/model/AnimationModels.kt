@@ -191,7 +191,9 @@ data class Scene(
     val name: String = "Scene 1",
     val blocks: MutableList<TimelineBlock> = mutableListOf(TimelineBlock()),
     val markers: MutableList<TimelineMarker> = mutableListOf(),
-    val audioClips: MutableList<AudioClip> = mutableListOf()
+    val audioClips: MutableList<AudioClip> = mutableListOf(),
+    /** Fase 9: cinematic camera keyframes (empty = identity / full stage). */
+    val cameraKeyframes: MutableList<CameraKeyframe> = mutableListOf()
 )
 
 data class TimelineMarker(
@@ -200,6 +202,37 @@ data class TimelineMarker(
     var timeSlot: Int = 0,
     var color: Int = 0xFFFFD700.toInt()
 )
+
+/**
+ * A single camera pose on the timeline (Fase 9).
+ *
+ * [panX]/[panY] are stage-pixel offsets of the camera center from the stage
+ * center (positive X = camera looks right / content shifts left).
+ * [zoom] is 1f for full stage; >1 zooms in; <1 zooms out.
+ * [rotationDeg] is clockwise degrees around the stage center.
+ */
+data class CameraKeyframe(
+    val id: Long = System.nanoTime(),
+    var timeSlot: Int = 0,
+    var panX: Float = 0f,
+    var panY: Float = 0f,
+    var zoom: Float = 1f,
+    var rotationDeg: Float = 0f
+)
+
+/**
+ * Interpolated camera sample at a given frame index (Fase 9).
+ */
+data class CameraSample(
+    val panX: Float = 0f,
+    val panY: Float = 0f,
+    val zoom: Float = 1f,
+    val rotationDeg: Float = 0f
+) {
+    val isIdentity: Boolean
+        get() = panX == 0f && panY == 0f &&
+            zoom == 1f && rotationDeg == 0f
+}
 
 /**
  * Represents an audio clip attached to a scene's timeline.

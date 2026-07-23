@@ -294,7 +294,8 @@ class SceneCoordinator(
             name = nameOverride.trim().ifBlank { "${source.name} Copy" },
             blocks = blocks,
             markers = source.markers.map { it.copy(id = System.nanoTime()) }.toMutableList(),
-            audioClips = source.audioClips.map { it.copy(id = System.nanoTime()) }.toMutableList()
+            audioClips = source.audioClips.map { it.copy(id = System.nanoTime()) }.toMutableList(),
+            cameraKeyframes = source.cameraKeyframes.map { it.copy(id = System.nanoTime()) }.toMutableList()
         ).also { scene ->
             ensureSceneBlocksInitialized(scene)
             normalizeSceneBlocks(scene)

@@ -29,6 +29,7 @@ import com.animation.libelulart.model.TextLayerContent
 import com.animation.libelulart.model.TextAlignMode
 import com.animation.libelulart.model.BubbleShape
 import com.animation.libelulart.model.BubbleTailAnchor
+import com.animation.libelulart.model.CameraKeyframe
 import com.animation.libelulart.export.ExportBackgroundMode
 import com.animation.libelulart.ui.preview.PreviewBitmapCache
 import org.json.JSONArray
@@ -459,8 +460,34 @@ class ProjectFileRepository(private val context: Context) {
                     })
                 }
             })
+            // Fase 9: camera keyframes (opt-in; empty = identity)
+            put("cameraKeyframes", JSONArray().apply {
+                scene.cameraKeyframes.forEach { kf ->
+                    put(cameraKeyframeToJson(kf))
+                }
+            })
         }
     }
+
+    private fun cameraKeyframeToJson(kf: CameraKeyframe): JSONObject =
+        JSONObject().apply {
+            put("id", kf.id)
+            put("timeSlot", kf.timeSlot)
+            put("panX", kf.panX.toDouble())
+            put("panY", kf.panY.toDouble())
+            put("zoom", kf.zoom.toDouble())
+            put("rotationDeg", kf.rotationDeg.toDouble())
+        }
+
+    private fun cameraKeyframeFromJson(obj: JSONObject): CameraKeyframe =
+        CameraKeyframe(
+            id = obj.optLong("id", System.nanoTime()),
+            timeSlot = obj.optInt("timeSlot", 0).coerceAtLeast(0),
+            panX = obj.optDouble("panX", 0.0).toFloat(),
+            panY = obj.optDouble("panY", 0.0).toFloat(),
+            zoom = obj.optDouble("zoom", 1.0).toFloat().coerceAtLeast(0.01f),
+            rotationDeg = obj.optDouble("rotationDeg", 0.0).toFloat()
+        )
 
     private fun blockToJson(
         block: TimelineBlock,
@@ -680,10 +707,18 @@ class ProjectFileRepository(private val context: Context) {
             }
         }
 
+        val cameraKeyframes = mutableListOf<CameraKeyframe>()
+        val cameraArray = obj.optJSONArray("cameraKeyframes")
+        if (cameraArray != null) {
+            for (i in 0 until cameraArray.length()) {
+                cameraKeyframes.add(cameraKeyframeFromJson(cameraArray.getJSONObject(i)))
+            }
+        }
+
         val legacyLayersArray = obj.optJSONArray("layers")
         if (legacyLayersArray != null && legacyLayersArray.length() > 0) {
             return legacySceneFromJson(obj, legacyLayersArray, projectDir, geometry)
-                .copy(markers = markers, audioClips = audioClips)
+                .copy(markers = markers, audioClips = audioClips, cameraKeyframes = cameraKeyframes)
         }
 
         val blocksArray = obj.optJSONArray("blocks")
@@ -697,7 +732,8 @@ class ProjectFileRepository(private val context: Context) {
                 name = obj.optString("name", "Scene"),
                 blocks = if (blocks.isEmpty()) mutableListOf(TimelineBlock()) else blocks,
                 markers = markers,
-                audioClips = audioClips
+                audioClips = audioClips,
+                cameraKeyframes = cameraKeyframes
             )
         }
 
@@ -712,7 +748,8 @@ class ProjectFileRepository(private val context: Context) {
                 name = obj.optString("name", "Scene"),
                 blocks = if (blocks.isEmpty()) mutableListOf(TimelineBlock()) else blocks,
                 markers = markers,
-                audioClips = audioClips
+                audioClips = audioClips,
+                cameraKeyframes = cameraKeyframes
             )
         }
 
@@ -734,7 +771,8 @@ class ProjectFileRepository(private val context: Context) {
             name = obj.optString("name", "Scene"),
             blocks = if (blocks.isEmpty()) mutableListOf(TimelineBlock()) else blocks,
             markers = markers,
-            audioClips = audioClips
+            audioClips = audioClips,
+            cameraKeyframes = cameraKeyframes
         )
     }
 

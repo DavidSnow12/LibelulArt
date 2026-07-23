@@ -18,6 +18,7 @@ import com.animation.libelulart.model.TimelineBlock
 import android.graphics.PorterDuffXfermode
 import com.animation.libelulart.model.LayerBlendMode
 import com.animation.libelulart.model.CompositedLayer
+import com.animation.libelulart.model.CameraMath
 import java.util.concurrent.ConcurrentHashMap
 
 internal data class SceneCompositeLayerRef(
@@ -166,10 +167,29 @@ object WorkspaceCompositor {
         val outputHeight = output.height
         val scaleX = outputWidth.coerceAtLeast(1).toFloat() / project.canvasWidth.coerceAtLeast(1).toFloat()
         val scaleY = outputHeight.coerceAtLeast(1).toFloat() / project.canvasHeight.coerceAtLeast(1).toFloat()
-        canvas.save()
-        if (scaleX != 1f || scaleY != 1f) {
-            canvas.scale(scaleX, scaleY)
+
+        // Fase 9: sample camera; non-identity draws via offscreen then Matrix.
+        val cameraSample = CameraMath.sampleCamera(scene, frameIndex)
+        val useCamera = !cameraSample.isIdentity
+
+        val layerTarget: Bitmap
+        val layerCanvas: Canvas
+        if (useCamera) {
+            layerTarget = Bitmap.createBitmap(
+                project.canvasWidth.coerceAtLeast(1),
+                project.canvasHeight.coerceAtLeast(1),
+                Bitmap.Config.ARGB_8888
+            )
+            layerCanvas = Canvas(layerTarget)
+        } else {
+            layerTarget = output
+            layerCanvas = canvas
+            layerCanvas.save()
+            if (scaleX != 1f || scaleY != 1f) {
+                layerCanvas.scale(scaleX, scaleY)
+            }
         }
+
         var hasVisibleContent = false
         compositeLayers.forEach { layerRef ->
             if (layerRef.raster.isEmpty()) {
@@ -177,14 +197,31 @@ object WorkspaceCompositor {
             }
             paint.alpha = (layerRef.opacity.coerceIn(0f, 1f) * 255).toInt()
             paint.xfermode = blendModeToPorterDuffXfermode(layerRef.blendMode)
-            canvas.save()
-            canvas.translate(-stageRect.left.toFloat(), -stageRect.top.toFloat())
-            layerRef.raster.renderOnto(canvas, paint = paint, clipRect = stageRect)
-            canvas.restore()
+            layerCanvas.save()
+            layerCanvas.translate(-stageRect.left.toFloat(), -stageRect.top.toFloat())
+            layerRef.raster.renderOnto(layerCanvas, paint = paint, clipRect = stageRect)
+            layerCanvas.restore()
             paint.xfermode = null
             hasVisibleContent = true
         }
-        canvas.restore()
+
+        if (useCamera) {
+            val camMatrix = CameraMath.buildCameraMatrix(
+                cameraSample,
+                project.canvasWidth,
+                project.canvasHeight
+            )
+            if (scaleX != 1f || scaleY != 1f) {
+                camMatrix.postScale(scaleX, scaleY)
+            }
+            paint.alpha = 255
+            paint.xfermode = null
+            paint.isFilterBitmap = true
+            canvas.drawBitmap(layerTarget, camMatrix, paint)
+            if (!layerTarget.isRecycled) layerTarget.recycle()
+        } else {
+            layerCanvas.restore()
+        }
 
         paint.alpha = 255
         return hasVisibleContent || backgroundMode == ExportBackgroundMode.SOLID_COLOR

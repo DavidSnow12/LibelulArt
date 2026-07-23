@@ -155,6 +155,23 @@ fun DrawingCanvas(
     }
 
     // Sync visible layers + current frame when timeline/layer visibility changes.
+    // Fase 9: camera framing overlay tracks playhead + keyframe edits.
+    LaunchedEffect(
+        viewModel.currentFrameIndex,
+        viewModel.timelineVersion,
+        viewModel.contentVersion
+    ) {
+        val sample = viewModel.sampleCameraAtCurrentFrame()
+        val hasKeys = viewModel.getCameraKeyframesForCurrentScene().isNotEmpty()
+        drawingView.setCameraPreview(
+            enabled = hasKeys,
+            panX = sample.panX,
+            panY = sample.panY,
+            zoom = sample.zoom,
+            rotationDeg = sample.rotationDeg
+        )
+    }
+
     LaunchedEffect(viewModel.currentFrameIndex, viewModel.currentBlockId) {
         viewModel.onCanvasFrameContextChanged()
     }

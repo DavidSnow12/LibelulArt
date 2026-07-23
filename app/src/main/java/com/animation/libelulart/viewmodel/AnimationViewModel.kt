@@ -77,6 +77,9 @@ import com.animation.libelulart.model.TextAlignMode
 import com.animation.libelulart.model.BubbleShape
 import com.animation.libelulart.model.BubbleTailAnchor
 import com.animation.libelulart.model.TextLayerRenderer
+import com.animation.libelulart.model.CameraKeyframe
+import com.animation.libelulart.model.CameraSample
+import com.animation.libelulart.model.CameraMath
 import com.animation.libelulart.timeline.TimelineActiveInteraction
 import com.animation.libelulart.timeline.TimelineBoxSelection
 import com.animation.libelulart.timeline.TimelineBlockPlacement
@@ -854,6 +857,83 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             frameVersion++
             scheduleAutosave()
         }
+    }
+
+    // ===== Camera keyframes (Fase 9) =====
+
+    fun getCameraKeyframesForCurrentScene(): List<CameraKeyframe> {
+        return getCurrentScene()?.cameraKeyframes ?: emptyList()
+    }
+
+    fun sampleCameraAtCurrentFrame(): CameraSample {
+        val scene = getCurrentScene() ?: return CameraMath.IDENTITY
+        return CameraMath.sampleCamera(scene, currentFrameIndex)
+    }
+
+    fun addCameraKeyframe(
+        timeSlot: Int = currentFrameIndex,
+        panX: Float = 0f,
+        panY: Float = 0f,
+        zoom: Float = 1f,
+        rotationDeg: Float = 0f
+    ) {
+        val scene = getCurrentScene() ?: return
+        val slot = timeSlot.coerceAtLeast(0)
+        val existing = scene.cameraKeyframes.indexOfFirst { it.timeSlot == slot }
+        val kf = CameraKeyframe(
+            timeSlot = slot,
+            panX = panX,
+            panY = panY,
+            zoom = zoom.coerceAtLeast(0.01f),
+            rotationDeg = rotationDeg
+        )
+        if (existing >= 0) {
+            scene.cameraKeyframes[existing] = kf
+        } else {
+            scene.cameraKeyframes.add(kf)
+            scene.cameraKeyframes.sortBy { it.timeSlot }
+        }
+        timelineVersion++
+        frameVersion++
+        contentVersion++
+        scheduleAutosave()
+    }
+
+    fun removeCameraKeyframe(keyframeId: Long) {
+        val scene = getCurrentScene() ?: return
+        val removed = scene.cameraKeyframes.removeAll { it.id == keyframeId }
+        if (removed) {
+            timelineVersion++
+            frameVersion++
+            contentVersion++
+            scheduleAutosave()
+        }
+    }
+
+    fun updateCameraKeyframe(
+        keyframeId: Long,
+        timeSlot: Int? = null,
+        panX: Float? = null,
+        panY: Float? = null,
+        zoom: Float? = null,
+        rotationDeg: Float? = null
+    ) {
+        val scene = getCurrentScene() ?: return
+        val index = scene.cameraKeyframes.indexOfFirst { it.id == keyframeId }
+        if (index < 0) return
+        val kf = scene.cameraKeyframes[index]
+        scene.cameraKeyframes[index] = kf.copy(
+            timeSlot = timeSlot?.coerceAtLeast(0) ?: kf.timeSlot,
+            panX = panX ?: kf.panX,
+            panY = panY ?: kf.panY,
+            zoom = (zoom ?: kf.zoom).coerceAtLeast(0.01f),
+            rotationDeg = rotationDeg ?: kf.rotationDeg
+        )
+        scene.cameraKeyframes.sortBy { it.timeSlot }
+        timelineVersion++
+        frameVersion++
+        contentVersion++
+        scheduleAutosave()
     }
 
     // ===== Audio clips (Fase 8) =====

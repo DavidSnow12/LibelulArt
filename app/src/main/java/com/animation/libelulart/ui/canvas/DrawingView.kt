@@ -333,6 +333,21 @@ class DrawingView @JvmOverloads constructor(
     }
     private val lazyMouseGuidePath = Path()
 
+    // Fase 9: camera framing overlay (cyan dashed rect in workspace space).
+    private var cameraPreviewPanX: Float = 0f
+    private var cameraPreviewPanY: Float = 0f
+    private var cameraPreviewZoom: Float = 1f
+    private var cameraPreviewRotationDeg: Float = 0f
+    private var cameraPreviewEnabled: Boolean = false
+    private val cameraFramePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.argb(200, 79, 195, 247)
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(12f, 8f), 0f)
+    }
+    private val cameraFramePath = Path()
+    private val cameraFrameMatrix = android.graphics.Matrix()
+
     // 19.8: Reusable Paint instances for layer compositing in onDraw.
     // Previously a new Paint was allocated per layer per frame (up to 3
     // allocations x N layers x 60fps), bubbling up to ~300 allocs/sec.
@@ -2130,7 +2145,60 @@ class DrawingView @JvmOverloads constructor(
             drawLazyMouseGuide(canvas)
         }
 
+        // Fase 9: camera framing rectangle in workspace/stage space.
+        if (cameraPreviewEnabled) {
+            drawCameraFrameOverlay(canvas, stageRect)
+        }
+
         canvas.restore()
+    }
+
+    /**
+     * Fase 9: draws the camera viewfinder as the inverse of the export
+     * camera matrix — the rectangle of stage content that will fill the
+     * exported frame under the current camera sample.
+     */
+    private fun drawCameraFrameOverlay(canvas: Canvas, stageRect: RectF) {
+        val zoom = cameraPreviewZoom.coerceAtLeast(0.01f)
+        val invZoom = 1f / zoom
+        val cx = stageRect.centerX() + cameraPreviewPanX
+        val cy = stageRect.centerY() + cameraPreviewPanY
+        val halfW = stageRect.width() * 0.5f * invZoom
+        val halfH = stageRect.height() * 0.5f * invZoom
+        cameraFramePath.reset()
+        cameraFramePath.addRect(
+            cx - halfW,
+            cy - halfH,
+            cx + halfW,
+            cy + halfH,
+            Path.Direction.CW
+        )
+        if (kotlin.math.abs(cameraPreviewRotationDeg) > 0.01f) {
+            cameraFrameMatrix.reset()
+            cameraFrameMatrix.setRotate(cameraPreviewRotationDeg, cx, cy)
+            cameraFramePath.transform(cameraFrameMatrix)
+        }
+        viewportMatrix.getValues(viewportMatrixValues)
+        val vScale = viewportMatrixValues[android.graphics.Matrix.MSCALE_X].coerceAtLeast(0.1f)
+        val saved = cameraFramePaint.strokeWidth
+        cameraFramePaint.strokeWidth = (2f / vScale).coerceIn(0.5f, 4f)
+        canvas.drawPath(cameraFramePath, cameraFramePaint)
+        cameraFramePaint.strokeWidth = saved
+    }
+
+    fun setCameraPreview(
+        enabled: Boolean,
+        panX: Float = 0f,
+        panY: Float = 0f,
+        zoom: Float = 1f,
+        rotationDeg: Float = 0f
+    ) {
+        cameraPreviewEnabled = enabled
+        cameraPreviewPanX = panX
+        cameraPreviewPanY = panY
+        cameraPreviewZoom = zoom
+        cameraPreviewRotationDeg = rotationDeg
+        invalidate()
     }
 
     private fun drawLazyMouseGuide(canvas: Canvas) {

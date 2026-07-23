@@ -113,6 +113,7 @@ import kotlin.math.roundToInt
 
 private val RULER_HEIGHT = 34.dp
 private val MARKER_LANE_HEIGHT = 20.dp
+private val CAMERA_LANE_HEIGHT = 20.dp
 private val AUDIO_LANE_HEIGHT = 36.dp
 private val TIMELINE_ROW_HEIGHT = 64.dp
 private val TIMELINE_GRID_PADDING = 12.dp
@@ -315,6 +316,15 @@ fun Timeline(
                     firstVisibleColumn = renderState.firstVisibleColumn,
                     lastVisibleColumn = renderState.lastVisibleColumn,
                     modifier = Modifier.fillMaxWidth().height(MARKER_LANE_HEIGHT).background(DarkBackground.copy(alpha = 0.7f))
+                )
+                TimelineCameraLane(
+                    viewModel = viewModel,
+                    frameSlotWidth = frameSlotWidth,
+                    viewport = displayViewport,
+                    renderOffsetX = displayRenderOffsetX,
+                    firstVisibleColumn = renderState.firstVisibleColumn,
+                    lastVisibleColumn = renderState.lastVisibleColumn,
+                    modifier = Modifier.fillMaxWidth().height(CAMERA_LANE_HEIGHT).background(DarkBackground.copy(alpha = 0.65f))
                 )
                 TimelineAudioLane(
                     viewModel = viewModel,
@@ -1157,6 +1167,92 @@ private fun TimelineMarkerLane(
                                 .coerceAtLeast(0)
                             if (markersBySlot[slot] == null) {
                                 viewModel.addMarker(timeSlot = slot)
+                            }
+                        }
+                    }
+                }
+        )
+    }
+}
+
+/**
+ * Fase 9: dedicated camera keyframe lane (tap empty slot = identity keyframe,
+ * long-press existing = remove). Diamonds in cyan to distinguish from markers.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TimelineCameraLane(
+    viewModel: AnimationViewModel,
+    frameSlotWidth: Dp,
+    viewport: TimelineViewportState,
+    renderOffsetX: Float,
+    firstVisibleColumn: Int,
+    lastVisibleColumn: Int,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val paddingPx = with(density) { TIMELINE_GRID_PADDING.toPx() }
+    val slotWidthPx = with(density) { frameSlotWidth.toPx() }
+    val effectiveScrollX = viewport.scrollX - renderOffsetX
+    val keyframes = viewModel.getCameraKeyframesForCurrentScene()
+    val bySlot = remember(keyframes, viewModel.timelineVersion) {
+        keyframes.associateBy { it.timeSlot }
+    }
+    val cameraColor = Color(0xFF4FC3F7)
+
+    Box(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELINE_CAMERA_LANE)) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawLine(
+                color = DividerColor.copy(alpha = 0.25f),
+                start = Offset(0f, 0f),
+                end = Offset(size.width, 0f),
+                strokeWidth = 1f
+            )
+        }
+        for (column in firstVisibleColumn..lastVisibleColumn) {
+            val kf = bySlot[column] ?: continue
+            val screenX = paddingPx + (column * slotWidthPx) - effectiveScrollX
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(screenX.roundToInt(), 0) }
+                    .width(frameSlotWidth)
+                    .height(CAMERA_LANE_HEIGHT)
+                    .testTag(UiTestTags.timelineCameraKeyframe(kf.id))
+                    .combinedClickable(
+                        onClick = { },
+                        onLongClick = { viewModel.removeCameraKeyframe(kf.id) }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.size(10.dp)) {
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val r = size.width / 2f
+                    val path = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(cx, cy - r)
+                        lineTo(cx + r, cy)
+                        lineTo(cx, cy + r)
+                        lineTo(cx - r, cy)
+                        close()
+                    }
+                    drawPath(path, cameraColor)
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(-1f)
+                .pointerInput(slotWidthPx, paddingPx, effectiveScrollX) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val up = waitForUpOrCancellation()
+                        if (up != null) {
+                            val tapContentX = effectiveScrollX + up.position.x
+                            val slot = ((tapContentX - paddingPx) / slotWidthPx).toInt()
+                                .coerceAtLeast(0)
+                            if (bySlot[slot] == null) {
+                                viewModel.addCameraKeyframe(timeSlot = slot)
                             }
                         }
                     }

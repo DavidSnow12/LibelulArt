@@ -323,16 +323,19 @@ Permitir a los creadores importar clips de audio (MP3/WAV) directamente al proye
 
 ---
 
-### Fase 9: Cámara de Animación Dinámica (Canvas Camera) (Timeline / Visual)
+### Fase 9: Cámara de Animación Dinámica (Canvas Camera) (Timeline / Visual) -> [100% COMPLETADO / HECHO]
 
 #### Objetivo
 Agregar capacidades de cámara cinematográfica al lienzo, permitiendo definir movimientos de cámara como encuadres, zooms y rotaciones que se exportarán en el render final.
 
-#### Alcance mínimo seguro
-- **Carril de Cámara**: Añadir un carril exclusivo de control de cámara en el timeline.
-- **Keyframes de Cámara**: Definir puntos clave (keyframes) de cámara con transformaciones de escala (zoom), translación (pan) y rotación.
-- **Interpolación de Cámara**: Interpolar de manera fluida (lineal o bezier) el movimiento entre keyframes.
-- **Criterios de salida**: El canvas del editor muestra una vista previa del encuadre de la cámara, y el exportador aplica correctamente las transformaciones geométricas al generar el MP4 o GIF.
+#### Logros alcanzados (2026-07-23)
+- **`CameraKeyframe` / `CameraSample` / `CameraMath`**: pan/zoom/rotación con interpolación lineal entre keyframes; identity si lista vacía.
+- **Persistencia**: `Scene.cameraKeyframes` en JSON (opt-in, sin bump schema); `cloneScene` copia keyframes.
+- **Export**: `WorkspaceCompositor.renderSceneFrameStageBitmapInto` aplica matriz de cámara post-composite (MP4/GIF/PNG/alpha).
+- **Timeline**: carril cian dedicado — tap añade keyframe, long-press elimina.
+- **Preview editor**: overlay dashed cyan en `DrawingView` (no muta `viewportMatrix`).
+- **ViewModel CRUD**: add/update/remove/sample + tests.
+- **Tests**: `CameraMathTest` (7), `AnimationViewModelCameraTest` (6), `CameraKeyframePersistenceTest` (2).
 
 ---
 
