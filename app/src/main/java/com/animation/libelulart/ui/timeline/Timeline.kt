@@ -171,12 +171,15 @@ fun Timeline(
     onHeightChange: (Float) -> Unit,
     showLayersPanel: Boolean = false,
     onToggleLayersPanel: () -> Unit = {},
+    onImportAudio: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val timelineVersion = viewModel.timelineVersion
     val density = LocalDensity.current
     var fpsMenuExpanded by remember { mutableStateOf(false) }
     var onionMenuExpanded by remember { mutableStateOf(false) }
+    // Long-press empty surface → pick Camera or Audio (Dreams-like add menu).
+    var trackAddMenuOffset by remember { mutableStateOf<DpOffset?>(null) }
     // 19.7: pan/scroll fling state + START_PAN_FLING lambda now encapsulated
     // in TimelineFlingController. Previously the closures `stopPanFling`,
     // `cancelPanFling`, `previewViewport`, `commitViewport`, `startPanFling`
@@ -347,37 +350,110 @@ fun Timeline(
                             )
                     )
                 }
-                TimelineSurface(
-                    viewModel = viewModel,
-                    blocksById = blocksById,
-                    placements = placements,
-                    previewableBlockIds = renderState.previewableBlockIds,
-                    detailMode = renderState.detailMode,
-                    totalColumns = totalColumns,
-                    totalRows = totalRows,
-                    frameSlotWidth = frameSlotWidth,
-                    rowHeight = rowHeight,
-                    rowSpacing = rowSpacing,
-                    contentWidth = contentWidth,
-                    contentHeight = contentHeight,
-                    viewport = displayViewport,
-                    overviewScaleX = overviewScaleX,
-                    overviewScaleY = overviewScaleY,
-                    firstVisibleColumn = renderState.firstVisibleColumn,
-                    lastVisibleColumn = renderState.lastVisibleColumn,
-                    firstVisibleRow = renderState.firstVisibleRow,
-                    lastVisibleRow = renderState.lastVisibleRow,
-                    currentViewportProvider = currentViewportProvider,
-                    renderOffsetX = displayRenderOffsetX,
-                    currentRenderOffsetXProvider = currentRenderOffsetXProvider,
-                    onPreviewViewport = previewViewport,
-                    onPreviewRenderOffsetX = previewRenderOffsetX,
-                    onCommitViewport = commitViewport,
-                    onStartPanFling = startPanFling,
-                    onCancelPanFling = cancelPanFling,
-                    shouldCommitViewportClamp = !flingController.isFlinging,
-                    modifier = Modifier.fillMaxWidth().weight(1f).background(DarkPanel)
-                )
+                Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                    TimelineSurface(
+                        viewModel = viewModel,
+                        blocksById = blocksById,
+                        placements = placements,
+                        previewableBlockIds = renderState.previewableBlockIds,
+                        detailMode = renderState.detailMode,
+                        totalColumns = totalColumns,
+                        totalRows = totalRows,
+                        frameSlotWidth = frameSlotWidth,
+                        rowHeight = rowHeight,
+                        rowSpacing = rowSpacing,
+                        contentWidth = contentWidth,
+                        contentHeight = contentHeight,
+                        viewport = displayViewport,
+                        overviewScaleX = overviewScaleX,
+                        overviewScaleY = overviewScaleY,
+                        firstVisibleColumn = renderState.firstVisibleColumn,
+                        lastVisibleColumn = renderState.lastVisibleColumn,
+                        firstVisibleRow = renderState.firstVisibleRow,
+                        lastVisibleRow = renderState.lastVisibleRow,
+                        currentViewportProvider = currentViewportProvider,
+                        renderOffsetX = displayRenderOffsetX,
+                        currentRenderOffsetXProvider = currentRenderOffsetXProvider,
+                        onPreviewViewport = previewViewport,
+                        onPreviewRenderOffsetX = previewRenderOffsetX,
+                        onCommitViewport = commitViewport,
+                        onStartPanFling = startPanFling,
+                        onCancelPanFling = cancelPanFling,
+                        shouldCommitViewportClamp = !flingController.isFlinging,
+                        onLongPressAddTrack = { offsetPx ->
+                            trackAddMenuOffset = with(density) {
+                                DpOffset(offsetPx.x.toDp(), offsetPx.y.toDp())
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize().background(DarkPanel)
+                    )
+                    // Long-press menu: Cámara / Audio
+                    DropdownMenu(
+                        expanded = trackAddMenuOffset != null,
+                        onDismissRequest = { trackAddMenuOffset = null },
+                        offset = trackAddMenuOffset ?: DpOffset.Zero,
+                        modifier = Modifier
+                            .background(DarkSurfaceVariant)
+                            .testTag(UiTestTags.TIMELINE_CAMERA_LANE + ":addMenu")
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = TimelineIcons.Camera,
+                                        contentDescription = null,
+                                        tint = Color(0xFF4FC3F7),
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column {
+                                        Text("Cámara", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            "Mover, zoom y rotar el encuadre",
+                                            color = TextDimmed,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            },
+                            onClick = {
+                                trackAddMenuOffset = null
+                                viewModel.enterCameraPerformMode()
+                            },
+                            modifier = Modifier.testTag(UiTestTags.TIMELINE_CAMERA_LANE + ":menuCamera")
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = TimelineIcons.MusicNote,
+                                        contentDescription = null,
+                                        tint = AudioTeal,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column {
+                                        Text("Audio", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            "Importar pista de audio",
+                                            color = TextDimmed,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            },
+                            onClick = {
+                                trackAddMenuOffset = null
+                                onImportAudio()
+                            },
+                            modifier = Modifier.testTag(UiTestTags.TIMELINE_CAMERA_LANE + ":menuAudio")
+                        )
+                    }
+                }
             }
         }
         TimelineFooter(
@@ -460,6 +536,7 @@ private fun TimelineHeader(
             label = if (viewModel.isCameraPerformMode) "Cámara ✓" else "Cámara",
             testTag = UiTestTags.TIMELINE_CAMERA_LANE + ":toggle",
             active = viewModel.isCameraPerformMode,
+            leadingIcon = TimelineIcons.Camera,
             onClick = { viewModel.toggleCameraPerformMode() }
         )
         if (viewModel.isCameraPerformMode && viewModel.getCameraKeyframesForCurrentScene().isNotEmpty()) {
@@ -672,9 +749,10 @@ private fun TimelineHeaderActionChip(
     label: String,
     testTag: String,
     active: Boolean = false,
+    leadingIcon: ImageVector? = null,
     onClick: () -> Unit
 ) {
-    Box(
+    Row(
         modifier = Modifier
             .testTag(testTag)
             .clip(RoundedCornerShape(16.dp))
@@ -688,8 +766,18 @@ private fun TimelineHeaderActionChip(
                 shape = RoundedCornerShape(16.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = if (active) AccentPink else TextPrimary,
+                modifier = Modifier.size(14.dp)
+            )
+        }
         Text(
             text = label,
             color = if (active) AccentPink else TextPrimary,
@@ -1274,16 +1362,27 @@ private fun TimelineCameraLane(
         }
         // Empty area: no tap-to-create. Long-press on surface enters Perform.
         // Keys are written from stage gestures while isCameraPerformMode.
-        if (viewModel.isCameraPerformMode) {
-            Text(
-                text = "CÁMARA",
-                color = cameraColor,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 6.dp)
+        Row(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = TimelineIcons.Camera,
+                contentDescription = "Cámara",
+                tint = cameraColor,
+                modifier = Modifier.size(14.dp)
             )
+            if (viewModel.isCameraPerformMode) {
+                Text(
+                    text = "CÁMARA",
+                    color = cameraColor,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
     }
 }
@@ -1486,6 +1585,7 @@ private fun TimelineSurface(
     onStartPanFling: (TimelineViewportState, Float, Float, Float, Float, Float) -> Unit,
     onCancelPanFling: () -> Unit,
     shouldCommitViewportClamp: Boolean,
+    onLongPressAddTrack: (Offset) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -2108,8 +2208,8 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                 val longPress = awaitLongPressOrCancellation(pointerId)
                                 if (longPress != null) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    viewModel.enterCameraPerformMode()
-                                    // Consume until release
+                                    // Show Cámara / Audio picker at press point
+                                    onLongPressAddTrack(startViewportPosition)
                                     while (true) {
                                         val holdEvent = awaitPointerEvent(PointerEventPass.Initial)
                                         val holdChange =
@@ -2120,8 +2220,6 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                     }
                                     return@awaitEachGesture
                                 }
-                                // If already released during long-press wait, treat as tap.
-                                // (awaitLongPressOrCancellation null + finger up)
                             }
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)

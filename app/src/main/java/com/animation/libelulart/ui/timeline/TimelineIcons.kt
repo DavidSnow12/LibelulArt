@@ -57,6 +57,100 @@ object TimelineIcons {
         }.build()
     }
 
+    /** Classic movie camera — body + lens + reel accents (pairs with MusicNote). */
+    val Camera: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "TimelineCamera",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            // Camera body
+            path(
+                fill = null,
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(3.5f, 8.2f)
+                lineTo(14.2f, 8.2f)
+                curveTo(14.8f, 8.2f, 15.3f, 8.7f, 15.3f, 9.3f)
+                lineTo(15.3f, 17.2f)
+                curveTo(15.3f, 17.8f, 14.8f, 18.3f, 14.2f, 18.3f)
+                lineTo(3.5f, 18.3f)
+                curveTo(2.9f, 18.3f, 2.4f, 17.8f, 2.4f, 17.2f)
+                lineTo(2.4f, 9.3f)
+                curveTo(2.4f, 8.7f, 2.9f, 8.2f, 3.5f, 8.2f)
+                close()
+            }
+            // Lens ring
+            path(
+                fill = null,
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(8.85f, 10.6f)
+                curveTo(10.4f, 10.6f, 11.65f, 11.85f, 11.65f, 13.4f)
+                curveTo(11.65f, 14.95f, 10.4f, 16.2f, 8.85f, 16.2f)
+                curveTo(7.3f, 16.2f, 6.05f, 14.95f, 6.05f, 13.4f)
+                curveTo(6.05f, 11.85f, 7.3f, 10.6f, 8.85f, 10.6f)
+                close()
+            }
+            // Lens center
+            path(
+                fill = SolidColor(Color.White),
+                pathFillType = PathFillType.NonZero
+            ) {
+                moveTo(8.85f, 12.35f)
+                curveTo(9.43f, 12.35f, 9.9f, 12.82f, 9.9f, 13.4f)
+                curveTo(9.9f, 13.98f, 9.43f, 14.45f, 8.85f, 14.45f)
+                curveTo(8.27f, 14.45f, 7.8f, 13.98f, 7.8f, 13.4f)
+                curveTo(7.8f, 12.82f, 8.27f, 12.35f, 8.85f, 12.35f)
+                close()
+            }
+            // Viewfinder bump
+            path(
+                fill = null,
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.5f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(5.2f, 8.2f)
+                lineTo(5.2f, 6.6f)
+                lineTo(9.4f, 6.6f)
+                lineTo(9.4f, 8.2f)
+            }
+            // Side film gate / projector wedge
+            path(
+                fill = SolidColor(Color.White),
+                pathFillType = PathFillType.NonZero
+            ) {
+                moveTo(15.8f, 10.4f)
+                lineTo(21f, 8.2f)
+                lineTo(21f, 18.3f)
+                lineTo(15.8f, 16.1f)
+                close()
+            }
+            // Rec LED
+            path(
+                fill = SolidColor(Color.White),
+                pathFillType = PathFillType.NonZero
+            ) {
+                moveTo(12.6f, 9.55f)
+                curveTo(12.95f, 9.55f, 13.25f, 9.85f, 13.25f, 10.2f)
+                curveTo(13.25f, 10.55f, 12.95f, 10.85f, 12.6f, 10.85f)
+                curveTo(12.25f, 10.85f, 11.95f, 10.55f, 11.95f, 10.2f)
+                curveTo(11.95f, 9.85f, 12.25f, 9.55f, 12.6f, 9.55f)
+                close()
+            }
+        }.build()
+    }
+
     val Pause: ImageVector by lazy {
         ImageVector.Builder(
             name = "TimelinePause",

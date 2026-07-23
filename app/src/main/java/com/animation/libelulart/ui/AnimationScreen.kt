@@ -193,6 +193,7 @@ fun AnimationScreen(
                 },
                 showLayersPanel = showLayersPanel,
                 onToggleLayersPanel = { showLayersPanel = !showLayersPanel },
+                onImportAudio = { importAudioLauncher.launch("audio/*") },
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
 
@@ -231,14 +232,31 @@ fun AnimationScreen(
                 )
             }
 
-            // Floating "Import Audio" button — opens SAF document picker.
-            // Position: bottom-right, just above the timeline.
-            androidx.compose.foundation.layout.Box(
+            // Floating FABs: Audio + Camera (above timeline, bottom-right).
+            androidx.compose.foundation.layout.Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 14.dp, bottom = timelineHeightDp + 12.dp)
-                    .zIndex(2f)
+                    .zIndex(2f),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)
             ) {
+                androidx.compose.material3.FloatingActionButton(
+                    onClick = { viewModel.toggleCameraPerformMode() },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag(UiTestTags.TIMELINE_CAMERA_LANE + ":fab"),
+                    containerColor = if (viewModel.isCameraPerformMode) {
+                        Color(0xFF4FC3F7)
+                    } else {
+                        Color(0xFF37474F)
+                    },
+                    contentColor = Color.White
+                ) {
+                    Icon(
+                        imageVector = com.animation.libelulart.ui.timeline.TimelineIcons.Camera,
+                        contentDescription = "Modo cámara"
+                    )
+                }
                 androidx.compose.material3.FloatingActionButton(
                     onClick = { importAudioLauncher.launch("audio/*") },
                     modifier = Modifier
