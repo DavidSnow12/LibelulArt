@@ -795,6 +795,6 @@ Auditoría rápida de las **Fases 9-17** (features futuras) para confirmar que n
 | 13 | LipSync AI y detector de beats | **PENDIENTE** — 0 matches de `LipSync`/`BeatDetector`/`BeatMarker` |
 | 14 | Rotoscopia de vídeo de referencia | **PENDIENTE** — 0 matches de `ReferenceVideo`/`Rotoscope`/`VideoFrameExtractor` |
 | 16 | Estabilizador de trazo avanzado | **COMPLETADO 2026-07-22** — EMA base + cola visual Lazy Mouse en `DrawingView` (guía punteada + tip), tests `DrawingViewLazyMouseTest` (7). |
-| 17 | Texto y bocadillos de diálogo | **PENDIENTE** — 0 matches de `TextLayer`/`SpeechBubble`/herramienta de texto |
+| 17 | Texto y bocadillos de diálogo | **COMPLETADO 2026-07-23** — `TextLayerContent` + bocadillos SPEECH/THOUGHT/SHOUT + import .ttf/.otf + tests |
 
 > Excepción destacable: la **Fase 16** (Estabilizador) ya tiene la funcionalidad base EMA operativa — solo resta añadir la cola visual opcional del lápiz perezoso. Esta fase estaba marcada como "Pendiente" en el roadmap pero la auditoría confirma que está mayormente completada.
