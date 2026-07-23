@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -113,14 +114,15 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 // Unified timeline (Dreams-like): one ruler + one free block surface.
-// Markers/camera are drawn on the ruler; audio/frames share TimelineSurface lanes.
+// Camera keyframe track appears only when keys exist or Camera Perform is active.
 private val RULER_HEIGHT = 40.dp
 private val MARKER_LANE_HEIGHT = 0.dp
-private val CAMERA_LANE_HEIGHT = 0.dp
+private val CAMERA_LANE_HEIGHT = 22.dp
 private val AUDIO_LANE_HEIGHT = 0.dp
 private val TIMELINE_ROW_HEIGHT = 56.dp
 private val TIMELINE_GRID_PADDING = 8.dp
 private val TIMELINE_VERTICAL_SPACING = 4.dp
+private const val TIMELINE_CAMERA_LONG_PRESS_MS = 450L
 private val FPS_PRESETS = listOf(8, 12, 24, 30)
 private val TIMELINE_BUTTON_SIZE = 40.dp
 private val PLAYHEAD_HIT_WIDTH = 38.dp
@@ -272,8 +274,15 @@ fun Timeline(
             val bodyViewportWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
             val bodyViewportHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
             val rulerHeightPx = with(density) { RULER_HEIGHT.toPx() }
-            // All chrome lanes collapsed — surface gets full remaining height.
-            val surfaceViewportHeightPx = (bodyViewportHeightPx - rulerHeightPx).coerceAtLeast(1f)
+            val showCameraTrack = viewModel.isCameraPerformMode ||
+                viewModel.getCameraKeyframesForCurrentScene().isNotEmpty()
+            val cameraLaneHeightPx = if (showCameraTrack) {
+                with(density) { CAMERA_LANE_HEIGHT.toPx() }
+            } else {
+                0f
+            }
+            val surfaceViewportHeightPx =
+                (bodyViewportHeightPx - rulerHeightPx - cameraLaneHeightPx).coerceAtLeast(1f)
             val renderState = viewModel.getTimelineRenderState(
                 viewport = displayViewport,
                 slotWidthPx = with(density) { frameSlotWidth.toPx() },
@@ -316,8 +325,28 @@ fun Timeline(
                     onCancelPanFling = cancelPanFling,
                     modifier = Modifier.fillMaxWidth().height(RULER_HEIGHT).background(DarkBackground)
                 )
-                // Markers + camera keyframes live on the ruler; audio/drawing
-                // blocks share the single TimelineSurface (unified NLE layout).
+                // Camera key track (Dreams-like): only when performing or keys exist.
+                // No tap-to-create — keys come from Camera Perform on the stage.
+                if (showCameraTrack) {
+                    TimelineCameraLane(
+                        viewModel = viewModel,
+                        frameSlotWidth = frameSlotWidth,
+                        viewport = displayViewport,
+                        renderOffsetX = displayRenderOffsetX,
+                        firstVisibleColumn = renderState.firstVisibleColumn,
+                        lastVisibleColumn = renderState.lastVisibleColumn,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(CAMERA_LANE_HEIGHT)
+                            .background(
+                                if (viewModel.isCameraPerformMode) {
+                                    Color(0xFF4FC3F7).copy(alpha = 0.18f)
+                                } else {
+                                    DarkBackground.copy(alpha = 0.75f)
+                                }
+                            )
+                    )
+                }
                 TimelineSurface(
                     viewModel = viewModel,
                     blocksById = blocksById,
@@ -425,6 +454,23 @@ private fun TimelineHeader(
             active = viewModel.isPlaying,
             onClick = viewModel::togglePlayback
         )
+        Spacer(modifier = Modifier.width(6.dp))
+        // Dreams-like Camera Perform: toggle; also entered via long-press on surface.
+        TimelineHeaderActionChip(
+            label = if (viewModel.isCameraPerformMode) "Cámara ✓" else "Cámara",
+            testTag = UiTestTags.TIMELINE_CAMERA_LANE + ":toggle",
+            active = viewModel.isCameraPerformMode,
+            onClick = { viewModel.toggleCameraPerformMode() }
+        )
+        if (viewModel.isCameraPerformMode && viewModel.getCameraKeyframesForCurrentScene().isNotEmpty()) {
+            Spacer(modifier = Modifier.width(4.dp))
+            TimelineHeaderActionChip(
+                label = "Limpiar",
+                testTag = UiTestTags.TIMELINE_CAMERA_LANE + ":clear",
+                active = false,
+                onClick = { viewModel.clearAllCameraKeyframes() }
+            )
+        }
         Spacer(modifier = Modifier.width(6.dp))
         TimelineIconButton(
             icon = TimelineIcons.OnionSkin,
@@ -1226,25 +1272,19 @@ private fun TimelineCameraLane(
                 }
             }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .zIndex(-1f)
-                .pointerInput(slotWidthPx, paddingPx, effectiveScrollX) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val up = waitForUpOrCancellation()
-                        if (up != null) {
-                            val tapContentX = effectiveScrollX + up.position.x
-                            val slot = ((tapContentX - paddingPx) / slotWidthPx).toInt()
-                                .coerceAtLeast(0)
-                            if (bySlot[slot] == null) {
-                                viewModel.addCameraKeyframe(timeSlot = slot)
-                            }
-                        }
-                    }
-                }
-        )
+        // Empty area: no tap-to-create. Long-press on surface enters Perform.
+        // Keys are written from stage gestures while isCameraPerformMode.
+        if (viewModel.isCameraPerformMode) {
+            Text(
+                text = "CÁMARA",
+                color = cameraColor,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 6.dp)
+            )
+        }
     }
 }
 
@@ -2061,6 +2101,28 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                             var panViewport = currentViewportProvider()
                             var lastPanPosition = startViewportPosition
                             val motionSamples = ArrayDeque<TimelineMotionSample>()
+                            // Dreams-like long-press on empty surface → Camera Perform.
+                            // awaitLongPressOrCancellation returns non-null on long-press;
+                            // null means finger moved/up before timeout → fall through to pan/tap.
+                            if (downHit == null) {
+                                val longPress = awaitLongPressOrCancellation(pointerId)
+                                if (longPress != null) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    viewModel.enterCameraPerformMode()
+                                    // Consume until release
+                                    while (true) {
+                                        val holdEvent = awaitPointerEvent(PointerEventPass.Initial)
+                                        val holdChange =
+                                            holdEvent.changes.firstOrNull { it.id == pointerId }
+                                                ?: break
+                                        if (!holdChange.pressed) break
+                                        holdChange.consume()
+                                    }
+                                    return@awaitEachGesture
+                                }
+                                // If already released during long-press wait, treat as tap.
+                                // (awaitLongPressOrCancellation null + finger up)
+                            }
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 val change = event.changes.firstOrNull { it.id == pointerId } ?: break

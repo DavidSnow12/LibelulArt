@@ -122,6 +122,22 @@ class DrawingView @JvmOverloads constructor(
     var isEyedropperActive: Boolean = false
     var onColorPicked: ((Int) -> Unit)? = null
     var onEyedropperFinished: (() -> Unit)? = null
+    /** Dreams-like Camera Perform: stage gestures drive scene camera keys. */
+    var isCameraPerformMode: Boolean = false
+        set(value) {
+            field = value
+            if (!value) {
+                cameraPerformPointerActive = false
+            }
+            invalidate()
+        }
+    var onCameraPerformDelta: ((dPanX: Float, dPanY: Float, zoomFactor: Float, dRotationDeg: Float) -> Unit)? = null
+    var onCameraPerformCommit: (() -> Unit)? = null
+    private var cameraPerformPointerActive = false
+    private var cameraPerformLastX = 0f
+    private var cameraPerformLastY = 0f
+    private var cameraPerformLastSpan = 0f
+    private var cameraPerformLastAngleDeg = 0f
     private var pressureCurveX: Float = 0.5f
     private var pressureCurveY: Float = 0.5f
 
@@ -2215,6 +2231,94 @@ class DrawingView @JvmOverloads constructor(
         invalidate()
     }
 
+    private fun handleCameraPerformTouch(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                cameraPerformPointerActive = true
+                cameraPerformLastX = event.x
+                cameraPerformLastY = event.y
+                cameraPerformLastSpan = 0f
+                cameraPerformLastAngleDeg = 0f
+                return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (event.pointerCount >= 2) {
+                    cameraPerformLastSpan = cameraPointerSpan(event)
+                    cameraPerformLastAngleDeg = cameraPointerAngleDeg(event)
+                    cameraPerformLastX = (event.getX(0) + event.getX(1)) * 0.5f
+                    cameraPerformLastY = (event.getY(0) + event.getY(1)) * 0.5f
+                }
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!cameraPerformPointerActive) return true
+                if (event.pointerCount >= 2) {
+                    val span = cameraPointerSpan(event)
+                    val angle = cameraPointerAngleDeg(event)
+                    val cx = (event.getX(0) + event.getX(1)) * 0.5f
+                    val cy = (event.getY(0) + event.getY(1)) * 0.5f
+                    val zoomFactor = if (cameraPerformLastSpan > 8f && span > 8f) {
+                        (span / cameraPerformLastSpan).coerceIn(0.85f, 1.18f)
+                    } else {
+                        1f
+                    }
+                    var dRot = angle - cameraPerformLastAngleDeg
+                    if (dRot > 180f) dRot -= 360f
+                    if (dRot < -180f) dRot += 360f
+                    dRot = dRot.coerceIn(-12f, 12f)
+                    // Screen delta → stage pan (inverse of viewport scale).
+                    val vScale = getCurrentScale().coerceAtLeast(0.1f)
+                    val dPanX = (cx - cameraPerformLastX) / vScale
+                    val dPanY = (cy - cameraPerformLastY) / vScale
+                    onCameraPerformDelta?.invoke(dPanX, dPanY, zoomFactor, dRot)
+                    cameraPerformLastSpan = span
+                    cameraPerformLastAngleDeg = angle
+                    cameraPerformLastX = cx
+                    cameraPerformLastY = cy
+                } else {
+                    val vScale = getCurrentScale().coerceAtLeast(0.1f)
+                    val dPanX = (event.x - cameraPerformLastX) / vScale
+                    val dPanY = (event.y - cameraPerformLastY) / vScale
+                    onCameraPerformDelta?.invoke(dPanX, dPanY, 1f, 0f)
+                    cameraPerformLastX = event.x
+                    cameraPerformLastY = event.y
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (cameraPerformPointerActive) {
+                    onCameraPerformCommit?.invoke()
+                }
+                cameraPerformPointerActive = false
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (event.pointerCount - 1 == 1) {
+                    val idx = if (event.actionIndex == 0) 1 else 0
+                    cameraPerformLastX = event.getX(idx)
+                    cameraPerformLastY = event.getY(idx)
+                    cameraPerformLastSpan = 0f
+                }
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun cameraPointerSpan(event: MotionEvent): Float {
+        if (event.pointerCount < 2) return 0f
+        val dx = event.getX(0) - event.getX(1)
+        val dy = event.getY(0) - event.getY(1)
+        return kotlin.math.sqrt(dx * dx + dy * dy)
+    }
+
+    private fun cameraPointerAngleDeg(event: MotionEvent): Float {
+        if (event.pointerCount < 2) return 0f
+        val dx = event.getX(1) - event.getX(0)
+        val dy = event.getY(1) - event.getY(0)
+        return Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())).toFloat()
+    }
+
     private fun drawLazyMouseGuide(canvas: Canvas) {
         val dx = lazyMouseRawX - lazyMouseTipX
         val dy = lazyMouseRawY - lazyMouseTipY
@@ -2332,6 +2436,12 @@ class DrawingView @JvmOverloads constructor(
         // Ignore touches in the bottom exclusion zone (timeline overlay area)
         if (excludeBottomPx > 0f && event.y > height - excludeBottomPx) {
             return false
+        }
+
+        // Dreams-like Camera Perform: pan / pinch-zoom / two-finger rotate
+        // map to scene camera (not viewport editor navigation).
+        if (isCameraPerformMode) {
+            return handleCameraPerformTouch(event)
         }
 
         if (isEyedropperActive) {

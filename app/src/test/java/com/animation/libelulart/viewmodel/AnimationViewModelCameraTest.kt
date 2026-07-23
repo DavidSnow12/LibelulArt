@@ -73,8 +73,52 @@ class AnimationViewModelCameraTest {
         val sample = CameraMath.sampleCamera(viewModel.getCameraKeyframesForCurrentScene(), 5)
         assertEquals(50f, sample.panX, 0.01f)
         assertFalse(sample.isIdentity)
-        // At playhead 0 with keyframes present, sampleCameraAtCurrentFrame uses currentFrameIndex
         val atPlayhead = viewModel.sampleCameraAtCurrentFrame()
         assertTrue(atPlayhead.panX >= 0f)
+    }
+
+    @Test
+    fun enterCameraPerformMode_setsFlagAndSeedsKey() {
+        assertFalse(viewModel.isCameraPerformMode)
+        viewModel.enterCameraPerformMode()
+        assertTrue(viewModel.isCameraPerformMode)
+        assertTrue(viewModel.getCameraKeyframesForCurrentScene().isNotEmpty())
+    }
+
+    @Test
+    fun applyLiveCameraDelta_updatesLiveSample() {
+        viewModel.enterCameraPerformMode()
+        viewModel.applyLiveCameraDelta(dPanX = 20f, dPanY = -10f, zoomFactor = 1.5f, dRotationDeg = 5f)
+        val live = viewModel.liveCameraSample
+        assertEquals(20f, live.panX, 0.01f)
+        assertEquals(-10f, live.panY, 0.01f)
+        assertEquals(1.5f, live.zoom, 0.01f)
+        assertEquals(5f, live.rotationDeg, 0.01f)
+    }
+
+    @Test
+    fun commitLiveCameraToKeyframe_writesAtPlayhead() {
+        viewModel.enterCameraPerformMode()
+        viewModel.applyLiveCameraDelta(dPanX = 30f, zoomFactor = 2f)
+        viewModel.commitLiveCameraToKeyframe()
+        val kf = viewModel.getCameraKeyframesForCurrentScene()
+            .first { it.timeSlot == viewModel.currentFrameIndex }
+        assertEquals(30f, kf.panX, 0.01f)
+        assertEquals(2f, kf.zoom, 0.01f)
+    }
+
+    @Test
+    fun exitCameraPerformMode_clearsFlag() {
+        viewModel.enterCameraPerformMode()
+        viewModel.exitCameraPerformMode(commit = true)
+        assertFalse(viewModel.isCameraPerformMode)
+    }
+
+    @Test
+    fun clearAllCameraKeyframes() {
+        viewModel.addCameraKeyframe(timeSlot = 0, zoom = 2f)
+        viewModel.addCameraKeyframe(timeSlot = 5, zoom = 1f)
+        viewModel.clearAllCameraKeyframes()
+        assertTrue(viewModel.getCameraKeyframesForCurrentScene().isEmpty())
     }
 }

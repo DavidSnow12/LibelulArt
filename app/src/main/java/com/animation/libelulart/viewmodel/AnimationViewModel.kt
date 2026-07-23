@@ -864,15 +864,110 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // ===== Camera keyframes (Fase 9) =====
+    // ===== Camera (Fase 9 + Dreams-like Perform) =====
+
+    /**
+     * Dreams-like Camera Perform mode: long-press timeline → edit framing on
+     * the stage with gestures; keys are written under the playhead.
+     */
+    var isCameraPerformMode: Boolean by mutableStateOf(false)
+        private set
+
+    /** Live sample while performing (may differ from committed keys mid-gesture). */
+    var liveCameraSample: CameraSample by mutableStateOf(CameraMath.IDENTITY)
+        private set
 
     fun getCameraKeyframesForCurrentScene(): List<CameraKeyframe> {
         return getCurrentScene()?.cameraKeyframes ?: emptyList()
     }
 
     fun sampleCameraAtCurrentFrame(): CameraSample {
+        if (isCameraPerformMode) return liveCameraSample
         val scene = getCurrentScene() ?: return CameraMath.IDENTITY
         return CameraMath.sampleCamera(scene, currentFrameIndex)
+    }
+
+    fun enterCameraPerformMode() {
+        if (isCameraPerformMode) return
+        // Seed live sample from current interpolated camera (or identity).
+        val scene = getCurrentScene()
+        liveCameraSample = if (scene != null) {
+            CameraMath.sampleCamera(scene, currentFrameIndex)
+        } else {
+            CameraMath.IDENTITY
+        }
+        isCameraPerformMode = true
+        // Ensure at least an identity key at playhead so the track is visible.
+        if (getCameraKeyframesForCurrentScene().none { it.timeSlot == currentFrameIndex }) {
+            commitLiveCameraToKeyframe()
+        }
+        timelineVersion++
+    }
+
+    fun exitCameraPerformMode(commit: Boolean = true) {
+        if (!isCameraPerformMode) return
+        if (commit) {
+            commitLiveCameraToKeyframe()
+        }
+        isCameraPerformMode = false
+        timelineVersion++
+        contentVersion++
+        scheduleAutosave()
+    }
+
+    fun toggleCameraPerformMode() {
+        if (isCameraPerformMode) exitCameraPerformMode(commit = true)
+        else enterCameraPerformMode()
+    }
+
+    /**
+     * Updates the live camera pose while performing (does not write a key
+     * until [commitLiveCameraToKeyframe] / finger-up).
+     */
+    fun updateLiveCamera(
+        panX: Float? = null,
+        panY: Float? = null,
+        zoom: Float? = null,
+        rotationDeg: Float? = null
+    ) {
+        if (!isCameraPerformMode) return
+        val cur = liveCameraSample
+        liveCameraSample = CameraSample(
+            panX = panX ?: cur.panX,
+            panY = panY ?: cur.panY,
+            zoom = (zoom ?: cur.zoom).coerceAtLeast(0.01f),
+            rotationDeg = rotationDeg ?: cur.rotationDeg
+        )
+        contentVersion++
+    }
+
+    fun applyLiveCameraDelta(
+        dPanX: Float = 0f,
+        dPanY: Float = 0f,
+        zoomFactor: Float = 1f,
+        dRotationDeg: Float = 0f
+    ) {
+        if (!isCameraPerformMode) return
+        val cur = liveCameraSample
+        liveCameraSample = CameraSample(
+            panX = cur.panX + dPanX,
+            panY = cur.panY + dPanY,
+            zoom = (cur.zoom * zoomFactor).coerceIn(0.05f, 8f),
+            rotationDeg = cur.rotationDeg + dRotationDeg
+        )
+        contentVersion++
+    }
+
+    /** Writes [liveCameraSample] as a keyframe at the current playhead slot. */
+    fun commitLiveCameraToKeyframe() {
+        val s = liveCameraSample
+        addCameraKeyframe(
+            timeSlot = currentFrameIndex,
+            panX = s.panX,
+            panY = s.panY,
+            zoom = s.zoom,
+            rotationDeg = s.rotationDeg
+        )
     }
 
     fun addCameraKeyframe(
@@ -893,10 +988,13 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             rotationDeg = rotationDeg
         )
         if (existing >= 0) {
-            scene.cameraKeyframes[existing] = kf
+            scene.cameraKeyframes[existing] = kf.copy(id = scene.cameraKeyframes[existing].id)
         } else {
             scene.cameraKeyframes.add(kf)
             scene.cameraKeyframes.sortBy { it.timeSlot }
+        }
+        if (isCameraPerformMode && slot == currentFrameIndex) {
+            liveCameraSample = CameraSample(panX, panY, zoom.coerceAtLeast(0.01f), rotationDeg)
         }
         timelineVersion++
         frameVersion++
@@ -908,11 +1006,25 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val scene = getCurrentScene() ?: return
         val removed = scene.cameraKeyframes.removeAll { it.id == keyframeId }
         if (removed) {
+            if (isCameraPerformMode) {
+                liveCameraSample = CameraMath.sampleCamera(scene, currentFrameIndex)
+            }
             timelineVersion++
             frameVersion++
             contentVersion++
             scheduleAutosave()
         }
+    }
+
+    fun clearAllCameraKeyframes() {
+        val scene = getCurrentScene() ?: return
+        if (scene.cameraKeyframes.isEmpty()) return
+        scene.cameraKeyframes.clear()
+        liveCameraSample = CameraMath.IDENTITY
+        timelineVersion++
+        frameVersion++
+        contentVersion++
+        scheduleAutosave()
     }
 
     fun updateCameraKeyframe(
@@ -935,6 +1047,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             rotationDeg = rotationDeg ?: kf.rotationDeg
         )
         scene.cameraKeyframes.sortBy { it.timeSlot }
+        if (isCameraPerformMode) {
+            liveCameraSample = CameraMath.sampleCamera(scene, currentFrameIndex)
+        }
         timelineVersion++
         frameVersion++
         contentVersion++

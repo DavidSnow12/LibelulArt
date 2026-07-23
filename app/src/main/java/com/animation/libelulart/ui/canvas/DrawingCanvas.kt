@@ -156,16 +156,39 @@ fun DrawingCanvas(
     }
 
     // Sync visible layers + current frame when timeline/layer visibility changes.
-    // Fase 9: camera framing overlay tracks playhead + keyframe edits.
+    // Fase 9 + Dreams Camera Perform: framing overlay + stage gestures.
+    LaunchedEffect(viewModel.isCameraPerformMode) {
+        drawingView.isCameraPerformMode = viewModel.isCameraPerformMode
+        if (viewModel.isCameraPerformMode) {
+            drawingView.onCameraPerformDelta = { dPanX, dPanY, zoomFactor, dRot ->
+                viewModel.applyLiveCameraDelta(
+                    dPanX = dPanX,
+                    dPanY = dPanY,
+                    zoomFactor = zoomFactor,
+                    dRotationDeg = dRot
+                )
+            }
+            drawingView.onCameraPerformCommit = {
+                viewModel.commitLiveCameraToKeyframe()
+            }
+        } else {
+            drawingView.onCameraPerformDelta = null
+            drawingView.onCameraPerformCommit = null
+        }
+    }
+
     LaunchedEffect(
         viewModel.currentFrameIndex,
         viewModel.timelineVersion,
-        viewModel.contentVersion
+        viewModel.contentVersion,
+        viewModel.isCameraPerformMode,
+        viewModel.liveCameraSample
     ) {
         val sample = viewModel.sampleCameraAtCurrentFrame()
-        val hasKeys = viewModel.getCameraKeyframesForCurrentScene().isNotEmpty()
+        val show = viewModel.isCameraPerformMode ||
+            viewModel.getCameraKeyframesForCurrentScene().isNotEmpty()
         drawingView.setCameraPreview(
-            enabled = hasKeys,
+            enabled = show,
             panX = sample.panX,
             panY = sample.panY,
             zoom = sample.zoom,
