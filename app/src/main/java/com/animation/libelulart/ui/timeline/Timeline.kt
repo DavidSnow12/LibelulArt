@@ -387,7 +387,7 @@ fun Timeline(
                         },
                         modifier = Modifier.fillMaxSize().background(DarkPanel)
                     )
-                    // Long-press menu: Cámara / Audio
+                    // Long-press menu: only Camera + Audio icons
                     DropdownMenu(
                         expanded = trackAddMenuOffset != null,
                         onDismissRequest = { trackAddMenuOffset = null },
@@ -396,62 +396,50 @@ fun Timeline(
                             .background(DarkSurfaceVariant)
                             .testTag(UiTestTags.TIMELINE_CAMERA_LANE + ":addMenu")
                     ) {
-                        DropdownMenuItem(
-                            text = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = TimelineIcons.Camera,
-                                        contentDescription = null,
-                                        tint = Color(0xFF4FC3F7),
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                    Column {
-                                        Text("Cámara", color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                                        Text(
-                                            "Mover, zoom y rotar el encuadre",
-                                            color = TextDimmed,
-                                            fontSize = 11.sp
-                                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF4FC3F7).copy(alpha = 0.22f))
+                                    .clickable {
+                                        trackAddMenuOffset = null
+                                        viewModel.enterCameraPerformMode()
                                     }
-                                }
-                            },
-                            onClick = {
-                                trackAddMenuOffset = null
-                                viewModel.enterCameraPerformMode()
-                            },
-                            modifier = Modifier.testTag(UiTestTags.TIMELINE_CAMERA_LANE + ":menuCamera")
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = TimelineIcons.MusicNote,
-                                        contentDescription = null,
-                                        tint = AudioTeal,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                    Column {
-                                        Text("Audio", color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                                        Text(
-                                            "Importar pista de audio",
-                                            color = TextDimmed,
-                                            fontSize = 11.sp
-                                        )
+                                    .testTag(UiTestTags.TIMELINE_CAMERA_LANE + ":menuCamera"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = TimelineIcons.Camera,
+                                    contentDescription = "Cámara",
+                                    tint = Color(0xFF4FC3F7),
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(AudioTeal.copy(alpha = 0.22f))
+                                    .clickable {
+                                        trackAddMenuOffset = null
+                                        onImportAudio()
                                     }
-                                }
-                            },
-                            onClick = {
-                                trackAddMenuOffset = null
-                                onImportAudio()
-                            },
-                            modifier = Modifier.testTag(UiTestTags.TIMELINE_CAMERA_LANE + ":menuAudio")
-                        )
+                                    .testTag(UiTestTags.TIMELINE_CAMERA_LANE + ":menuAudio"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = TimelineIcons.MusicNote,
+                                    contentDescription = "Audio",
+                                    tint = AudioTeal,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -530,24 +518,6 @@ private fun TimelineHeader(
             active = viewModel.isPlaying,
             onClick = viewModel::togglePlayback
         )
-        Spacer(modifier = Modifier.width(6.dp))
-        // Dreams-like Camera Perform: toggle; also entered via long-press on surface.
-        TimelineHeaderActionChip(
-            label = if (viewModel.isCameraPerformMode) "Cámara ✓" else "Cámara",
-            testTag = UiTestTags.TIMELINE_CAMERA_LANE + ":toggle",
-            active = viewModel.isCameraPerformMode,
-            leadingIcon = TimelineIcons.Camera,
-            onClick = { viewModel.toggleCameraPerformMode() }
-        )
-        if (viewModel.isCameraPerformMode && viewModel.getCameraKeyframesForCurrentScene().isNotEmpty()) {
-            Spacer(modifier = Modifier.width(4.dp))
-            TimelineHeaderActionChip(
-                label = "Limpiar",
-                testTag = UiTestTags.TIMELINE_CAMERA_LANE + ":clear",
-                active = false,
-                onClick = { viewModel.clearAllCameraKeyframes() }
-            )
-        }
         Spacer(modifier = Modifier.width(6.dp))
         TimelineIconButton(
             icon = TimelineIcons.OnionSkin,
@@ -1362,28 +1332,6 @@ private fun TimelineCameraLane(
         }
         // Empty area: no tap-to-create. Long-press on surface enters Perform.
         // Keys are written from stage gestures while isCameraPerformMode.
-        Row(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = TimelineIcons.Camera,
-                contentDescription = "Cámara",
-                tint = cameraColor,
-                modifier = Modifier.size(14.dp)
-            )
-            if (viewModel.isCameraPerformMode) {
-                Text(
-                    text = "CÁMARA",
-                    color = cameraColor,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
     }
 }
 
