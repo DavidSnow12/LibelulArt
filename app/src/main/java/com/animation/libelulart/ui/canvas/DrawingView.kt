@@ -2257,8 +2257,10 @@ class DrawingView @JvmOverloads constructor(
                     val angle = cameraPointerAngleDeg(event)
                     val cx = (event.getX(0) + event.getX(1)) * 0.5f
                     val cy = (event.getY(0) + event.getY(1)) * 0.5f
+                    // Pinch-out (spread) → zoom in. Invert span ratio so it
+                    // matches natural camera/map feel (was reversed before).
                     val zoomFactor = if (cameraPerformLastSpan > 8f && span > 8f) {
-                        (span / cameraPerformLastSpan).coerceIn(0.85f, 1.18f)
+                        (cameraPerformLastSpan / span).coerceIn(0.85f, 1.18f)
                     } else {
                         1f
                     }
@@ -2266,10 +2268,10 @@ class DrawingView @JvmOverloads constructor(
                     if (dRot > 180f) dRot -= 360f
                     if (dRot < -180f) dRot += 360f
                     dRot = dRot.coerceIn(-12f, 12f)
-                    // Screen delta → stage pan (inverse of viewport scale).
+                    // Drag content under the lens: finger right → pan left.
                     val vScale = getCurrentScale().coerceAtLeast(0.1f)
-                    val dPanX = (cx - cameraPerformLastX) / vScale
-                    val dPanY = (cy - cameraPerformLastY) / vScale
+                    val dPanX = -(cx - cameraPerformLastX) / vScale
+                    val dPanY = -(cy - cameraPerformLastY) / vScale
                     onCameraPerformDelta?.invoke(dPanX, dPanY, zoomFactor, dRot)
                     cameraPerformLastSpan = span
                     cameraPerformLastAngleDeg = angle
@@ -2277,8 +2279,8 @@ class DrawingView @JvmOverloads constructor(
                     cameraPerformLastY = cy
                 } else {
                     val vScale = getCurrentScale().coerceAtLeast(0.1f)
-                    val dPanX = (event.x - cameraPerformLastX) / vScale
-                    val dPanY = (event.y - cameraPerformLastY) / vScale
+                    val dPanX = -(event.x - cameraPerformLastX) / vScale
+                    val dPanY = -(event.y - cameraPerformLastY) / vScale
                     onCameraPerformDelta?.invoke(dPanX, dPanY, 1f, 0f)
                     cameraPerformLastX = event.x
                     cameraPerformLastY = event.y

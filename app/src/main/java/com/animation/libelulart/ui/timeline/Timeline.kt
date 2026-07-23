@@ -10,7 +10,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -2149,14 +2148,36 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                             var panViewport = currentViewportProvider()
                             var lastPanPosition = startViewportPosition
                             val motionSamples = ArrayDeque<TimelineMotionSample>()
-                            // Dreams-like long-press on empty surface → Camera Perform.
-                            // awaitLongPressOrCancellation returns non-null on long-press;
-                            // null means finger moved/up before timeout → fall through to pan/tap.
+                            // Long-press ONLY on empty space AND finger must stay still.
+                            // Any movement beyond a tight slop cancels the long-press → pan/tap.
                             if (downHit == null) {
-                                val longPress = awaitLongPressOrCancellation(pointerId)
-                                if (longPress != null) {
+                                val downTime = SystemClock.uptimeMillis()
+                                var stillHolding = true
+                                var fingerMoved = false
+                                while (stillHolding &&
+                                    (SystemClock.uptimeMillis() - downTime) < TIMELINE_CAMERA_LONG_PRESS_MS
+                                ) {
+                                    val poll = awaitPointerEvent(PointerEventPass.Initial)
+                                    val c = poll.changes.firstOrNull { it.id == pointerId }
+                                    if (c == null || !c.pressed) {
+                                        stillHolding = false
+                                        break
+                                    }
+                                    if (poll.changes.count { it.pressed } >= 2) {
+                                        fingerMoved = true
+                                        break
+                                    }
+                                    // Strict: any real movement aborts long-press
+                                    if ((c.position - startViewportPosition).getDistance() >
+                                        TIMELINE_BLOCK_DRAG_SLOP_PX
+                                    ) {
+                                        fingerMoved = true
+                                        break
+                                    }
+                                    c.consume()
+                                }
+                                if (stillHolding && !fingerMoved) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    // Show Cámara / Audio picker at press point
                                     onLongPressAddTrack(startViewportPosition)
                                     while (true) {
                                         val holdEvent = awaitPointerEvent(PointerEventPass.Initial)
@@ -2168,6 +2189,7 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                     }
                                     return@awaitEachGesture
                                 }
+                                // Finger moved or released early → fall through to pan/tap
                             }
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)

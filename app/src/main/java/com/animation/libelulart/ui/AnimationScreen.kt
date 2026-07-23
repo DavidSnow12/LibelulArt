@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -230,6 +231,39 @@ fun AnimationScreen(
                 FloatingLayersPanel(
                     viewModel = viewModel
                 )
+            }
+
+            // Exit Camera Perform mode (only while active)
+            if (viewModel.isCameraPerformMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 12.dp)
+                        .zIndex(3f)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xFF4FC3F7))
+                        .clickable { viewModel.exitCameraPerformMode(commit = true) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .testTag(UiTestTags.TIMELINE_CAMERA_LANE + ":exit")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = com.animation.libelulart.ui.timeline.TimelineIcons.Camera,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Salir de cámara",
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
             }
 
             // Loading overlay for async operations (export, audio import)
