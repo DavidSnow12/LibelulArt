@@ -1020,16 +1020,9 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                     }
                 }
         ) {
-            val markers = viewModel.getMarkersForCurrentScene()
-            val markersBySlot = remember(markers, viewModel.timelineVersion) {
-                markers.associateBy { it.timeSlot }
-            }
-            val cameraKeys = viewModel.getCameraKeyframesForCurrentScene()
-            val cameraBySlot = remember(cameraKeys, viewModel.timelineVersion) {
-                cameraKeys.associateBy { it.timeSlot }
-            }
-            val cameraColor = Color(0xFF4FC3F7)
-
+            // Ruler is navigation-only: numbers + playhead. No tap-to-create
+            // markers/camera keys (Dreams creates keys via Playhead Action /
+            // Perform mode, not by tapping the ruler).
             Canvas(modifier = Modifier.fillMaxSize()) {
                 for (column in firstVisibleColumn..lastVisibleColumn) {
                     val x = paddingPx + (column * slotWidthPx) - effectiveScrollX
@@ -1046,102 +1039,16 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                         .semantics {
                             contentDescription = "Ruler Frame ${column + 1}"
                         },
-                    contentAlignment = Alignment.TopCenter
+                    contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(top = 2.dp)
-                    ) {
-                        Text(
-                            text = "${column + 1}",
-                            color = if (column == viewModel.currentFrameIndex) AccentPink else TextDimmed,
-                            fontSize = 10.sp,
-                            fontWeight = if (column == viewModel.currentFrameIndex) FontWeight.SemiBold else FontWeight.Normal
-                        )
-                        // Compact marker (gold) / camera (cyan) diamonds on ruler
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.height(10.dp)
-                        ) {
-                            val marker = markersBySlot[column]
-                            val cam = cameraBySlot[column]
-                            if (marker != null) {
-                                Canvas(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .testTag(UiTestTags.timelineMarker(marker.id))
-                                        .combinedClickable(
-                                            onClick = { },
-                                            onLongClick = { viewModel.removeMarker(marker.id) }
-                                        )
-                                ) {
-                                    val cx = size.width / 2f
-                                    val cy = size.height / 2f
-                                    val r = size.width / 2f
-                                    val path = androidx.compose.ui.graphics.Path().apply {
-                                        moveTo(cx, cy - r)
-                                        lineTo(cx + r, cy)
-                                        lineTo(cx, cy + r)
-                                        lineTo(cx - r, cy)
-                                        close()
-                                    }
-                                    drawPath(path, Color(marker.color))
-                                }
-                            }
-                            if (cam != null) {
-                                Canvas(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .testTag(UiTestTags.timelineCameraKeyframe(cam.id))
-                                        .combinedClickable(
-                                            onClick = { },
-                                            onLongClick = { viewModel.removeCameraKeyframe(cam.id) }
-                                        )
-                                ) {
-                                    val cx = size.width / 2f
-                                    val cy = size.height / 2f
-                                    val r = size.width / 2f
-                                    val path = androidx.compose.ui.graphics.Path().apply {
-                                        moveTo(cx, cy - r)
-                                        lineTo(cx + r, cy)
-                                        lineTo(cx, cy + r)
-                                        lineTo(cx - r, cy)
-                                        close()
-                                    }
-                                    drawPath(path, cameraColor)
-                                }
-                            }
-                        }
-                    }
+                    Text(
+                        text = "${column + 1}",
+                        color = if (column == viewModel.currentFrameIndex) AccentPink else TextDimmed,
+                        fontSize = 10.sp,
+                        fontWeight = if (column == viewModel.currentFrameIndex) FontWeight.SemiBold else FontWeight.Normal
+                    )
                 }
             }
-            // Tap empty ruler slot (bottom strip) to add marker; long empty not needed
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(14.dp)
-                    .align(Alignment.BottomCenter)
-                    .zIndex(1f)
-                    .pointerInput(slotWidthPx, paddingPx, effectiveScrollX) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            val up = waitForUpOrCancellation()
-                            if (up != null) {
-                                val tapContentX = effectiveScrollX + up.position.x
-                                val slot = ((tapContentX - paddingPx) / slotWidthPx).toInt()
-                                    .coerceAtLeast(0)
-                                if (markersBySlot[slot] == null) {
-                                    viewModel.addMarker(timeSlot = slot)
-                                } else if (cameraBySlot[slot] == null) {
-                                    // Second tap on marked slot without camera → add camera key
-                                    viewModel.addCameraKeyframe(timeSlot = slot)
-                                }
-                            }
-                        }
-                    }
-                    .testTag(UiTestTags.TIMELINE_MARKER_LANE)
-            )
             Box(
                 modifier = Modifier.offset { IntOffset((playheadX - 1f).roundToInt(), 0) }
                     .width(2.dp).fillMaxSize().background(AccentPink).zIndex(2f)
