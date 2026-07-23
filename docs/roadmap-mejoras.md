@@ -796,7 +796,7 @@ Auditoría rápida de las **Fases 9-17** (features futuras) para confirmar que n
 |---|---|---|
 | 7 | Onboarding / Tutoriales de gestos | **COMPLETADO 2026-07-22** — `OnboardingOverlay` + prefs first-run + replay desde Settings + tests |
 | 9 | Cámara de animación dinámica | **COMPLETADO 2026-07-23** — `CameraKeyframe` + lerp + export compositor + carril timeline + overlay canvas |
-| 10 | Efectos y shaders de filtro | **PENDIENTE** — 0 matches de `RenderEffect`/`BlurFilter` ni archivos `*Filter*.kt` |
+| 10 | Efectos y shaders de filtro | **COMPLETADO 2026-07-23** — `LayerFilter` ColorMatrix+spatial, export compositor, panel capas, tests |
 | 11 | Paletas armónicas y gestor de paletas | **COMPLETADO 2026-07-22** — `ColorHarmony` + UI picker (recientes/paleta/armonías) + parse GPL + tests |
 | 12 | Capas vectoriales e inbetweening | **PENDIENTE** — 0 matches de `VectorLayer`/`BezierPath`/`PathNode`/`inbetween` |
 | 13 | LipSync AI y detector de beats | **PENDIENTE** — 0 matches de `LipSync`/`BeatDetector`/`BeatMarker` |
