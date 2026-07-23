@@ -25,6 +25,10 @@ import com.animation.libelulart.model.SceneSelectionResolver
 import com.animation.libelulart.model.TiledLayerRaster
 import com.animation.libelulart.model.TimelineBlock
 import com.animation.libelulart.model.TimelineMarker
+import com.animation.libelulart.model.TextLayerContent
+import com.animation.libelulart.model.TextAlignMode
+import com.animation.libelulart.model.BubbleShape
+import com.animation.libelulart.model.BubbleTailAnchor
 import com.animation.libelulart.export.ExportBackgroundMode
 import com.animation.libelulart.ui.preview.PreviewBitmapCache
 import org.json.JSONArray
@@ -98,6 +102,13 @@ class ProjectFileRepository(private val context: Context) {
     }
 
     fun generateProjectId(): String = "project_${System.currentTimeMillis()}"
+
+    /**
+     * Returns the on-disk directory for [projectId]. The directory may not
+     * exist yet for freshly generated ids; callers should `mkdirs()` before
+     * writing. Used by Fase 17 text-layer font resolution.
+     */
+    fun getProjectDir(projectId: String): File = File(projectsRoot, projectId)
 
     fun getLastOpenedProjectId(): String? = prefs.getString(KEY_LAST_PROJECT_ID, null)
 
@@ -566,7 +577,69 @@ class ProjectFileRepository(private val context: Context) {
                     put("tiles", JSONArray())
                 }
             }
+
+            // Fase 17: editable text content (backward-compatible opt-in)
+            textContentToJson(layer.textContent)?.let { put("textContent", it) }
         }
+    }
+
+    /**
+     * Serializes [textContent] to JSON. Returns null when [textContent] is
+     * null so the field is omitted entirely in legacy layers (keeping the
+     * JSON format forward-compatible without bumping schemaVersion).
+     */
+    private fun textContentToJson(content: TextLayerContent?): JSONObject? {
+        if (content == null) return null
+        return JSONObject().apply {
+            put("text", content.text)
+            put("fontFamily", content.fontFamily)
+            put("fontPathRelativeToProject", content.fontPathRelativeToProject ?: JSONObject.NULL)
+            put("fontStyle", content.fontStyle)
+            put("sizeSp", content.sizeSp)
+            put("color", content.color)
+            put("align", content.align.name)
+            put("backgroundBubble", content.backgroundBubble.name)
+            put("bubbleColor", content.bubbleColor)
+            put("bubbleStrokeColor", content.bubbleStrokeColor)
+            put("bubbleStrokeWidth", content.bubbleStrokeWidth)
+            put("bubblePadding", content.bubblePadding)
+            put("maxLines", content.maxLines)
+            put("tailAnchorXRatio", content.tailAnchor.xRatio)
+            put("tailAnchorYRatio", content.tailAnchor.yRatio)
+        }
+    }
+
+    /**
+     * Deserializes [textContent] from JSON. Returns null when the field is
+     * missing or null so legacy layers keep loading unchanged.
+     */
+    private fun textContentFromJson(layerObj: JSONObject): TextLayerContent? {
+        val obj = layerObj.optJSONObject("textContent") ?: return null
+        val alignStr = obj.optString("align", TextAlignMode.LEFT.name)
+        val align = runCatching { TextAlignMode.valueOf(alignStr) }.getOrDefault(TextAlignMode.LEFT)
+        val bubbleStr = obj.optString("backgroundBubble", BubbleShape.NONE.name)
+        val bubble = runCatching { BubbleShape.valueOf(bubbleStr) }.getOrDefault(BubbleShape.NONE)
+        val fontPath = obj.opt("fontPathRelativeToProject")
+        val fontPathStr = if (fontPath != null && fontPath != JSONObject.NULL) fontPath.toString() else null
+        return TextLayerContent(
+            text = obj.optString("text", ""),
+            fontFamily = obj.optString("fontFamily", "sans-serif"),
+            fontPathRelativeToProject = fontPathStr,
+            fontStyle = obj.optInt("fontStyle", 0),
+            sizeSp = obj.optDouble("sizeSp", 48.0).toFloat(),
+            color = obj.optInt("color", 0xFF000000.toInt()),
+            align = align,
+            backgroundBubble = bubble,
+            bubbleColor = obj.optInt("bubbleColor", 0xFFFFFFFF.toInt()),
+            bubbleStrokeColor = obj.optInt("bubbleStrokeColor", 0xFF000000.toInt()),
+            bubbleStrokeWidth = obj.optDouble("bubbleStrokeWidth", 4.0).toFloat(),
+            bubblePadding = obj.optDouble("bubblePadding", 24.0).toFloat(),
+            tailAnchor = BubbleTailAnchor(
+                xRatio = obj.optDouble("tailAnchorXRatio", 0.5).toFloat(),
+                yRatio = obj.optDouble("tailAnchorYRatio", 1.0).toFloat()
+            ),
+            maxLines = obj.optInt("maxLines", 0)
+        )
     }
 
     private fun sceneFromJson(obj: JSONObject, projectDir: File, geometry: ProjectGeometry): Scene {
@@ -873,7 +946,8 @@ class ProjectFileRepository(private val context: Context) {
             isVisible = obj.optBoolean("isVisible", true),
             isLocked = obj.optBoolean("isLocked", false),
             sourceRef = sourceRef,
-            blendMode = blendMode
+            blendMode = blendMode,
+            textContent = textContentFromJson(obj)
         )
     }
 

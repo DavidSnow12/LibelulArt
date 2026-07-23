@@ -523,6 +523,18 @@ fun TopToolbar(
                 }
             )
 
+            // Fase 17: Text / Speech-bubble tool
+            ToolButton(
+                emoji = "🅣",
+                isActive = false,
+                accessibilityLabel = "Text Tool (Fase 17)",
+                testTag = UiTestTags.TOOLBAR_TEXT_TOOL,
+                onClick = {
+                    closeProPanels()
+                    viewModel.openTextLayerDialog()
+                }
+            )
+
             // Undo button
             ToolButton(
                 emoji = "☚",

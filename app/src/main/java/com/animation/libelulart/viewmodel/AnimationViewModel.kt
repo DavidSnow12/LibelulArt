@@ -10,6 +10,7 @@ import android.graphics.Rect
 import android.net.Uri
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.FileOutputStream
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -71,6 +72,11 @@ import com.animation.libelulart.model.SceneSelectionResolver
 import com.animation.libelulart.model.TiledLayerRaster
 import com.animation.libelulart.model.TimelineBlock
 import com.animation.libelulart.model.TimelineMarker
+import com.animation.libelulart.model.TextLayerContent
+import com.animation.libelulart.model.TextAlignMode
+import com.animation.libelulart.model.BubbleShape
+import com.animation.libelulart.model.BubbleTailAnchor
+import com.animation.libelulart.model.TextLayerRenderer
 import com.animation.libelulart.timeline.TimelineActiveInteraction
 import com.animation.libelulart.timeline.TimelineBoxSelection
 import com.animation.libelulart.timeline.TimelineBlockPlacement
@@ -573,7 +579,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 opacity = source.opacity,
                 isVisible = source.isVisible,
                 isLocked = source.isLocked,
-                sourceRef = sourceRef
+                sourceRef = sourceRef,
+                blendMode = source.blendMode,
+                textContent = source.textContent
             )
         }
         if (source.raster == null && (source.bitmap == null || source.bitmap?.isRecycled == true)) {
@@ -581,7 +589,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 name = nameOverride,
                 opacity = source.opacity,
                 isVisible = source.isVisible,
-                isLocked = source.isLocked
+                isLocked = source.isLocked,
+                blendMode = source.blendMode,
+                textContent = source.textContent
             )
         }
         WorkspaceCompositor.ensureLayerRaster(source, project)
@@ -590,7 +600,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             raster = source.raster?.deepCopy(),
             opacity = source.opacity,
             isVisible = source.isVisible,
-            isLocked = source.isLocked
+            isLocked = source.isLocked,
+            blendMode = source.blendMode,
+            textContent = source.textContent
         )
         WorkspaceCompositor.refreshLayerStageCache(clone, project)
         return clone
@@ -2736,6 +2748,120 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         frameVersion++
         contentVersion++
         scheduleAutosave()
+    }
+
+    // ===== Fase 17: Text Layer Management =====
+
+    /**
+     * Modal flag for UI to show/hide the [TextLayerEditorDialog].
+     */
+    var showTextLayerDialog: Boolean by mutableStateOf(false)
+        private set
+
+    fun openTextLayerDialog() {
+        showTextLayerDialog = true
+    }
+
+    fun dismissTextLayerDialog() {
+        showTextLayerDialog = false
+    }
+
+    /**
+     * Creates a new layer with editable text content and bakes its initial
+     * raster. Pushes an undo snapshot of any active layer before mutating.
+     */
+    fun addTextLayer(initial: TextLayerContent = TextLayerContent(text = "Texto")) {
+        val frame = getCurrentFrame() ?: return
+        val newLayer = createEmptyLayer(name = "Texto")
+        newLayer.textContent = initial
+        bakeTextLayer(newLayer)
+        val insertIndex = (currentLayerIndex + 1).coerceIn(0, frame.layers.size)
+        frame.layers.add(insertIndex, newLayer)
+        currentLayerIndex = insertIndex.coerceAtMost(frame.layers.lastIndex.coerceAtLeast(0))
+        frame.activeLayerId = newLayer.id
+        markBlockVisualChanged(currentBlockId)
+        timelineVersion++
+        frameVersion++
+        contentVersion++
+        scheduleAutosave()
+    }
+
+    /**
+     * Replaces the active layer's [textContent] and re-bakes its raster.
+     * Safe to call on non-text layers (it converts them).
+     */
+    fun updateCurrentTextLayerContent(content: TextLayerContent) {
+        val layer = getCurrentLayer() ?: return
+        layer.textContent = content
+        bakeTextLayer(layer)
+        markBlockVisualChanged(currentBlockId)
+        contentVersion++
+        scheduleAutosave()
+    }
+
+    /**
+     * Bakes the [layer]'s [textContent] into its raster bitmap using
+     * [TextLayerRenderer]. No-op when [Layer.textContent] is null.
+     *
+     * Uses [WorkspaceCompositor] to populate the raster so the rest of the
+     * paint/blend/export pipeline is untouched.
+     */
+    fun bakeTextLayer(layer: Layer) {
+        val content = layer.textContent ?: return
+        val typeface = TextLayerRenderer.resolveTypeface(
+            content = content,
+            context = getApplication<Application>().applicationContext,
+            projectDir = currentProjectDirectory()
+        )
+        val bitmap = TextLayerRenderer.render(
+            content = content,
+            typeface = typeface,
+            projectDir = currentProjectDirectory()
+        )
+        layer.bitmap?.takeIf { !it.isRecycled }?.recycle()
+        layer.bitmap = bitmap
+        layer.sourceRef = null
+        WorkspaceCompositor.refreshLayerStageCache(layer, project)
+    }
+
+    /**
+     * Exposes the current project directory so the renderer can resolve
+     * custom font files referenced by [TextLayerContent].
+     */
+    fun currentProjectDirectory(): File? {
+        val id = currentProjectId.takeIf { it.isNotBlank() } ?: return null
+        return projectRepository.getProjectDir(id)
+    }
+
+    /**
+     * Copies a custom font (`[.ttf]`/`[.otf]`) pointed by [uri] into the
+     * project's `fonts/` directory and returns the path relative to the
+     * project dir so [TextLayerContent.fontPathRelativeToProject] can be
+     * populated. Caller (the dialog) is responsible for baking after this
+     * returns successfully.
+     *
+     * Returns null when the project is not loaded, the URI cannot be opened,
+     * the file extension is unsupported, or the copy fails.
+     */
+    fun importCustomFont(uri: Uri): String? {
+        val projectDir = currentProjectDirectory() ?: return null
+        val context = getApplication<Application>().applicationContext
+        val displayName = runCatching {
+            context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val nameIdx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (nameIdx >= 0 && c.moveToFirst()) c.getString(nameIdx) else null
+            }
+        }.getOrNull() ?: "font_${System.currentTimeMillis()}.ttf"
+        val lower = displayName.lowercase()
+        if (!lower.endsWith(".ttf") && !lower.endsWith(".otf")) return null
+        val fontsDir = File(projectDir, "fonts").apply { mkdirs() }
+        val target = File(fontsDir, displayName)
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(target).use { output -> input.copyTo(output) }
+            } ?: return null
+            "fonts/$displayName"
+        }.getOrNull()
     }
 
     fun moveCurrentLayerUp() {

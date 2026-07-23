@@ -81,8 +81,10 @@ import com.animation.libelulart.ui.toolbar.BrushSliders
 import com.animation.libelulart.ui.toolbar.TopToolbar
 import com.animation.libelulart.viewmodel.AnimationViewModel
 import com.animation.libelulart.model.LayerBlendMode
+import com.animation.libelulart.model.TextLayerContent
 import com.animation.libelulart.ui.onboarding.OnboardingOverlay
 import com.animation.libelulart.ui.project.RestoreDialog
+import com.animation.libelulart.ui.toolbar.TextLayerEditorDialog
 import kotlin.math.roundToInt
 
 // Timeline height constraints
@@ -281,6 +283,28 @@ fun AnimationScreen(
     if (viewModel.showEditorOnboarding) {
         OnboardingOverlay(
             onFinished = { viewModel.completeEditorOnboarding() }
+        )
+    }
+
+    if (viewModel.showTextLayerDialog) {
+        TextLayerEditorDialog(
+            viewModel = viewModel,
+            onImportCustomFont = { uri ->
+                val relative = viewModel.importCustomFont(uri)
+                if (relative != null) {
+                    val base = viewModel.getCurrentLayer()?.textContent
+                        ?: TextLayerContent(text = "Texto")
+                    val updated = base.copy(fontPathRelativeToProject = relative)
+                    if (viewModel.getCurrentLayer()?.textContent == null) {
+                        viewModel.addTextLayer(updated)
+                    } else {
+                        viewModel.updateCurrentTextLayerContent(updated)
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
         )
     }
 }

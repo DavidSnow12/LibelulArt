@@ -3,6 +3,7 @@ package com.animation.libelulart.model
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Typeface
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import java.io.File
@@ -40,6 +41,67 @@ enum class LayerBlendMode {
     ADD
 }
 
+/**
+ * Horizontal text alignment for editable text layers (Fase 17).
+ */
+enum class TextAlignMode {
+    LEFT,
+    CENTER,
+    RIGHT
+}
+
+/**
+ * Vector bubble shapes drawn behind text content (Fase 17).
+ * - [NONE]: no bubble, bare text only.
+ * - [SPEECH]: classic oval bubble with tail pointing to the speaker.
+ * - [THOUGHT]: cloud-like bubble with small tail dots.
+ * - [SHOUT]: starburst/explosion bubble for yelling.
+ */
+enum class BubbleShape {
+    NONE,
+    SPEECH,
+    THOUGHT,
+    SHOUT
+}
+
+/**
+ * Position of the bubble tail relative to the bubble's bounding box.
+ * Values are fractions in [0f, 1f] where 0 is left/top, 1 is right/bottom.
+ */
+data class BubbleTailAnchor(
+    val xRatio: Float = 0.5f,
+    val yRatio: Float = 1f
+)
+
+/**
+ * Editable, serializable text content attached to a [Layer] (Fase 17).
+ *
+ * When non-null, the layer's raster bitmap is re-baked from this content
+ * by [TextLayerRenderer.render], so the text stays vector-crisp at any zoom
+ * and survives round-trips through JSON. The raster remains the source of
+ * truth for paint/blend/export so the existing pipeline is untouched.
+ *
+ * [fontPathRelativeToProject] points to a `.ttf`/`.otf` inside the project
+ * directory (when non-null). A null value means "use [fontFamily] from the
+ * Android system stack".
+ */
+data class TextLayerContent(
+    val text: String = "",
+    val fontFamily: String = "sans-serif",
+    val fontPathRelativeToProject: String? = null,
+    val fontStyle: Int = Typeface.NORMAL,
+    val sizeSp: Float = 48f,
+    val color: Int = 0xFF000000.toInt(),
+    val align: TextAlignMode = TextAlignMode.LEFT,
+    val backgroundBubble: BubbleShape = BubbleShape.NONE,
+    val bubbleColor: Int = 0xFFFFFFFF.toInt(),
+    val bubbleStrokeColor: Int = 0xFF000000.toInt(),
+    val bubbleStrokeWidth: Float = 4f,
+    val bubblePadding: Float = 24f,
+    val tailAnchor: BubbleTailAnchor = BubbleTailAnchor(),
+    val maxLines: Int = 0
+)
+
 data class CompositedLayer(
     val raster: TiledLayerRaster,
     val opacity: Float,
@@ -60,12 +122,14 @@ data class Layer(
     var isVisible: Boolean = true,
     var isLocked: Boolean = false,
     var sourceRef: LayerSourceRef? = null,
-    var blendMode: LayerBlendMode = LayerBlendMode.NORMAL
+    var blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
+    var textContent: TextLayerContent? = null
 ) {
     fun deepCopy(): Layer = copy(
         strokes = strokes.toMutableList(),
         bitmap = bitmap?.takeIf { !it.isRecycled }?.copy(Bitmap.Config.ARGB_8888, true),
-        raster = raster?.deepCopy()
+        raster = raster?.deepCopy(),
+        textContent = textContent
     )
 }
 

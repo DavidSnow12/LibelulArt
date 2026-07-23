@@ -429,12 +429,19 @@ Lograr un entintado ultra-preciso, suave y profesional eliminando el temblor nat
 
 > **Completado 2026-07-22.** Base EMA (preexistente) + cola visual Lazy Mouse.
 
-### Fase 17: Herramienta de Texto y Bocadillos de Diálogo Dinámicos
+### Fase 17: Herramienta de Texto y Bocadillos de Diálogo Dinámicos -> [100% COMPLETADO / HECHO]
+
 #### Objetivo
 Agregar contenido narrativo y textual de forma nativa a la animación.
-#### Alcance mínimo seguro
-- **Motor de Tipografías**: Importación de archivos `.ttf` y `.otf` para aplicar fuentes personalizadas en el canvas.
-- **Bocadillos vectoriales**: Herramienta de burbujas de diálogo escalables y editables dinámicamente.
+
+#### Logros alcanzados (2026-07-23)
+- **`TextLayerContent` / `BubbleShape` / `TextAlignMode`**: metadata editable adjunta a `Layer.textContent` (opt-in, backward-compatible).
+- **`TextLayerRenderer`**: bake puro de texto + bocadillo (NONE/SPEECH/THOUGHT/SHOUT) a Bitmap ARGB; `StaticLayout`, Typeface system + custom `.ttf`/`.otf`, path-safe font resolve.
+- **Persistencia**: campo JSON `textContent` en `layerToJson`/`layerFromJson` (omitido si null; sin bump de schemaVersion).
+- **ViewModel**: `addTextLayer`, `updateCurrentTextLayerContent`, `bakeTextLayer`, `importCustomFont(Uri)`, dialog show/hide.
+- **UI**: botón toolbar "🅣", `TextLayerEditorDialog` (texto, fuente, tamaño, color, alineación, bocadillo, import SAF).
+- **Clone/deepCopy**: preservan `textContent`.
+- **Tests**: `TextLayerRendererTest` (8), `TextLayerContentSerializationTest` (3), `AnimationViewModelTextLayerTest` (6).
 
 ---
 
