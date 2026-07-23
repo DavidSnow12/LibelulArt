@@ -20,6 +20,13 @@ data class TimelineDragSession(
     val pointerOffsetInBlock: Offset = Offset.Zero,
     val previewTimeIndex: Int,
     val previewLaneIndex: Int,
+    /**
+     * Sub-pixel visual position while dragging (Dreams-like continuous slide).
+     * Integer [previewTimeIndex]/[previewLaneIndex] are the snap targets used
+     * for collision layout; these floats drive the on-screen ghost.
+     */
+    val visualTimeSlot: Float = previewTimeIndex.toFloat(),
+    val visualLane: Float = previewLaneIndex.toFloat(),
     val hoveredSwapTargetBlockId: Long? = null,
     val previewResolvedLayout: List<TimelineBlockPlacement>
 )

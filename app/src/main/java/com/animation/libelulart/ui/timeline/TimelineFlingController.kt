@@ -25,22 +25,17 @@ import kotlin.math.pow
  * state + dispatch user gestures, and makes the friction/velocity tuning
  * constants searchable in one place.
  *
- * The friction/velocity profile is calibrated for the timeline surface:
- *   - `MAX_SPEED_PX_PER_SEC` 2200 px/s — caps screen-wide fast finger flings.
- *   - `MIN_SPEED_PX_PER_SEC` 1050 px/s — flings below this are treated as
- *     immediate commits (no animation) to avoid jitter on small flicks.
- *   - `STOP_SPEED_PX_PER_SEC` 90 px/s — below this the fling halts and commits.
- *   - `FRICTION_PER_FRAME` 0.72 — multiplicative friction applied each 16ms
- *     step (60fps baseline), so speed halves every ~3 frames ≈ 50 ms.
- *   - `MAX_DURATION_MS` 200 ms — absolute cap so a fling can't outlast a
- *     long press + release cycle.
+ * Dreams-like friction/velocity profile (2026-07-23 retune):
+ *   - Low min speed so light flicks still coast.
+ *   - Higher max speed + longer duration for fluid inertia.
+ *   - Soft friction (~0.94/frame) ≈ natural deceleration, not a hard stop.
  */
-internal const val TIMELINE_FLING_SAMPLE_WINDOW_MS = 90L
-internal const val TIMELINE_FLING_MIN_SPEED_PX_PER_SEC = 1050f
-internal const val TIMELINE_FLING_MAX_SPEED_PX_PER_SEC = 2200f
-internal const val TIMELINE_FLING_STOP_SPEED_PX_PER_SEC = 90f
-internal const val TIMELINE_FLING_FRICTION_PER_FRAME = 0.72f
-internal const val TIMELINE_FLING_MAX_DURATION_MS = 200L
+internal const val TIMELINE_FLING_SAMPLE_WINDOW_MS = 100L
+internal const val TIMELINE_FLING_MIN_SPEED_PX_PER_SEC = 280f
+internal const val TIMELINE_FLING_MAX_SPEED_PX_PER_SEC = 5200f
+internal const val TIMELINE_FLING_STOP_SPEED_PX_PER_SEC = 45f
+internal const val TIMELINE_FLING_FRICTION_PER_FRAME = 0.94f
+internal const val TIMELINE_FLING_MAX_DURATION_MS = 1000L
 
 /**
  * Mutable fling state + the four viewport dispatch closures (`stop`, `cancel`,

@@ -274,19 +274,36 @@ class TimelineStateCoordinatorTest {
     }
 
     @Test
+    fun updateBlockDrag_tracksSubPixelVisualPosition() {
+        val block = blocks[0]
+        assertTrue(coordinator.beginBlockDrag(block.id))
+        coordinator.updateBlockDrag(pointerTimeSlot = 2.35f, pointerLane = 0.6f)
+        val session = coordinator.timelineDragSession
+        assertNotNull(session)
+        assertEquals(2.35f, session!!.visualTimeSlot, 0.001f)
+        assertEquals(0.6f, session.visualLane, 0.001f)
+        assertEquals(2, session.previewTimeIndex)
+        assertEquals(1, session.previewLaneIndex)
+        coordinator.cancelBlockDrag()
+    }
+
+    @Test
     fun updateTimelineOverviewScaleX_clampsToRange() {
-        coordinator.updateTimelineOverviewScaleX(0.1f)
-        assertTrue(coordinator.timelineOverviewScaleX >= 0.22f)
-        coordinator.updateTimelineOverviewScaleX(2f)
-        assertTrue(coordinator.timelineOverviewScaleX <= 1f)
+        coordinator.updateTimelineOverviewScaleX(0.05f)
+        assertTrue(coordinator.timelineOverviewScaleX >= 0.15f)
+        coordinator.updateTimelineOverviewScaleX(4f)
+        assertTrue(coordinator.timelineOverviewScaleX <= 2.5f)
+        // Zoom-in past base is allowed (Dreams-like)
+        coordinator.updateTimelineOverviewScaleX(1.8f)
+        assertEquals(1.8f, coordinator.timelineOverviewScaleX, 0.001f)
     }
 
     @Test
     fun updateTimelineOverviewScaleY_clampsToRange() {
         coordinator.updateTimelineOverviewScaleY(0.1f)
-        assertTrue(coordinator.timelineOverviewScaleY >= 0.35f)
-        coordinator.updateTimelineOverviewScaleY(2f)
-        assertTrue(coordinator.timelineOverviewScaleY <= 1f)
+        assertTrue(coordinator.timelineOverviewScaleY >= 0.28f)
+        coordinator.updateTimelineOverviewScaleY(3f)
+        assertTrue(coordinator.timelineOverviewScaleY <= 2.0f)
     }
 
     @Test

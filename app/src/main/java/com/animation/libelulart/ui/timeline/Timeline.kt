@@ -133,22 +133,28 @@ private val ONION_COLOR_PRESETS = listOf(
     0xFF000000
 )
 private val BLOCK_DRAG_EXCLUSION = 18.dp
-private val TIMELINE_AUTO_SCROLL_EDGE = 44.dp
-private val TIMELINE_AUTO_SCROLL_STEP = 28.dp
+private val TIMELINE_AUTO_SCROLL_EDGE = 56.dp
+private val TIMELINE_AUTO_SCROLL_STEP = 36.dp
 private val BLOCK_RESIZE_HIT_WIDTH = 28.dp
-private val BLOCK_RESIZE_DRAG_THRESHOLD = 6.dp
+private val BLOCK_RESIZE_DRAG_THRESHOLD = 4.dp
 private val TIMELINE_RANGE_HANDLE_WIDTH = 14.dp
 private val TIMELINE_RANGE_HANDLE_HEIGHT = 36.dp
 private val TIMELINE_RANGE_HANDLE_HIT_PADDING = 10.dp
-private const val TIMELINE_MIN_OVERVIEW_SCALE_X = 0.22f
-private const val TIMELINE_MAX_OVERVIEW_SCALE_X = 1f
-private const val TIMELINE_MIN_OVERVIEW_SCALE_Y = 0.35f
-private const val TIMELINE_MAX_OVERVIEW_SCALE_Y = 1f
-private const val TIMELINE_PAN_X_STEP_DEADZONE_PX = 0.12f
-private const val TIMELINE_PAN_Y_STEP_DEADZONE_PX = 0.18f
-private const val TIMELINE_ONE_FINGER_PAN_START_THRESHOLD_PX = 3f
-private const val TIMELINE_SCROLL_X_SMOOTHING = 0.72f
-private const val TIMELINE_SCROLL_Y_SMOOTHING = 0.42f
+// Dreams-like: allow zoom-in past base (max > 1) and deeper zoom-out.
+private const val TIMELINE_MIN_OVERVIEW_SCALE_X = 0.15f
+private const val TIMELINE_MAX_OVERVIEW_SCALE_X = 2.5f
+private const val TIMELINE_MIN_OVERVIEW_SCALE_Y = 0.28f
+private const val TIMELINE_MAX_OVERVIEW_SCALE_Y = 2.0f
+// 1:1 finger tracking — no deadzone / lag (Procreate Dreams feel).
+private const val TIMELINE_PAN_X_STEP_DEADZONE_PX = 0f
+private const val TIMELINE_PAN_Y_STEP_DEADZONE_PX = 0f
+private const val TIMELINE_ONE_FINGER_PAN_START_THRESHOLD_PX = 2.5f
+private const val TIMELINE_SCROLL_X_SMOOTHING = 1f
+private const val TIMELINE_SCROLL_Y_SMOOTHING = 1f
+/** Pinch span ratio must exceed this before 2-finger mode locks to zoom. */
+private const val TIMELINE_PINCH_ZOOM_LOCK_THRESHOLD = 0.015f
+/** Block drag starts after this movement (px) so tiny taps still select. */
+private const val TIMELINE_BLOCK_DRAG_SLOP_PX = 6f
 // 19.7: TIMELINE_FLING_* (SAMPLE_WINDOW / MIN_SPEED / MAX_SPEED / STOP_SPEED /
 // FRICTION / MAX_DURATION) moved to TimelineFlingController.kt as `internal`
 // const vals so both Timeline locals and the controller can read them.
@@ -1857,7 +1863,9 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                         }
 
                                         val movementDistance = (change.position - startViewportPosition).getDistance()
-                                        if (wasSelectedAtDown && !dragStarted && movementDistance > 2f) {
+                                        if (wasSelectedAtDown && !dragStarted &&
+                                            movementDistance > TIMELINE_BLOCK_DRAG_SLOP_PX
+                                        ) {
                                             if (!viewModel.beginMultiBlockDrag(downHit.blockId, pointerOffsetInBlock)) {
                                                 break
                                             }
@@ -1891,7 +1899,9 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                                     zoom = liveViewport.zoom
                                                 )
                                             }
-                                            didMove = didMove || movementDistance > 2f || autoScroll != Offset.Zero
+                                            didMove = didMove ||
+                                                movementDistance > TIMELINE_BLOCK_DRAG_SLOP_PX ||
+                                                autoScroll != Offset.Zero
                                             change.consume()
                                         }
                                     }
@@ -1964,7 +1974,10 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                         hoveredTargetBlockId = null
                                     )
 
-                                    if (!didMove && (change.position - startViewportPosition).getDistance() > 2f) {
+                                    if (!didMove &&
+                                        (change.position - startViewportPosition).getDistance() >
+                                        TIMELINE_BLOCK_DRAG_SLOP_PX
+                                    ) {
                                         didMove = true
                                     }
                                     if (autoScroll != Offset.Zero) {
@@ -2256,15 +2269,30 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
             )
 
             Canvas(modifier = Modifier.fillMaxSize()) {
+                val dragSession = viewModel.timelineDragSession
                 placements.forEach { placement ->
                     val block = blocksById[placement.blockId] ?: return@forEach
                     val durationUnits = viewModel.getBlockDurationUnits(block.id).coerceAtLeast(1)
+                    // Dreams-like: dragged blocks follow finger in sub-pixel space.
+                    val isDragged = dragSession != null && placement.blockId in dragSession.draggedBlockIds
+                    val drawTime = if (isDragged && dragSession != null) {
+                        val rel = dragSession.relativeOffsetsByBlockId[placement.blockId]
+                        dragSession.visualTimeSlot + (rel?.timeOffset?.toFloat() ?: 0f)
+                    } else {
+                        placement.timeIndex.toFloat()
+                    }
+                    val drawLane = if (isDragged && dragSession != null) {
+                        val rel = dragSession.relativeOffsetsByBlockId[placement.blockId]
+                        dragSession.visualLane + (rel?.laneOffset?.toFloat() ?: 0f)
+                    } else {
+                        placement.laneIndex.toFloat()
+                    }
                     val blockLeftPx = geometry.paddingPx +
-                        (placement.timeIndex * geometry.slotWidthPx) -
+                        (drawTime * geometry.slotWidthPx) -
                         effectiveScrollX
                     val blockWidthPx = durationUnits * geometry.slotWidthPx
                     val blockTopPx = geometry.paddingPx +
-                        (placement.laneIndex * (rowHeightPx + rowSpacingPx)) -
+                        (drawLane * (rowHeightPx + rowSpacingPx)) -
                         viewport.scrollY
                     val isFocused = viewModel.currentBlockId == placement.blockId
                     val isSelected = if (viewModel.isTimelineSelectionMode) {
@@ -2487,7 +2515,8 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
 }
 
 private enum class TimelineNavigationMode {
-    TWO_FINGER_PAN,
+    /** 2 fingers: pan by default; locks to pinch-zoom once span changes enough. */
+    TWO_FINGER_NAV,
     THREE_FINGER_SCALE
 }
 
@@ -2499,6 +2528,17 @@ private data class TimelineThreeFingerScaleSession(
     val initialRowHeightPx: Float,
     val initialRowSpacingPx: Float,
     val initialCentroid: Offset
+)
+
+/** 2-finger session: tracks span for multiplicative pinch (Dreams-like). */
+private data class TimelineTwoFingerNavSession(
+    val initialScaleX: Float,
+    val initialScaleY: Float,
+    val initialSpan: Float,
+    val initialSlotWidthPx: Float,
+    val initialRowHeightPx: Float,
+    val initialRowSpacingPx: Float,
+    var lockedToPinch: Boolean = false
 )
 
 @Composable
@@ -2561,6 +2601,8 @@ private fun rememberTimelineNavigationModifier(
             var activeMode: TimelineNavigationMode? = null
             var lastPanCentroid: Offset? = null
             var scaleSession: TimelineThreeFingerScaleSession? = null
+            var twoFingerSession: TimelineTwoFingerNavSession? = null
+            var endedWithPan = false
 
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Main)
@@ -2573,7 +2615,7 @@ private fun rememberTimelineNavigationModifier(
                 }
 
                 val nextMode = when (activePointers.size) {
-                    2 -> TimelineNavigationMode.TWO_FINGER_PAN
+                    2 -> TimelineNavigationMode.TWO_FINGER_NAV
                     3 -> TimelineNavigationMode.THREE_FINGER_SCALE
                     else -> null
                 }
@@ -2583,6 +2625,7 @@ private fun rememberTimelineNavigationModifier(
                     activeMode = null
                     lastPanCentroid = null
                     scaleSession = null
+                    twoFingerSession = null
                     motionSamples.clear()
                     continue
                 }
@@ -2599,57 +2642,139 @@ private fun rememberTimelineNavigationModifier(
                     activeMode = nextMode
                     lastPanCentroid = null
                     scaleSession = null
+                    twoFingerSession = null
                     motionSamples.clear()
                 }
 
                 val centroid = calculatePointerCentroid(activePointers.values)
 
                 when (activeMode) {
-                    TimelineNavigationMode.TWO_FINGER_PAN -> {
-                        if (lastPanCentroid == null) {
-                            lastPanCentroid = centroid
-                            recordTimelineMotionSample(motionSamples, SystemClock.uptimeMillis(), centroid)
-                            continue
+                    TimelineNavigationMode.TWO_FINGER_NAV -> {
+                        val span = averageDistanceToCentroid(activePointers.values)
+                        val session = twoFingerSession ?: TimelineTwoFingerNavSession(
+                            initialScaleX = gestureScaleX,
+                            initialScaleY = gestureScaleY,
+                            initialSpan = span.coerceAtLeast(1f),
+                            initialSlotWidthPx = currentSlotWidthPx,
+                            initialRowHeightPx = currentRowHeightPx,
+                            initialRowSpacingPx = currentRowSpacingPx
+                        ).also { twoFingerSession = it }
+
+                        // Lock to pinch once span ratio moves past threshold (Dreams-like).
+                        if (!session.lockedToPinch && session.initialSpan > 1f) {
+                            val ratio = span / session.initialSpan
+                            if (abs(ratio - 1f) >= TIMELINE_PINCH_ZOOM_LOCK_THRESHOLD) {
+                                session.lockedToPinch = true
+                            }
                         }
 
-                        val panDeltaX = applyPanDeadzone(
-                            centroid.x - lastPanCentroid!!.x,
-                            TIMELINE_PAN_X_STEP_DEADZONE_PX
-                        )
-                        val panDeltaY = if (allowVerticalPan) {
-                            applyPanDeadzone(
-                                centroid.y - lastPanCentroid!!.y,
-                                TIMELINE_PAN_Y_STEP_DEADZONE_PX
+                        if (session.lockedToPinch) {
+                            val spanRatio = (span / session.initialSpan.coerceAtLeast(1f))
+                                .coerceIn(0.25f, 4f)
+                            val requestedScaleX = (session.initialScaleX * spanRatio)
+                                .coerceIn(TIMELINE_MIN_OVERVIEW_SCALE_X, TIMELINE_MAX_OVERVIEW_SCALE_X)
+                            val requestedScaleY = (session.initialScaleY * spanRatio)
+                                .coerceIn(TIMELINE_MIN_OVERVIEW_SCALE_Y, TIMELINE_MAX_OVERVIEW_SCALE_Y)
+                            val horizontalResult = TimelineLayoutEngine.scaleHorizontallyAroundViewportFocus(
+                                currentScale = session.initialScaleX,
+                                requestedScale = requestedScaleX,
+                                scrollX = gestureViewport.scrollX,
+                                focusViewportX = centroid.x.coerceIn(0f, currentViewportWidthPx),
+                                viewportWidthPx = currentViewportWidthPx,
+                                paddingPx = currentPaddingPx,
+                                currentSlotWidthPx = session.initialSlotWidthPx,
+                                totalColumns = currentTotalColumns,
+                                minScale = TIMELINE_MIN_OVERVIEW_SCALE_X,
+                                maxScale = TIMELINE_MAX_OVERVIEW_SCALE_X
                             )
+                            val verticalResult = TimelineLayoutEngine.scaleVerticallyAroundViewportFocus(
+                                currentScale = session.initialScaleY,
+                                requestedScale = requestedScaleY,
+                                scrollY = gestureViewport.scrollY,
+                                focusViewportY = mapGestureViewportYToTrackViewport(
+                                    gestureViewportY = centroid.y,
+                                    gestureViewportHeightPx = currentGestureViewportHeightPx,
+                                    trackViewportHeightPx = currentTrackViewportHeightPx
+                                ),
+                                viewportHeightPx = currentTrackViewportHeightPx,
+                                paddingPx = currentPaddingPx,
+                                currentRowHeightPx = session.initialRowHeightPx,
+                                currentRowSpacingPx = session.initialRowSpacingPx,
+                                totalRows = currentTotalRows,
+                                minScale = TIMELINE_MIN_OVERVIEW_SCALE_Y,
+                                maxScale = TIMELINE_MAX_OVERVIEW_SCALE_Y
+                            )
+                            val updatedViewport = TimelineLayoutEngine.clampViewport(
+                                viewport = gestureViewport.copy(
+                                    scrollX = horizontalResult.scrollX,
+                                    scrollY = verticalResult.scrollY
+                                ),
+                                contentWidthPx = horizontalResult.contentWidthPx,
+                                contentHeightPx = verticalResult.contentHeightPx,
+                                viewportWidthPx = currentViewportWidthPx,
+                                viewportHeightPx = currentTrackViewportHeightPx
+                            )
+                            if (abs(horizontalResult.scale - gestureScaleX) >= 0.0001f ||
+                                abs(verticalResult.scale - gestureScaleY) >= 0.0001f ||
+                                updatedViewport != gestureViewport
+                            ) {
+                                gestureScaleX = horizontalResult.scale
+                                gestureScaleY = verticalResult.scale
+                                gestureViewport = updatedViewport
+                                didNavigate = true
+                                endedWithPan = false
+                                updateOverviewScaleX(horizontalResult.scale)
+                                updateOverviewScaleY(verticalResult.scale)
+                                previewViewport(updatedViewport)
+                                previewRenderOffsetX(0f)
+                                event.changes.filter { it.pressed }.forEach { it.consume() }
+                            }
+                            lastPanCentroid = centroid
                         } else {
-                            0f
-                        }
-                        lastPanCentroid = centroid
-
-                        val targetViewport = TimelineLayoutEngine.clampViewport(
-                            viewport = TimelineViewportState(
-                                scrollX = gestureViewport.scrollX - panDeltaX,
-                                scrollY = gestureViewport.scrollY - panDeltaY,
-                                zoom = gestureViewport.zoom
-                            ),
-                            contentWidthPx = currentContentWidthPx,
-                            contentHeightPx = currentContentHeightPx,
-                            viewportWidthPx = currentViewportWidthPx,
-                            viewportHeightPx = currentTrackViewportHeightPx
-                        )
-                        val updatedViewport = smoothTimelineViewportStep(
-                            previous = gestureViewport,
-                            target = targetViewport,
-                            allowVerticalPan = allowVerticalPan
-                        )
-
-                        if (updatedViewport != gestureViewport) {
-                            gestureViewport = updatedViewport
-                            didNavigate = true
-                            recordTimelineMotionSample(motionSamples, SystemClock.uptimeMillis(), centroid)
-                            previewViewport(updatedViewport)
-                            previewRenderOffsetX(0f)
-                            event.changes.filter { it.pressed }.forEach { it.consume() }
+                            // Two-finger pan (1:1)
+                            if (lastPanCentroid == null) {
+                                lastPanCentroid = centroid
+                                recordTimelineMotionSample(motionSamples, SystemClock.uptimeMillis(), centroid)
+                                continue
+                            }
+                            val panDeltaX = applyPanDeadzone(
+                                centroid.x - lastPanCentroid!!.x,
+                                TIMELINE_PAN_X_STEP_DEADZONE_PX
+                            )
+                            val panDeltaY = if (allowVerticalPan) {
+                                applyPanDeadzone(
+                                    centroid.y - lastPanCentroid!!.y,
+                                    TIMELINE_PAN_Y_STEP_DEADZONE_PX
+                                )
+                            } else {
+                                0f
+                            }
+                            lastPanCentroid = centroid
+                            val targetViewport = TimelineLayoutEngine.clampViewport(
+                                viewport = TimelineViewportState(
+                                    scrollX = gestureViewport.scrollX - panDeltaX,
+                                    scrollY = gestureViewport.scrollY - panDeltaY,
+                                    zoom = gestureViewport.zoom
+                                ),
+                                contentWidthPx = currentContentWidthPx,
+                                contentHeightPx = currentContentHeightPx,
+                                viewportWidthPx = currentViewportWidthPx,
+                                viewportHeightPx = currentTrackViewportHeightPx
+                            )
+                            val updatedViewport = smoothTimelineViewportStep(
+                                previous = gestureViewport,
+                                target = targetViewport,
+                                allowVerticalPan = allowVerticalPan
+                            )
+                            if (updatedViewport != gestureViewport) {
+                                gestureViewport = updatedViewport
+                                didNavigate = true
+                                endedWithPan = true
+                                recordTimelineMotionSample(motionSamples, SystemClock.uptimeMillis(), centroid)
+                                previewViewport(updatedViewport)
+                                previewRenderOffsetX(0f)
+                                event.changes.filter { it.pressed }.forEach { it.consume() }
+                            }
                         }
                     }
 
@@ -2739,7 +2864,6 @@ private fun rememberTimelineNavigationModifier(
 
             if (ownsNavigation) {
                 if (didNavigate) {
-                    val endedWithPan = activeMode == TimelineNavigationMode.TWO_FINGER_PAN
                     val velocityX = estimateTimelineHorizontalVelocityPxPerSecond(motionSamples)
                     if (endedWithPan && abs(velocityX) >= TIMELINE_FLING_MIN_SPEED_PX_PER_SEC) {
                         previewRenderOffsetX(0f)
@@ -2881,6 +3005,19 @@ private fun calculateHorizontalSpan(points: Collection<Offset>): Float {
     return (maxX - minX).coerceAtLeast(0f)
 }
 
+/** Mean distance from centroid — used for 2-finger pinch span ratio. */
+private fun averageDistanceToCentroid(points: Collection<Offset>): Float {
+    if (points.isEmpty()) return 0f
+    val c = calculatePointerCentroid(points)
+    var sum = 0f
+    for (p in points) {
+        val dx = p.x - c.x
+        val dy = p.y - c.y
+        sum += kotlin.math.sqrt(dx * dx + dy * dy)
+    }
+    return sum / points.size.toFloat()
+}
+
 private fun hasMeaningfulOneFingerPan(
     startPosition: Offset,
     currentPosition: Offset,
@@ -2915,15 +3052,43 @@ private fun recordTimelineMotionSample(
     }
 }
 
+/**
+ * Weighted velocity: recent samples count more (Dreams-like release feel).
+ * Falls back to first↔last when only two samples exist.
+ */
 private fun estimateTimelineHorizontalVelocityPxPerSecond(
     samples: ArrayDeque<TimelineMotionSample>
 ): Float {
     if (samples.size < 2) return 0f
-    val first = samples.first()
-    val last = samples.last()
-    val deltaTimeSec = (last.uptimeMillis - first.uptimeMillis) / 1000f
-    if (deltaTimeSec <= 0f) return 0f
-    return (last.centroid.x - first.centroid.x) / deltaTimeSec
+    if (samples.size == 2) {
+        val first = samples.first()
+        val last = samples.last()
+        val dt = (last.uptimeMillis - first.uptimeMillis) / 1000f
+        if (dt <= 0f) return 0f
+        return (last.centroid.x - first.centroid.x) / dt
+    }
+    // Use last ~half of the window with linear weights.
+    val list = samples.toList()
+    val startIdx = (list.size / 2).coerceAtMost(list.lastIndex - 1)
+    var weightedSum = 0f
+    var weightTotal = 0f
+    for (i in startIdx until list.lastIndex) {
+        val a = list[i]
+        val b = list[i + 1]
+        val dt = (b.uptimeMillis - a.uptimeMillis) / 1000f
+        if (dt <= 0f) continue
+        val w = (i - startIdx + 1).toFloat()
+        weightedSum += ((b.centroid.x - a.centroid.x) / dt) * w
+        weightTotal += w
+    }
+    if (weightTotal <= 0f) {
+        val first = list.first()
+        val last = list.last()
+        val dt = (last.uptimeMillis - first.uptimeMillis) / 1000f
+        if (dt <= 0f) return 0f
+        return (last.centroid.x - first.centroid.x) / dt
+    }
+    return weightedSum / weightTotal
 }
 
 private fun smoothTimelineViewportStep(
@@ -2958,7 +3123,8 @@ private fun timelineFrameSlotMultiplier(fps: Int, zoom: Float): Float {
         30 -> 0.72f
         else -> (12f / fps.coerceAtLeast(1)).coerceIn(0.45f, 1.4f)
     }
-    return (zoom * fpsFactor).coerceIn(0.35f, 3.2f)
+    // Wider range so overview zoom-in (scale > 1) still expands slots.
+    return (zoom * fpsFactor).coerceIn(0.25f, 4.5f)
 }
 
 @Composable

@@ -23,6 +23,7 @@ import com.animation.libelulart.timeline.TimelineResizeSession
 import com.animation.libelulart.timeline.TimelineSceneIndex
 import com.animation.libelulart.timeline.TimelineScrubSession
 import com.animation.libelulart.timeline.TimelineViewportState
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -97,11 +98,12 @@ internal class TimelineStateCoordinator(
     }
 
     fun updateTimelineOverviewScaleX(scale: Float) {
-        timelineOverviewScaleX = scale.coerceIn(0.22f, 1f)
+        // Dreams-like range: zoom out deep + zoom in past base.
+        timelineOverviewScaleX = scale.coerceIn(0.15f, 2.5f)
     }
 
     fun updateTimelineOverviewScaleY(scale: Float) {
-        timelineOverviewScaleY = scale.coerceIn(0.35f, 1f)
+        timelineOverviewScaleY = scale.coerceIn(0.28f, 2.0f)
     }
 
     fun invalidateTimelineStructure() {
@@ -133,6 +135,8 @@ internal class TimelineStateCoordinator(
             pointerOffsetInBlock = pointerOffsetInBlock,
             previewTimeIndex = anchorBlock.timeIndex,
             previewLaneIndex = anchorBlock.laneIndex,
+            visualTimeSlot = anchorBlock.timeIndex.toFloat(),
+            visualLane = anchorBlock.laneIndex.toFloat(),
             hoveredSwapTargetBlockId = null,
             previewResolvedLayout = TimelineLayoutEngine.resolvePreviewLayout(
                 blocks = getBlocks(),
@@ -191,21 +195,25 @@ internal class TimelineStateCoordinator(
 
     fun updateBlockDrag(pointerTimeSlot: Float, pointerLane: Float, hoveredTargetBlockId: Long? = null) {
         val session = timelineDragSession ?: return
-        val targetTimeIndex = pointerTimeSlot.roundToInt().coerceAtLeast(0)
-        val targetLaneIndex = pointerLane.roundToInt().coerceAtLeast(0)
-        if (
+        val visualSlot = pointerTimeSlot.coerceAtLeast(0f)
+        val visualLane = pointerLane.coerceAtLeast(0f)
+        // Snap target with slight hysteresis so layout doesn't thrash at .5 boundaries.
+        val targetTimeIndex = visualSlot.roundToInt().coerceAtLeast(0)
+        val targetLaneIndex = visualLane.roundToInt().coerceAtLeast(0)
+        val snapUnchanged =
             targetTimeIndex == session.previewTimeIndex &&
-            targetLaneIndex == session.previewLaneIndex &&
-            session.hoveredSwapTargetBlockId == null
-        ) {
-            return
-        }
+                targetLaneIndex == session.previewLaneIndex &&
+                session.hoveredSwapTargetBlockId == null
+        val visualUnchanged =
+            abs(visualSlot - session.visualTimeSlot) < 0.001f &&
+                abs(visualLane - session.visualLane) < 0.001f
+        if (snapUnchanged && visualUnchanged) return
+
         val rippleMode = isTimelineRippleMode
-        timelineDragSession = session.copy(
-            previewTimeIndex = targetTimeIndex,
-            previewLaneIndex = targetLaneIndex,
-            hoveredSwapTargetBlockId = null,
-            previewResolvedLayout = TimelineLayoutEngine.resolvePreviewLayout(
+        val layout = if (snapUnchanged) {
+            session.previewResolvedLayout
+        } else {
+            TimelineLayoutEngine.resolvePreviewLayout(
                 blocks = getBlocks(),
                 draggedBlockIds = session.draggedBlockIds,
                 anchorBlockId = session.anchorBlockId,
@@ -214,6 +222,14 @@ internal class TimelineStateCoordinator(
                 rippleMode = rippleMode,
                 explicitSwapTargetBlockId = null
             )
+        }
+        timelineDragSession = session.copy(
+            previewTimeIndex = targetTimeIndex,
+            previewLaneIndex = targetLaneIndex,
+            visualTimeSlot = visualSlot,
+            visualLane = visualLane,
+            hoveredSwapTargetBlockId = null,
+            previewResolvedLayout = layout
         )
         timelineVersion++
     }
