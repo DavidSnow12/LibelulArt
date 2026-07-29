@@ -86,7 +86,8 @@ fun FrameThumbnail(
     val shape = RoundedCornerShape(0.dp)
     val frameWidth = frameSlotWidth * durationUnits.coerceAtLeast(1)
     val density = LocalDensity.current
-    val showPreviewContent = shouldRenderPreview && detailMode == TimelineDetailMode.DETAILED
+    // Sprint2 T-13: previews for DETAILED + COMPACT (not only DETAILED).
+    val showPreviewContent = shouldRenderPreview && detailMode != TimelineDetailMode.MINIMAL
     val showFrameNumber = detailMode != TimelineDetailMode.MINIMAL
 
     val borderColor by animateColorAsState(
@@ -126,7 +127,8 @@ fun FrameThumbnail(
     val previewBitmap by produceState<ImageBitmap?>(
         initialValue = if (showPreviewContent) PreviewBitmapCache.get(previewKey) else null,
         key1 = previewKey,
-        key2 = showPreviewContent
+        key2 = showPreviewContent,
+        key3 = detailMode
     ) {
         if (!showPreviewContent) {
             value = null
@@ -142,8 +144,14 @@ fun FrameThumbnail(
             val source = latestBitmapProvider() ?: return@withContext null
             if (source.isRecycled) return@withContext null
 
-            val previewWidth = maxOf(1, (source.width * 0.12f).toInt())
-            val previewHeight = maxOf(1, (source.height * 0.12f).toInt())
+            // Sprint2 T-13: quality scales with detailMode (was fixed 12%).
+            val scale = when (detailMode) {
+                TimelineDetailMode.DETAILED -> 0.22f
+                TimelineDetailMode.COMPACT -> 0.12f
+                TimelineDetailMode.MINIMAL -> 0.06f
+            }
+            val previewWidth = maxOf(1, (source.width * scale).toInt())
+            val previewHeight = maxOf(1, (source.height * scale).toInt())
             val preview = if (source.width == previewWidth && source.height == previewHeight) {
                 source.copy(Bitmap.Config.ARGB_8888, false)
             } else {

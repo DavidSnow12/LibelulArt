@@ -3,6 +3,7 @@ package com.animation.libelulart.data.brush
 import com.animation.libelulart.model.BrushPreset
 import com.animation.libelulart.model.BrushShape
 import com.animation.libelulart.model.DrawingTool
+import com.animation.libelulart.model.LassoShape
 import org.json.JSONObject
 import java.util.UUID
 
@@ -28,6 +29,11 @@ object BrushPresetPackager {
                 put("customTexturePath", preset.customTexturePath)
                 put("pressureCurveX", preset.pressureCurveX.toDouble())
                 put("pressureCurveY", preset.pressureCurveY.toDouble())
+                put("fillTolerance", preset.fillTolerance)
+                put("fillSampleMerged", preset.fillSampleMerged)
+                put("fillEightConnected", preset.fillEightConnected)
+                put("eraserHardness", preset.eraserHardness.toDouble())
+                put("lassoShape", preset.lassoShape.name)
             })
         }.toString(4)
     }
@@ -41,9 +47,13 @@ object BrushPresetPackager {
             val obj = root.getJSONObject("preset")
             val tool = runCatching { DrawingTool.valueOf(obj.optString("tool", DrawingTool.PEN.name)) }
                 .getOrDefault(DrawingTool.PEN)
-                .let { if (it == DrawingTool.BRUSH) DrawingTool.BRUSH else DrawingTool.PEN }
+                // BUG-BR.8: keep ERASER alive on single-preset import roundtrip.
+                .let { BrushPreset.normalizePersistableTool(it) }
             val shape = runCatching { BrushShape.valueOf(obj.optString("shape", BrushShape.ROUND.name)) }
                 .getOrDefault(BrushShape.ROUND)
+            val lassoShape = runCatching {
+                LassoShape.valueOf(obj.optString("lassoShape", LassoShape.FREEHAND.name))
+            }.getOrDefault(LassoShape.FREEHAND)
 
             val name = obj.optString("name", "Imported Brush").trim()
             val sanitizedName = if (name.isEmpty()) "Imported Brush" else name
@@ -64,6 +74,11 @@ object BrushPresetPackager {
                 customTexturePath = obj.optString("customTexturePath").takeIf { it.isNotBlank() },
                 pressureCurveX = obj.optDouble("pressureCurveX", 0.5).toFloat(),
                 pressureCurveY = obj.optDouble("pressureCurveY", 0.5).toFloat(),
+                fillTolerance = obj.optInt("fillTolerance", 30).coerceIn(0, 255),
+                fillSampleMerged = obj.optBoolean("fillSampleMerged", false),
+                fillEightConnected = obj.optBoolean("fillEightConnected", false),
+                eraserHardness = obj.optDouble("eraserHardness", 1.0).toFloat().coerceIn(0f, 1f),
+                lassoShape = lassoShape,
                 createdAt = System.currentTimeMillis()
             )
         } catch (e: Exception) {

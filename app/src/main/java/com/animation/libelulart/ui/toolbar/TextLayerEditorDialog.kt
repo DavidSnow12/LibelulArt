@@ -30,17 +30,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import android.graphics.Typeface
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.animation.libelulart.model.BubbleShape
 import com.animation.libelulart.model.BubbleTailAnchor
 import com.animation.libelulart.model.TextAlignMode
 import com.animation.libelulart.model.TextLayerContent
+import com.animation.libelulart.model.TextLayerRenderer
 import com.animation.libelulart.ui.UiTestTags
 import com.animation.libelulart.viewmodel.AnimationViewModel
 
@@ -67,6 +72,7 @@ fun TextLayerEditorDialog(
         ?: TextLayerContent(text = "")
     var text by remember { mutableStateOf(initial.text) }
     var fontFamily by remember { mutableStateOf(initial.fontFamily) }
+    var fontPathRelative by remember { mutableStateOf(initial.fontPathRelativeToProject) }
     var sizeSp by remember { mutableStateOf(initial.sizeSp) }
     var color by remember { mutableStateOf(initial.color) }
     var align by remember { mutableStateOf(initial.align) }
@@ -77,15 +83,48 @@ fun TextLayerEditorDialog(
     val importFontLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) onImportCustomFont(uri)
+        if (uri != null) {
+            val ok = onImportCustomFont(uri)
+            if (ok) {
+                // After import, pick up the path from the current layer content if present.
+                val path = viewModel.getCurrentLayer()?.textContent?.fontPathRelativeToProject
+                if (path != null) {
+                    fontPathRelative = path
+                    fontFamily = path.substringAfterLast('/').substringBeforeLast('.')
+                }
+            }
+        }
     }
+
+    // U-8: resolve Typeface for live preview (system family or project TTF/OTF).
+    val context = LocalContext.current
+    val projectDir = remember(viewModel.currentProjectId) { viewModel.currentProjectDirectory() }
+    val previewTypeface = remember(fontFamily, fontPathRelative, fontWeight, projectDir) {
+        TextLayerRenderer.resolveTypeface(
+            content = TextLayerContent(
+                text = text.ifBlank { "Aa" },
+                fontFamily = fontFamily,
+                fontStyle = fontWeight,
+                fontPathRelativeToProject = fontPathRelative
+            ),
+            context = context,
+            projectDir = projectDir
+        )
+    }
+    val previewFontFamily = remember(previewTypeface) { FontFamily(previewTypeface) }
 
     AlertDialog(
         modifier = Modifier
             .testTag(UiTestTags.TEXT_DIALOG_ROOT)
             .fillMaxWidth(),
         onDismissRequest = { viewModel.dismissTextLayerDialog() },
-        title = { Text(text = "Text & Bubbles — Fase 17") },
+        title = {
+            Text(
+                text = androidx.compose.ui.res.stringResource(
+                    com.animation.libelulart.R.string.text_dialog_title
+                )
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -94,10 +133,40 @@ fun TextLayerEditorDialog(
                         .testTag(UiTestTags.TEXT_DIALOG_INPUT),
                     value = text,
                     onValueChange = { text = it },
-                    label = { Text("Texto") },
+                    label = {
+                        Text(
+                            androidx.compose.ui.res.stringResource(
+                                com.animation.libelulart.R.string.text_dialog_label
+                            )
+                        )
+                    },
                     minLines = 2,
                     maxLines = 4
                 )
+
+                // U-8: live sample rendered with the real Typeface (system or custom TTF).
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF151515))
+                        .border(1.dp, Color(0xFF333333), RoundedCornerShape(10.dp))
+                        .padding(12.dp)
+                        .testTag(UiTestTags.TEXT_DIALOG_FONT_PREVIEW)
+                ) {
+                    Text(
+                        text = text.ifBlank {
+                            androidx.compose.ui.res.stringResource(
+                                com.animation.libelulart.R.string.text_dialog_font_preview_placeholder
+                            )
+                        },
+                        color = Color(color),
+                        fontSize = sizeSp.coerceIn(12f, 48f).sp,
+                        fontFamily = previewFontFamily,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
                 // Font family dropdown trigger
                 Row(
@@ -111,7 +180,16 @@ fun TextLayerEditorDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Fuente: $fontFamily", color = Color.White, fontSize = 14.sp)
+                    Text(
+                        text = if (fontPathRelative != null) {
+                            "Fuente: ${fontPathRelative!!.substringAfterLast('/')} (TTF)"
+                        } else {
+                            "Fuente: $fontFamily"
+                        },
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontFamily = previewFontFamily
+                    )
                     Text("▾", color = Color.White)
                 }
 
@@ -120,6 +198,7 @@ fun TextLayerEditorDialog(
                         current = fontFamily,
                         onSelect = {
                             fontFamily = it
+                            fontPathRelative = null
                             showFontFamilyPicker = false
                         },
                         onImportFont = {
@@ -205,7 +284,8 @@ fun TextLayerEditorDialog(
                         sizeSp = sizeSp,
                         color = color,
                         align = align,
-                        backgroundBubble = bubble
+                        backgroundBubble = bubble,
+                        fontPathRelativeToProject = fontPathRelative
                     )
                     if (viewModel.getCurrentLayer()?.textContent == null) {
                         viewModel.addTextLayer(content)
@@ -214,13 +294,25 @@ fun TextLayerEditorDialog(
                     }
                     viewModel.dismissTextLayerDialog()
                 }
-            ) { Text("Aplicar") }
+            ) {
+                Text(
+                    androidx.compose.ui.res.stringResource(
+                        com.animation.libelulart.R.string.editor_apply
+                    )
+                )
+            }
         },
         dismissButton = {
             TextButton(
                 modifier = Modifier.testTag(UiTestTags.TEXT_DIALOG_CANCEL),
                 onClick = { viewModel.dismissTextLayerDialog() }
-            ) { Text("Cancelar") }
+            ) {
+                Text(
+                    androidx.compose.ui.res.stringResource(
+                        com.animation.libelulart.R.string.editor_cancel
+                    )
+                )
+            }
         }
     )
 }
@@ -286,6 +378,14 @@ private fun FontFamilyPickerSheet(
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         items(families) { family ->
+            val tf = remember(family) {
+                when (family) {
+                    "serif" -> Typeface.SERIF
+                    "monospace" -> Typeface.MONOSPACE
+                    "cursive" -> Typeface.create("cursive", Typeface.NORMAL)
+                    else -> Typeface.SANS_SERIF
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -294,7 +394,13 @@ private fun FontFamilyPickerSheet(
                     .padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(family, color = Color.White, fontSize = 14.sp)
+                // U-8: each row previews the real system Typeface.
+                Text(
+                    text = "$family — Aa",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontFamily = FontFamily(tf)
+                )
             }
         }
         item {

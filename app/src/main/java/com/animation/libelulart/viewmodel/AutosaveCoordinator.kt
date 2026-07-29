@@ -263,6 +263,25 @@ class AutosaveCoordinator(
         }
     }
 
+    /**
+     * Sprint3 E-22: list rotated autosave history for the current project.
+     */
+    fun listAutosaveHistory(): List<ProjectFileRepository.AutosaveHistoryEntry> {
+        val id = getCurrentProjectId()
+        if (id.isBlank()) return emptyList()
+        return projectRepository.listAutosaveHistory(id)
+    }
+
+    /**
+     * Sprint3 E-22: restore a history slot into the editor (slot -1 = latest).
+     */
+    fun restoreAutosaveHistorySlot(slot: Int): Boolean {
+        val id = getCurrentProjectId()
+        if (id.isBlank()) return false
+        val project = projectRepository.loadAutosaveHistorySlot(id, slot) ?: return false
+        return applyLoadedProject(id, project)
+    }
+
     private companion object {
         const val AUTOSAVE_DELAY_MS = 5000L
         const val PERIODIC_AUTOSAVE_INTERVAL_MS = 120_000L

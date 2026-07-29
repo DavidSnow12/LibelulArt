@@ -45,6 +45,34 @@ class TimelineSelectionTest {
     }
 
     @Test
+    fun boxSelection_containMode_requiresFullEnclosure() {
+        val blocks = listOf(
+            block(id = 1L, timeIndex = 0, laneIndex = 0, durationUnits = 4),
+            block(id = 2L, timeIndex = 1, laneIndex = 0, durationUnits = 1),
+            block(id = 3L, timeIndex = 5, laneIndex = 0, durationUnits = 1)
+        )
+        // Marquee covers slots 0.5..3.5 fully on lane 0 — touches 1 and fully contains 2.
+        val intersect = TimelineBoxSelection.selectBlockIds(
+            blocks = blocks,
+            slotStart = 0.5f,
+            slotEnd = 3.5f,
+            laneStart = 0f,
+            laneEnd = 1f,
+            mode = TimelineBoxSelectionMode.INTERSECT
+        )
+        val contain = TimelineBoxSelection.selectBlockIds(
+            blocks = blocks,
+            slotStart = 0.5f,
+            slotEnd = 3.5f,
+            laneStart = 0f,
+            laneEnd = 1f,
+            mode = TimelineBoxSelectionMode.CONTAIN
+        )
+        assertEquals(setOf(1L, 2L), intersect)
+        assertEquals(setOf(2L), contain)
+    }
+
+    @Test
     fun rippleMove_pushesFollowingNeighborsInSameLane() {
         val lead = block(id = 20L, timeIndex = 0, laneIndex = 0, durationUnits = 1)
         val occupied = block(id = 21L, timeIndex = 2, laneIndex = 0, durationUnits = 2)

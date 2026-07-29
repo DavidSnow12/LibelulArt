@@ -176,6 +176,54 @@ object TimelineIcons {
         }.build()
     }
 
+    val SkipPrevious: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "TimelineSkipPrevious",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.White), pathFillType = PathFillType.NonZero) {
+                moveTo(6f, 6f)
+                lineTo(8f, 6f)
+                lineTo(8f, 18f)
+                lineTo(6f, 18f)
+                close()
+            }
+            path(fill = SolidColor(Color.White), pathFillType = PathFillType.NonZero) {
+                moveTo(18f, 6f)
+                lineTo(9.5f, 12f)
+                lineTo(18f, 18f)
+                close()
+            }
+        }.build()
+    }
+
+    val SkipNext: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "TimelineSkipNext",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.White), pathFillType = PathFillType.NonZero) {
+                moveTo(16f, 6f)
+                lineTo(18f, 6f)
+                lineTo(18f, 18f)
+                lineTo(16f, 18f)
+                close()
+            }
+            path(fill = SolidColor(Color.White), pathFillType = PathFillType.NonZero) {
+                moveTo(6f, 6f)
+                lineTo(14.5f, 12f)
+                lineTo(6f, 18f)
+                close()
+            }
+        }.build()
+    }
+
     val OnionSkin: ImageVector by lazy {
         ImageVector.Builder(
             name = "TimelineOnionSkin",

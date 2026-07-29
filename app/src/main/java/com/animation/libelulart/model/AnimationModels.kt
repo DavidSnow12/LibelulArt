@@ -7,6 +7,7 @@ import android.graphics.Typeface
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import java.io.File
+import kotlin.math.abs
 
 /**
  * Represents a single stroke drawn on the canvas.
@@ -34,11 +35,49 @@ data class LayerTileSource(
     val tiles: List<LayerTileSourceEntry>
 ) : LayerSourceRef
 
+/**
+ * Per-layer blend modes (Sprint4 U-6). Mapped to Android [android.graphics.BlendMode]
+ * (minSdk 29) for compositor + live canvas parity with Photoshop/Procreate sets.
+ */
 enum class LayerBlendMode {
     NORMAL,
     MULTIPLY,
     SCREEN,
-    ADD
+    ADD,
+    OVERLAY,
+    DARKEN,
+    LIGHTEN,
+    COLOR_DODGE,
+    COLOR_BURN,
+    HARD_LIGHT,
+    SOFT_LIGHT,
+    DIFFERENCE,
+    EXCLUSION,
+    HUE,
+    SATURATION,
+    COLOR,
+    LUMINOSITY;
+
+    val labelEs: String
+        get() = when (this) {
+            NORMAL -> "Normal"
+            MULTIPLY -> "Multi"
+            SCREEN -> "Trama"
+            ADD -> "Suma"
+            OVERLAY -> "Superp."
+            DARKEN -> "Oscur."
+            LIGHTEN -> "Aclar."
+            COLOR_DODGE -> "Sobreexp."
+            COLOR_BURN -> "Subexp."
+            HARD_LIGHT -> "Luz dura"
+            SOFT_LIGHT -> "Luz suave"
+            DIFFERENCE -> "Difer."
+            EXCLUSION -> "Excl."
+            HUE -> "Tono"
+            SATURATION -> "Satur."
+            COLOR -> "Color"
+            LUMINOSITY -> "Lumin."
+        }
 }
 
 /**
@@ -159,17 +198,34 @@ data class Layer(
     var opacity: Float = 1f,
     var isVisible: Boolean = true,
     var isLocked: Boolean = false,
+    /**
+     * Sprint5 D-15: when true, painting only affects already-opaque pixels
+     * (PorterDuff SRC_ATOP on the layer raster).
+     */
+    var isAlphaLocked: Boolean = false,
     var sourceRef: LayerSourceRef? = null,
     var blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
     var textContent: TextLayerContent? = null,
-    var filter: LayerFilter = LayerFilter.NONE
+    var filter: LayerFilter = LayerFilter.NONE,
+    /**
+     * Sprint4 U-5 / Fase 3: layer groups (folders).
+     * - [isGroupFolder] true → organizational folder (no drawing target).
+     * - [parentGroupId] non-null → this layer is nested under that folder id.
+     * - [isGroupExpanded] UI collapse state for folders (persisted).
+     */
+    var parentGroupId: Long? = null,
+    var isGroupFolder: Boolean = false,
+    var isGroupExpanded: Boolean = true
 ) {
     fun deepCopy(): Layer = copy(
         strokes = strokes.toMutableList(),
         bitmap = bitmap?.takeIf { !it.isRecycled }?.copy(Bitmap.Config.ARGB_8888, true),
         raster = raster?.deepCopy(),
         textContent = textContent,
-        filter = filter
+        filter = filter,
+        parentGroupId = parentGroupId,
+        isGroupFolder = isGroupFolder,
+        isGroupExpanded = isGroupExpanded
     )
 }
 
@@ -220,7 +276,12 @@ data class TimelineBlock(
     var zOrder: Int = 0,
     var frame: Frame = Frame(),
     var isAudio: Boolean = false,
-    var audioClipId: Long? = null
+    var audioClipId: Long? = null,
+    /**
+     * Sprint2 T-10: optional color label for the block chip in the timeline
+     * (0 = use default palette by type).
+     */
+    var labelColor: Int = 0
 )
 
 /**
@@ -233,7 +294,12 @@ data class Scene(
     val markers: MutableList<TimelineMarker> = mutableListOf(),
     val audioClips: MutableList<AudioClip> = mutableListOf(),
     /** Fase 9: cinematic camera keyframes (empty = identity / full stage). */
-    val cameraKeyframes: MutableList<CameraKeyframe> = mutableListOf()
+    val cameraKeyframes: MutableList<CameraKeyframe> = mutableListOf(),
+    /**
+     * Sprint2 T-5: onion-skin settings scoped per scene (legacy projects
+     * without the field load as defaults via repository migration).
+     */
+    var onionSkinSettings: OnionSkinSettings = OnionSkinSettings()
 )
 
 data class TimelineMarker(
@@ -244,12 +310,50 @@ data class TimelineMarker(
 )
 
 /**
- * A single camera pose on the timeline (Fase 9).
+ * How the camera interpolates from this key to the next (Dreams-like).
+ * Controls the segment starting at this keyframe.
+ */
+enum class CameraInterpolation {
+    /** Ease-in/out (smoothstep) — default natural camera move. */
+    SMOOTH,
+    /** Constant speed between keys. */
+    LINEAR,
+    /** Cut / hold: stay on this pose until the next key, then jump. */
+    HOLD,
+    /** Slow start, accelerate into the next key. */
+    EASE_IN,
+    /** Fast start, decelerate into the next key. */
+    EASE_OUT,
+    /**
+     * Sprint T-6: custom cubic Bézier unit curve using
+     * [CameraKeyframe.easeX1]/[CameraKeyframe.easeY1]/[CameraKeyframe.easeX2]/[CameraKeyframe.easeY2]
+     * (CSS `cubic-bezier` semantics).
+     */
+    BEZIER;
+
+    companion object {
+        fun fromStorage(raw: String?): CameraInterpolation {
+            if (raw.isNullOrBlank()) return SMOOTH
+            return entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: SMOOTH
+        }
+    }
+}
+
+/**
+ * A single camera pose on the timeline (Fase 9 / Dreams-like camera v2).
  *
- * [panX]/[panY] are stage-pixel offsets of the camera center from the stage
- * center (positive X = camera looks right / content shifts left).
- * [zoom] is 1f for full stage; >1 zooms in; <1 zooms out.
- * [rotationDeg] is clockwise degrees around the stage center.
+ * The camera is modelled as a **framing window** over the stage, like
+ * Procreate Dreams 2: the window's centre is at the stage centre plus
+ * [panX]/[panY], its size is the stage divided by [zoom], and it is
+ * rotated clockwise by [rotationDeg] degrees around its own centre
+ * before being mapped to the output frame.
+ *
+ * Gesture convention (Dreams "Perform"): dragging the finger to the right
+ * moves the framing window to the right (positive panX), so the artist
+ * "drags the content" follow-the-finger without an inverted mental model.
+ *
+ * [zoom] is 1f for full stage; >1 zooms in (window smaller); <1 zooms out.
+ * [interpolation] is the curve used from this key toward the next one.
  */
 data class CameraKeyframe(
     val id: Long = System.nanoTime(),
@@ -257,11 +361,31 @@ data class CameraKeyframe(
     var panX: Float = 0f,
     var panY: Float = 0f,
     var zoom: Float = 1f,
-    var rotationDeg: Float = 0f
+    var rotationDeg: Float = 0f,
+    var interpolation: CameraInterpolation = CameraInterpolation.SMOOTH,
+    /**
+     * T-6: cubic-bezier control points for [CameraInterpolation.BEZIER]
+     * (and for any axis override set to BEZIER). Defaults match CSS `ease-in-out`.
+     */
+    var easeX1: Float = 0.42f,
+    var easeY1: Float = 0f,
+    var easeX2: Float = 0.58f,
+    var easeY2: Float = 1f,
+    /**
+     * T-6: optional per-axis curve overrides. `null` inherits [interpolation].
+     * Pan always uses [interpolation]; zoom/rotation may diverge (e.g. smooth pan + hold zoom).
+     */
+    var zoomInterpolation: CameraInterpolation? = null,
+    var rotationInterpolation: CameraInterpolation? = null
 )
 
 /**
- * Interpolated camera sample at a given frame index (Fase 9).
+ * Interpolated camera sample at a given frame index.
+ *
+ * [isIdentity] uses an epsilon tolerance rather than exact equality so a
+ * sub-pixel lerp (e.g. panX = 1e-7) doesn't accidentally trigger the
+ * camera path — that was the cause of the previous "tentative clipping"
+ * during scrubbing.
  */
 data class CameraSample(
     val panX: Float = 0f,
@@ -270,8 +394,14 @@ data class CameraSample(
     val rotationDeg: Float = 0f
 ) {
     val isIdentity: Boolean
-        get() = panX == 0f && panY == 0f &&
-            zoom == 1f && rotationDeg == 0f
+        get() = abs(panX) < EPS &&
+            abs(panY) < EPS &&
+            abs(zoom - 1f) < EPS &&
+            abs(rotationDeg) < EPS
+
+    private companion object {
+        private const val EPS = 1e-4f
+    }
 }
 
 /**
@@ -301,7 +431,11 @@ data class AudioClip(
     var loop: Boolean = false,
     var durationMs: Long = 0L,
     var peakSamples: FloatArray = FloatArray(0),
-    var peakSamplesHigh: FloatArray = FloatArray(0)
+    var peakSamplesHigh: FloatArray = FloatArray(0),
+    /** Sprint3 E-16: fade-in milliseconds at clip start (0 = none / export default). */
+    var fadeInMs: Long = 0L,
+    /** Sprint3 E-16: fade-out milliseconds at clip end. */
+    var fadeOutMs: Long = 0L
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -316,7 +450,9 @@ data class AudioClip(
             loop == other.loop &&
             durationMs == other.durationMs &&
             peakSamples.contentEquals(other.peakSamples) &&
-            peakSamplesHigh.contentEquals(other.peakSamplesHigh)
+            peakSamplesHigh.contentEquals(other.peakSamplesHigh) &&
+            fadeInMs == other.fadeInMs &&
+            fadeOutMs == other.fadeOutMs
     }
 
     override fun hashCode(): Int {
@@ -331,9 +467,23 @@ data class AudioClip(
         result = 31 * result + durationMs.hashCode()
         result = 31 * result + peakSamples.contentHashCode()
         result = 31 * result + peakSamplesHigh.contentHashCode()
+        result = 31 * result + fadeInMs.hashCode()
+        result = 31 * result + fadeOutMs.hashCode()
         return result
     }
 }
+
+/**
+ * Sprint3 E-24: creator / rights metadata embedded in exports (XMP/JSON sidecars).
+ */
+data class ProjectMetadata(
+    var title: String = "",
+    var author: String = "",
+    var license: String = "",
+    var description: String = "",
+    var copyright: String = "",
+    var software: String = "LibelulArt"
+)
 
 /**
  * Represents the entire animation project.
@@ -354,7 +504,9 @@ data class AnimationProject(
     var brushSettings: BrushSettings = BrushSettings(),
     var penToolSettings: BrushSettings = brushSettings.copy(tool = DrawingTool.PEN),
     var brushToolSettings: BrushSettings = brushSettings.copy(tool = DrawingTool.BRUSH),
-    var eraserToolSettings: BrushSettings = brushSettings.copy(tool = DrawingTool.ERASER)
+    var eraserToolSettings: BrushSettings = brushSettings.copy(tool = DrawingTool.ERASER),
+    /** Sprint3 E-24 */
+    var metadata: ProjectMetadata = ProjectMetadata()
 )
 
 /**
@@ -364,9 +516,28 @@ enum class DrawingTool {
     PEN,
     BRUSH,
     ERASER,
+    /** Sprint5 D-14: finger-smudge / blur-push along stroke. */
+    SMUDGE,
     FILL,
+    /** Sprint5 D-17: flood-select by color into floating selection. */
+    MAGIC_WAND,
     LASSO,
     TRANSFORM
+}
+
+/** Sprint5 D-16: how a new lasso / wand path combines with an existing selection. */
+enum class SelectionCombineMode(val labelEs: String) {
+    REPLACE("Nuevo"),
+    ADD("Sumar"),
+    SUBTRACT("Restar"),
+    INTERSECT("Intersección")
+}
+
+/** Sprint5 D-18: fill tool paint style. */
+enum class FillStyle(val labelEs: String) {
+    SOLID("Sólido"),
+    LINEAR_GRADIENT("Lineal"),
+    RADIAL_GRADIENT("Radial")
 }
 
 enum class BrushShape {
@@ -376,6 +547,16 @@ enum class BrushShape {
     MARKER,
     PENCIL,
     AIRBRUSH
+}
+
+/**
+ * Sprint1 D-3: geometric lasso variants. FREEHAND is the legacy free-draw path.
+ */
+enum class LassoShape {
+    FREEHAND,
+    RECTANGLE,
+    ELLIPSE,
+    POLYGON
 }
 
 /**
@@ -393,8 +574,106 @@ data class BrushSettings(
     var shape: BrushShape = BrushShape.ROUND,
     var spacing: Float = 0f,
     var customTexturePath: String? = null,
+    /**
+     * Legacy size/pressure curve control point. Kept for schema v1 presets;
+     * also seeds [sizeCurveX]/[sizeCurveY] when those are missing on load.
+     */
     var pressureCurveX: Float = 0.5f,
-    var pressureCurveY: Float = 0.5f
+    var pressureCurveY: Float = 0.5f,
+    // Sprint5 D-8: multi-channel dynamics (default mirrors pressure curve).
+    var sizeCurveX: Float = 0.5f,
+    var sizeCurveY: Float = 0.5f,
+    var opacityCurveX: Float = 0.5f,
+    var opacityCurveY: Float = 0.5f,
+    var flowCurveX: Float = 0.5f,
+    var flowCurveY: Float = 0.5f,
+    var scatterCurveX: Float = 0.5f,
+    var scatterCurveY: Float = 0.5f,
+    var rotationCurveX: Float = 0.5f,
+    var rotationCurveY: Float = 0.5f,
+    /** Sprint5 D-9: 0 = off, 1 = strong size response to stroke velocity. */
+    var velocitySizeAmount: Float = 0f,
+    /** Sprint5 D-10: 0 = off, 1 = strong size response to stylus tilt. */
+    var tiltSizeAmount: Float = 0f,
+    /** Sprint5 D-13: scatter amplitude 0..1 (position jitter along stamp). */
+    var scatterAmount: Float = 0f,
+    /** Sprint5 D-13: size jitter 0..1 (±% of stamp size). */
+    var sizeJitter: Float = 0f,
+    /** Sprint5 D-13: rotation jitter 0..1 (±π at full). */
+    var rotationJitter: Float = 0f,
+    /** Sprint5 D-13: stamps deposited per spacing step (1..8). */
+    var stampCount: Int = 1,
+    /**
+     * Sprint5 D-34: dual-brush second stamp strength 0..1 (0 = off).
+     * Second stamp is smaller/softer and offset by scatter.
+     */
+    var dualBrushAmount: Float = 0f,
+    /**
+     * Sprint5 D-33: wet-edge softness 0..1 (extra soft radial halo on stamps).
+     */
+    var wetEdge: Float = 0f,
+    /**
+     * Sprint5 D-28: when true with PEN, taps place editable Bézier nodes
+     * (commit stamps the curve).
+     */
+    var bezierPenMode: Boolean = false,
+    /**
+     * Sprint5 D-32: extra Catmull-Rom densify + RDP on stroke samples 0..1.
+     */
+    var pathSmoothAmount: Float = 0f,
+    /** Sprint5 D-12: hue jitter 0..1 (±180° at full). */
+    var hueJitter: Float = 0f,
+    /** Sprint5 D-12: saturation jitter 0..1. */
+    var satJitter: Float = 0f,
+    /** Sprint5 D-12: luminance/value jitter 0..1. */
+    var lumJitter: Float = 0f,
+    /**
+     * Sprint5 D-11: blend applied to stamps of this stroke (not the layer).
+     * [LayerBlendMode.NORMAL] is plain SRC_OVER.
+     */
+    var strokeBlendMode: LayerBlendMode = LayerBlendMode.NORMAL,
+    /**
+     * Sprint5 D-14: smudge pick-up strength 0..1 (how much of the sampled
+     * paint is re-deposited along the stroke).
+     */
+    var smudgeStrength: Float = 0.55f,
+    /**
+     * Sprint1 D-2: flood-fill tolerance in 0..255 (color distance). Default
+     * 30 preserves the previous hard-coded behaviour. 0 = exact-match only,
+     * 255 = fill everything regardless of source. Exposed in `BrushTuningPanel`
+     * (only relevant when [tool] == [DrawingTool.FILL]) and serialized
+     * alongside the rest of the preset so each preset can carry its own fill
+     * feel. Persisted in `ProjectFileRepository` with a default fallback
+     * (legacy projects without the field decode as 30).
+     */
+    var fillTolerance: Int = 30,
+    /**
+     * Sprint1 D-7: when true, flood-fill samples the merged visible stack
+     * (layers below + current + above) for color matching, but writes only
+     * into the active layer. Default false preserves current-layer-only fill.
+     */
+    var fillSampleMerged: Boolean = false,
+    /**
+     * Sprint1 D-7: when true, flood-fill expands diagonally (8-connected).
+     * Default false keeps the historical 4-connected scanline behaviour.
+     */
+    var fillEightConnected: Boolean = false,
+    /**
+     * Sprint1 D-5: eraser edge hardness in 0..1. 1 = hard DST_OUT edge
+     * (legacy CLEAR feel), 0 = fully soft radial falloff. Intermediate values
+     * blend soft stamps with partial alpha flow from [opacity].
+     */
+    var eraserHardness: Float = 1f,
+    /**
+     * Sprint1 D-3: active lasso geometry when [tool] == [DrawingTool.LASSO].
+     */
+    var lassoShape: LassoShape = LassoShape.FREEHAND,
+    /** Sprint5 D-16: lasso/wand combine mode with existing selection. */
+    var selectionCombineMode: SelectionCombineMode = SelectionCombineMode.REPLACE,
+    /** Sprint5 D-18: solid flood fill vs drag gradient. */
+    var fillStyle: FillStyle = FillStyle.SOLID,
+    /** Sprint5 D-18: second color for gradients (start = [color]). */
+    var gradientColorEnd: Int = android.graphics.Color.WHITE
 )
 
 /**
@@ -407,7 +686,27 @@ data class OnionSkinSettings(
     var previousOpacity: Float = 0.3f,
     var nextOpacity: Float = 0.2f,
     var previousColor: Int = Color(0xFFFF6B8A).toArgb(), // pinkish-red
-    var nextColor: Int = Color(0xFF6BCB77).toArgb()      // green
+    var nextColor: Int = Color(0xFF6BCB77).toArgb(),      // green
+    /**
+     * When false, the Dreams-like camera silhouette (dim outside the framing
+     * window) is hidden so onion skins are not visually mixed with camera moves.
+     */
+    var showCameraSilhouette: Boolean = true,
+    /**
+     * Sprint2 T-5: when true, onion skins are drawn above the current layer
+     * (always-on-top pose reference). Default false preserves legacy underlay.
+     */
+    var alwaysOnTop: Boolean = false,
+    /**
+     * Sprint2 T-5: when true, tint onion skins toward matching line colours
+     * instead of solid previous/next tints (lighter wash).
+     */
+    var colorMatchLine: Boolean = false,
+    /**
+     * Sprint2 T-18: when true, onion walks previous/next **key cels**
+     * (distinct drawing blocks) instead of consecutive time slots.
+     */
+    var keyframesOnly: Boolean = false
 )
 
 const val DEFAULT_CANVAS_COLOR: Int = 0xFFFFFFFF.toInt()

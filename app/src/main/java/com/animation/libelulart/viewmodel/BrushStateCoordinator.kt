@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.animation.libelulart.data.brush.ImportResult
+import com.animation.libelulart.data.brush.BrushLibraryPreferences
 import com.animation.libelulart.data.brush.BrushPresetRepository
 import com.animation.libelulart.data.brush.BrushPreviewKind
 import com.animation.libelulart.data.brush.BrushPreviewSpec
@@ -22,11 +23,14 @@ import com.animation.libelulart.data.brush.BrushTextureStorage
 import com.animation.libelulart.data.brush.BrushTextureThumbnailStorage
 import com.animation.libelulart.model.BrushPreset
 import com.animation.libelulart.model.BrushBrowserCategory
+import com.animation.libelulart.model.BrushBrowserSortMode
 import com.animation.libelulart.model.BrushShape
 import com.animation.libelulart.model.BrushSettings
 import com.animation.libelulart.model.BrushTextureEntry
 import com.animation.libelulart.model.browserCategory
+import com.animation.libelulart.model.favoriteKey
 import com.animation.libelulart.model.DrawingTool
+import com.animation.libelulart.model.LayerBlendMode
 import com.animation.libelulart.model.AnimationProject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +38,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
+import kotlin.math.roundToInt
 import java.util.Date
 import java.util.Locale
 
@@ -49,6 +54,7 @@ class BrushStateCoordinator(
     private val brushTextureCatalog = BrushTextureCatalog(application.applicationContext)
     private val brushTextureStorage = BrushTextureStorage(application.applicationContext)
     private val brushTextureThumbnailStorage = BrushTextureThumbnailStorage(application.applicationContext)
+    private val brushLibraryPreferences = BrushLibraryPreferences(application.applicationContext)
 
     var brushSettings by mutableStateOf(BrushSettings())
         internal set
@@ -67,6 +73,19 @@ class BrushStateCoordinator(
     var isBrushLibraryCompactLayout by mutableStateOf(false)
         internal set
     var showLivePreviewInTuningPanel by mutableStateOf(true)
+        internal set
+    /** U-9: free-text search in brush library. */
+    var brushBrowserQuery by mutableStateOf("")
+        internal set
+    /** U-9: optional tag chip filter (exact match against derived tags). */
+    var brushBrowserActiveTag by mutableStateOf<String?>(null)
+        internal set
+    /** U-9: show only starred items. */
+    var brushBrowserFavoritesOnly by mutableStateOf(false)
+        internal set
+    var brushBrowserSortMode by mutableStateOf(brushLibraryPreferences.loadSortMode())
+        internal set
+    var brushFavoriteKeys by mutableStateOf(brushLibraryPreferences.loadFavoriteKeys())
         internal set
     val activeBrushPreviewSpec: BrushPreviewSpec
         get() = BrushPreviewSpec.fromPreset(
@@ -217,7 +236,7 @@ class BrushStateCoordinator(
 
     fun normalizePersistentBrushTool(tool: DrawingTool): DrawingTool {
         return when (tool) {
-            DrawingTool.BRUSH -> DrawingTool.BRUSH
+            DrawingTool.BRUSH, DrawingTool.SMUDGE -> DrawingTool.BRUSH
             DrawingTool.ERASER -> DrawingTool.ERASER
             else -> DrawingTool.PEN
         }
@@ -225,7 +244,7 @@ class BrushStateCoordinator(
 
     fun settingsForTool(tool: DrawingTool): BrushSettings {
         return when (tool) {
-            DrawingTool.BRUSH -> getCurrentProject().brushToolSettings
+            DrawingTool.BRUSH, DrawingTool.SMUDGE -> getCurrentProject().brushToolSettings
             DrawingTool.ERASER -> getCurrentProject().eraserToolSettings
             else -> getCurrentProject().penToolSettings
         }
@@ -235,14 +254,18 @@ class BrushStateCoordinator(
         tool: DrawingTool,
         settings: BrushSettings
     ) {
-        val normalizedTool = normalizePersistentBrushTool(tool)
+        val storageTool = normalizePersistentBrushTool(tool)
+        // Keep live tool identity (SMUDGE) on the settings object while
+        // persisting size/opacity knobs into the brush/pen/eraser buckets.
         val normalized = normalizeBrushDefaults(
-            settings.copy(tool = normalizedTool)
+            settings.copy(tool = tool)
         )
-        val nextProject = when (normalizedTool) {
+        val nextProject = when (storageTool) {
             DrawingTool.BRUSH -> getCurrentProject().copy(
-                brushSettings = if (currentTool == DrawingTool.BRUSH) normalized else getCurrentProject().brushSettings,
-                brushToolSettings = normalized
+                brushSettings = if (
+                    currentTool == DrawingTool.BRUSH || currentTool == DrawingTool.SMUDGE
+                ) normalized else getCurrentProject().brushSettings,
+                brushToolSettings = normalized.copy(tool = DrawingTool.BRUSH)
             )
 
             DrawingTool.ERASER -> getCurrentProject().copy(
@@ -333,8 +356,14 @@ class BrushStateCoordinator(
     }
 
     fun buildDefaultPresetName(tool: DrawingTool): String {
-        val safeTool = if (tool == DrawingTool.BRUSH) DrawingTool.BRUSH else DrawingTool.PEN
-        val toolLabel = if (safeTool == DrawingTool.BRUSH) "Brush" else "Pen"
+        // BUG-BR.7: route through the shared normalizer so an Eraser preset
+        // gets "Eraser" in its suggested name instead of being collapsed to Pen.
+        val safeTool = BrushPreset.normalizePersistableTool(tool)
+        val toolLabel = when (safeTool) {
+            DrawingTool.BRUSH -> "Brush"
+            DrawingTool.ERASER -> "Eraser"
+            else -> "Pen"
+        }
         val shapeLabel = brushSettings.shape.name
             .lowercase(Locale.ROOT)
             .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
@@ -347,13 +376,15 @@ class BrushStateCoordinator(
             DrawingTool.BRUSH -> DrawingTool.BRUSH
             DrawingTool.PEN -> DrawingTool.PEN
             DrawingTool.ERASER -> DrawingTool.ERASER
+            DrawingTool.SMUDGE -> DrawingTool.SMUDGE
             else -> tool
         }
         val previousBrushTool = currentTool
         if (
             previousBrushTool == DrawingTool.PEN ||
             previousBrushTool == DrawingTool.BRUSH ||
-            previousBrushTool == DrawingTool.ERASER
+            previousBrushTool == DrawingTool.ERASER ||
+            previousBrushTool == DrawingTool.SMUDGE
         ) {
             persistToolSettings(previousBrushTool, brushSettings.copy(tool = previousBrushTool))
         }
@@ -361,7 +392,8 @@ class BrushStateCoordinator(
         if (
             normalizedTool == DrawingTool.PEN ||
             normalizedTool == DrawingTool.BRUSH ||
-            normalizedTool == DrawingTool.ERASER
+            normalizedTool == DrawingTool.ERASER ||
+            normalizedTool == DrawingTool.SMUDGE
         ) {
             val toolSettings = settingsForTool(normalizedTool).copy(tool = normalizedTool)
             brushSettings = normalizeBrushDefaults(toolSettings)
@@ -371,6 +403,14 @@ class BrushStateCoordinator(
         }
         refreshBrushBrowserCategories()
         scheduleAutosave()
+    }
+
+    fun setStrokeBlendMode(mode: LayerBlendMode) {
+        updateCurrentToolSettings { it.copy(strokeBlendMode = mode) }
+    }
+
+    fun updateSmudgeStrength(value: Float) {
+        updateCurrentToolSettings { it.copy(smudgeStrength = value.coerceIn(0.05f, 1f)) }
     }
 
     fun getSuggestedBrushPresetName(): String {
@@ -414,9 +454,11 @@ class BrushStateCoordinator(
     }
 
     fun saveCurrentAsPreset(name: String) {
+        // BUG-BR.7: use the shared normalizer so ERASER survives a save roundtrip
+        // (previously this branched to BRUSH or PEN and silently lost the eraser).
         val preset = BrushPreset.fromSettings(
             name = name.trim().ifBlank { buildDefaultPresetName(currentTool) },
-            settings = brushSettings.copy(tool = if (currentTool == DrawingTool.BRUSH) DrawingTool.BRUSH else DrawingTool.PEN)
+            settings = brushSettings
         )
         brushPresets = brushPresetRepository.savePreset(preset)
         refreshBrushPresetThumbnails()
@@ -704,6 +746,44 @@ class BrushStateCoordinator(
         }
     }
 
+    fun updateBrushBrowserQuery(query: String) {
+        brushBrowserQuery = query
+    }
+
+    fun selectBrushBrowserTag(tag: String?) {
+        brushBrowserActiveTag = tag?.takeIf { it.isNotBlank() }
+    }
+
+    fun toggleBrushBrowserFavoritesOnly() {
+        brushBrowserFavoritesOnly = !brushBrowserFavoritesOnly
+    }
+
+    fun setBrushBrowserSortMode(mode: BrushBrowserSortMode) {
+        if (brushBrowserSortMode == mode) return
+        brushBrowserSortMode = mode
+        brushLibraryPreferences.saveSortMode(mode)
+    }
+
+    fun isBrushFavorite(key: String): Boolean = key in brushFavoriteKeys
+
+    fun toggleBrushFavorite(key: String) {
+        val next = if (key in brushFavoriteKeys) {
+            brushFavoriteKeys - key
+        } else {
+            brushFavoriteKeys + key
+        }
+        brushFavoriteKeys = next
+        brushLibraryPreferences.saveFavoriteKeys(next)
+    }
+
+    fun togglePresetFavorite(preset: BrushPreset) {
+        toggleBrushFavorite(preset.favoriteKey())
+    }
+
+    fun toggleTextureFavorite(entry: BrushTextureEntry) {
+        toggleBrushFavorite(entry.favoriteKey())
+    }
+
     fun updateBrushLibraryCompactLayout(isCompact: Boolean) {
         isBrushLibraryCompactLayout = isCompact
     }
@@ -792,8 +872,135 @@ class BrushStateCoordinator(
         updateCurrentToolSettings { it.copy(spacing = snapped.coerceIn(0f, 1f)) }
     }
 
+    /**
+     * Sprint1 D-2: flood-fill tolerance setter. Stored on `BrushSettings`
+     * (0..255 color distance). Persisted as part of the preset via the
+     * existing `updateCurrentToolSettings` path so undo/redo and brush
+     * preset save/load round-trip the new field for free.
+     */
+    fun setBrushFillTolerance(tolerance: Int) {
+        updateCurrentToolSettings {
+            it.copy(fillTolerance = tolerance.coerceIn(0, 255))
+        }
+    }
+
+    /** Sprint1 D-7: sample merged layers when flood-filling. */
+    fun setFillSampleMerged(enabled: Boolean) {
+        updateCurrentToolSettings { it.copy(fillSampleMerged = enabled) }
+    }
+
+    /** Sprint1 D-7: 8-connected flood fill vs 4-connected. */
+    fun setFillEightConnected(enabled: Boolean) {
+        updateCurrentToolSettings { it.copy(fillEightConnected = enabled) }
+    }
+
+    /** Sprint1 D-5: eraser edge hardness 0..1 (soft → hard). */
+    fun setEraserHardness(hardness: Float) {
+        updateCurrentToolSettings {
+            it.copy(eraserHardness = hardness.coerceIn(0f, 1f))
+        }
+    }
+
+    /** Sprint1 D-3: lasso geometry freehand / rect / ellipse / polygon. */
+    fun setLassoShape(shape: com.animation.libelulart.model.LassoShape) {
+        updateCurrentToolSettings { it.copy(lassoShape = shape) }
+    }
+
     fun updatePressureCurve(x: Float, y: Float) {
-        updateCurrentToolSettings { it.copy(pressureCurveX = x.coerceIn(0f, 1f), pressureCurveY = y.coerceIn(0f, 1f)) }
+        updateCurrentToolSettings {
+            it.copy(
+                pressureCurveX = x.coerceIn(0f, 1f),
+                pressureCurveY = y.coerceIn(0f, 1f),
+                // Keep size channel in sync with legacy pressure curve editor.
+                sizeCurveX = x.coerceIn(0f, 1f),
+                sizeCurveY = y.coerceIn(0f, 1f)
+            )
+        }
+    }
+
+    fun updateDynamicsCurve(channel: com.animation.libelulart.model.DynamicsChannel, x: Float, y: Float) {
+        val cx = x.coerceIn(0f, 1f)
+        val cy = y.coerceIn(0f, 1f)
+        updateCurrentToolSettings { s ->
+            when (channel) {
+                com.animation.libelulart.model.DynamicsChannel.SIZE ->
+                    s.copy(sizeCurveX = cx, sizeCurveY = cy, pressureCurveX = cx, pressureCurveY = cy)
+                com.animation.libelulart.model.DynamicsChannel.OPACITY ->
+                    s.copy(opacityCurveX = cx, opacityCurveY = cy)
+                com.animation.libelulart.model.DynamicsChannel.FLOW ->
+                    s.copy(flowCurveX = cx, flowCurveY = cy)
+                com.animation.libelulart.model.DynamicsChannel.SCATTER ->
+                    s.copy(scatterCurveX = cx, scatterCurveY = cy)
+                com.animation.libelulart.model.DynamicsChannel.ROTATION ->
+                    s.copy(rotationCurveX = cx, rotationCurveY = cy)
+            }
+        }
+    }
+
+    fun updateVelocitySizeAmount(value: Float) {
+        updateCurrentToolSettings { it.copy(velocitySizeAmount = value.coerceIn(0f, 1f)) }
+    }
+
+    fun updateTiltSizeAmount(value: Float) {
+        updateCurrentToolSettings { it.copy(tiltSizeAmount = value.coerceIn(0f, 1f)) }
+    }
+
+    fun updateScatterAmount(value: Float) {
+        updateCurrentToolSettings { it.copy(scatterAmount = value.coerceIn(0f, 1f)) }
+    }
+
+    fun updateSizeJitter(value: Float) {
+        updateCurrentToolSettings { it.copy(sizeJitter = value.coerceIn(0f, 1f)) }
+    }
+
+    fun updateRotationJitter(value: Float) {
+        updateCurrentToolSettings { it.copy(rotationJitter = value.coerceIn(0f, 1f)) }
+    }
+
+    fun updateStampCount(value: Float) {
+        // Slider 0..1 maps to count 1..8
+        val count = (1 + (value.coerceIn(0f, 1f) * 7f).roundToInt()).coerceIn(1, 8)
+        updateCurrentToolSettings { it.copy(stampCount = count) }
+    }
+
+    fun updateHueJitter(value: Float) {
+        updateCurrentToolSettings { it.copy(hueJitter = value.coerceIn(0f, 1f)) }
+    }
+
+    fun updateSatJitter(value: Float) {
+        updateCurrentToolSettings { it.copy(satJitter = value.coerceIn(0f, 1f)) }
+    }
+
+    fun updateLumJitter(value: Float) {
+        updateCurrentToolSettings { it.copy(lumJitter = value.coerceIn(0f, 1f)) }
+    }
+
+    fun updateDualBrushAmount(value: Float) {
+        updateCurrentToolSettings { it.copy(dualBrushAmount = value.coerceIn(0f, 1f)) }
+    }
+
+    fun updateWetEdge(value: Float) {
+        updateCurrentToolSettings { it.copy(wetEdge = value.coerceIn(0f, 1f)) }
+    }
+
+    fun updatePathSmoothAmount(value: Float) {
+        updateCurrentToolSettings { it.copy(pathSmoothAmount = value.coerceIn(0f, 1f)) }
+    }
+
+    fun setBezierPenMode(enabled: Boolean) {
+        updateCurrentToolSettings { it.copy(bezierPenMode = enabled) }
+    }
+
+    fun setSelectionCombineMode(mode: com.animation.libelulart.model.SelectionCombineMode) {
+        updateCurrentToolSettings { it.copy(selectionCombineMode = mode) }
+    }
+
+    fun setFillStyle(style: com.animation.libelulart.model.FillStyle) {
+        updateCurrentToolSettings { it.copy(fillStyle = style) }
+    }
+
+    fun setGradientColorEnd(color: Int) {
+        updateCurrentToolSettings { it.copy(gradientColorEnd = color) }
     }
 
     fun createPaintForCurrentTool(): Paint {
@@ -828,12 +1035,19 @@ class BrushStateCoordinator(
                     alpha = (brushOpacity * 180).toInt() // softer
                     strokeWidth = brushSize * 1.5f
                 }
-                DrawingTool.ERASER -> {
-                    color = Color.Transparent.toArgb()
-                    xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
-                    strokeWidth = brushSize * 2f
+                DrawingTool.SMUDGE -> {
+                    color = brushSettings.color
+                    alpha = (brushOpacity * 200).toInt()
+                    strokeWidth = brushSize * 1.2f
                 }
-                DrawingTool.FILL -> {
+                DrawingTool.ERASER -> {
+                    // Sprint1 D-5: DST_OUT + opacity flow (CLEAR ignored alpha).
+                    color = android.graphics.Color.BLACK
+                    xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                    strokeWidth = brushSize * 2f
+                    alpha = (brushOpacity * 255).toInt().coerceIn(1, 255)
+                }
+                DrawingTool.FILL, DrawingTool.MAGIC_WAND -> {
                     color = brushSettings.color
                     alpha = (brushOpacity * 255).toInt()
                     style = Paint.Style.FILL

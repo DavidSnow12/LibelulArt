@@ -54,6 +54,9 @@ object WorkspaceCompositor {
     private val multiplyXfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
     private val screenXfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
     private val addXfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
+    private val darkenXfermode = PorterDuffXfermode(PorterDuff.Mode.DARKEN)
+    private val lightenXfermode = PorterDuffXfermode(PorterDuff.Mode.LIGHTEN)
+    private val overlayXfermode = PorterDuffXfermode(PorterDuff.Mode.OVERLAY)
 
     /**
      * BUG-18.18: per-layer lock instances used to serialize
@@ -61,12 +64,47 @@ object WorkspaceCompositor {
      */
     private val layerLocks: MutableMap<Long, Any> = ConcurrentHashMap()
 
+    /**
+     * Sprint4 U-6: prefer [android.graphics.BlendMode] (full set on minSdk 29).
+     * Falls back to a small PorterDuff subset when BlendMode is unavailable.
+     */
+    fun applyLayerBlendMode(paint: android.graphics.Paint, blendMode: LayerBlendMode) {
+        paint.xfermode = null
+        paint.blendMode = blendModeToAndroidBlendMode(blendMode)
+    }
+
+    fun blendModeToAndroidBlendMode(blendMode: LayerBlendMode): android.graphics.BlendMode? {
+        return when (blendMode) {
+            LayerBlendMode.NORMAL -> null
+            LayerBlendMode.MULTIPLY -> android.graphics.BlendMode.MULTIPLY
+            LayerBlendMode.SCREEN -> android.graphics.BlendMode.SCREEN
+            LayerBlendMode.ADD -> android.graphics.BlendMode.PLUS
+            LayerBlendMode.OVERLAY -> android.graphics.BlendMode.OVERLAY
+            LayerBlendMode.DARKEN -> android.graphics.BlendMode.DARKEN
+            LayerBlendMode.LIGHTEN -> android.graphics.BlendMode.LIGHTEN
+            LayerBlendMode.COLOR_DODGE -> android.graphics.BlendMode.COLOR_DODGE
+            LayerBlendMode.COLOR_BURN -> android.graphics.BlendMode.COLOR_BURN
+            LayerBlendMode.HARD_LIGHT -> android.graphics.BlendMode.HARD_LIGHT
+            LayerBlendMode.SOFT_LIGHT -> android.graphics.BlendMode.SOFT_LIGHT
+            LayerBlendMode.DIFFERENCE -> android.graphics.BlendMode.DIFFERENCE
+            LayerBlendMode.EXCLUSION -> android.graphics.BlendMode.EXCLUSION
+            LayerBlendMode.HUE -> android.graphics.BlendMode.HUE
+            LayerBlendMode.SATURATION -> android.graphics.BlendMode.SATURATION
+            LayerBlendMode.COLOR -> android.graphics.BlendMode.COLOR
+            LayerBlendMode.LUMINOSITY -> android.graphics.BlendMode.LUMINOSITY
+        }
+    }
+
+    /** Legacy PorterDuff mapping (kept for callers / soft fallback). */
     fun blendModeToPorterDuffXfermode(blendMode: LayerBlendMode): PorterDuffXfermode? {
         return when (blendMode) {
             LayerBlendMode.MULTIPLY -> multiplyXfermode
             LayerBlendMode.SCREEN -> screenXfermode
             LayerBlendMode.ADD -> addXfermode
-            LayerBlendMode.NORMAL -> null
+            LayerBlendMode.DARKEN -> darkenXfermode
+            LayerBlendMode.LIGHTEN -> lightenXfermode
+            LayerBlendMode.OVERLAY -> overlayXfermode
+            else -> null
         }
     }
 
@@ -83,7 +121,8 @@ object WorkspaceCompositor {
         frame: Frame,
         project: AnimationProject
     ): Bitmap? {
-        val visibleLayers = frame.layers.filter { it.isVisible }
+        // Folders (isGroupFolder) are organizational only — never composite paint.
+        val visibleLayers = frame.layers.filter { it.isVisible && !it.isGroupFolder }
         if (visibleLayers.isEmpty()) return null
 
         val output = Bitmap.createBitmap(
@@ -98,11 +137,11 @@ object WorkspaceCompositor {
 
         visibleLayers.forEach { layer ->
             paint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255).toInt()
-            paint.xfermode = blendModeToPorterDuffXfermode(layer.blendMode)
+            applyLayerBlendMode(paint, layer.blendMode)
             paint.colorFilter = LayerFilterRenderer.colorFilterFor(layer.filter)
             hasVisibleContent = drawLayerStage(layer, project, canvas, stageRect, paint) || hasVisibleContent
             paint.colorFilter = null
-            paint.xfermode = null
+            applyLayerBlendMode(paint, LayerBlendMode.NORMAL)
             paint.alpha = 255
         }
 
@@ -128,7 +167,9 @@ object WorkspaceCompositor {
         backgroundMode: ExportBackgroundMode = ExportBackgroundMode.TRANSPARENT,
         backgroundColor: Int = DEFAULT_EXPORT_BACKGROUND_COLOR,
         outputWidth: Int = project.canvasWidth,
-        outputHeight: Int = project.canvasHeight
+        outputHeight: Int = project.canvasHeight,
+        /** Sprint3 E-11: fractional camera slot (defaults to [frameIndex]). */
+        cameraFrameSlot: Float = frameIndex.toFloat()
     ): Bitmap? {
         val output = Bitmap.createBitmap(
             outputWidth.coerceAtLeast(1),
@@ -141,7 +182,8 @@ object WorkspaceCompositor {
             project = project,
             backgroundMode = backgroundMode,
             backgroundColor = backgroundColor,
-            output = output
+            output = output,
+            cameraFrameSlot = cameraFrameSlot
         )
         if (!hasVisibleContent) {
             output.recycle()
@@ -156,7 +198,8 @@ object WorkspaceCompositor {
         project: AnimationProject,
         backgroundMode: ExportBackgroundMode = ExportBackgroundMode.TRANSPARENT,
         backgroundColor: Int = DEFAULT_EXPORT_BACKGROUND_COLOR,
-        output: Bitmap
+        output: Bitmap,
+        cameraFrameSlot: Float = frameIndex.toFloat()
     ): Boolean {
         val clearCanvas = Canvas(output)
         val compositeLayers = buildSceneCompositeLayers(scene, frameIndex, project)
@@ -174,8 +217,8 @@ object WorkspaceCompositor {
         val scaleX = outputWidth.coerceAtLeast(1).toFloat() / project.canvasWidth.coerceAtLeast(1).toFloat()
         val scaleY = outputHeight.coerceAtLeast(1).toFloat() / project.canvasHeight.coerceAtLeast(1).toFloat()
 
-        // Fase 9: sample camera; non-identity draws via offscreen then Matrix.
-        val cameraSample = CameraMath.sampleCamera(scene, frameIndex)
+        // Fase 9 / Sprint3 E-11: float-slot camera sampling for fps oversampling.
+        val cameraSample = CameraMath.sampleCamera(scene, cameraFrameSlot)
         val useCamera = !cameraSample.isIdentity
 
         val layerTarget: Bitmap
@@ -202,7 +245,7 @@ object WorkspaceCompositor {
                 return@forEach
             }
             paint.alpha = (layerRef.opacity.coerceIn(0f, 1f) * 255).toInt()
-            paint.xfermode = blendModeToPorterDuffXfermode(layerRef.blendMode)
+            applyLayerBlendMode(paint, layerRef.blendMode)
             // Fase 10: matrix filters via ColorFilter; spatial via stage snapshot.
             val spatial = layerRef.filter.isActive &&
                 LayerFilterRenderer.isSpatialFilter(layerRef.filter.type)
@@ -256,7 +299,7 @@ object WorkspaceCompositor {
     ): List<SceneCompositeLayerRef> {
         return visibleBlocksInRenderOrder(scene, frameIndex).flatMap { block ->
             block.frame.layers.mapIndexedNotNull { layerIndex, layer ->
-                if (!layer.isVisible) return@mapIndexedNotNull null
+                if (!layer.isVisible || layer.isGroupFolder) return@mapIndexedNotNull null
                 ensureLayerRaster(layer, project)
                 val raster = layer.raster ?: return@mapIndexedNotNull null
                 SceneCompositeLayerRef(
@@ -483,9 +526,22 @@ object WorkspaceCompositor {
         return raster
     }
 
+    /**
+     * Sprint3 E-21: bitmaps stay on disk until first paint/export.
+     * Prefer ARGB_8888 for drawing fidelity; decode is still deferred until
+     * [ensureLayerRaster] is called for that layer only (other scenes stay cold).
+     *
+     * Leave [BitmapFactory.Options.inMutable] false (default): [decodeTileSource]
+     * calls [TiledLayerRaster.setTileBitmap] then recycles the factory bitmap.
+     * Mutable same-size tiles are adopted by setTileBitmap, so recycling would
+     * wipe the stored tile content (round-trip pixels become transparent).
+     */
     private fun decodeBitmap(file: java.io.File): Bitmap? {
         if (!file.exists()) return null
-        return BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options())
+        val options = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeFile(file.absolutePath, options)
     }
 
     private fun prepareOutputBackground(

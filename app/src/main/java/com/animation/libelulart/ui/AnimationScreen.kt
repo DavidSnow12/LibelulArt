@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -49,12 +52,23 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.Icon
@@ -68,8 +82,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import androidx.compose.foundation.border
+import com.animation.libelulart.R
+import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.ui.canvas.DrawingCanvas
+import com.animation.libelulart.ui.canvas.VectorStrokeEditorDialog
+import com.animation.libelulart.ui.dnd.DroppedFileKind
+import com.animation.libelulart.ui.dnd.FileDropHoverBanner
+import com.animation.libelulart.ui.dnd.fileDropTarget
 import com.animation.libelulart.ui.theme.AccentPink
 import com.animation.libelulart.ui.theme.DarkBackground
 import com.animation.libelulart.ui.theme.DarkPanel
@@ -77,6 +96,7 @@ import com.animation.libelulart.ui.theme.DarkSurface
 import com.animation.libelulart.ui.theme.DarkSurfaceVariant
 import com.animation.libelulart.ui.theme.TextDimmed
 import com.animation.libelulart.ui.theme.TextPrimary
+import com.animation.libelulart.ui.timeline.CameraEaseEditorDialog
 import com.animation.libelulart.ui.timeline.Timeline
 import com.animation.libelulart.ui.toolbar.BrushSliders
 import com.animation.libelulart.ui.toolbar.TopToolbar
@@ -122,8 +142,14 @@ fun AnimationScreen(
 ) {
     var timelineHeightDp by remember { mutableStateOf(TIMELINE_DEFAULT_HEIGHT) }
     var showLayersPanel by remember { mutableStateOf(false) }
+    var isFileDropHover by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val context = LocalContext.current
+    // U-17: keyboard shortcuts (Ctrl+Z/Y, B/E/G/L/I, Space play).
+    val editorFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { editorFocusRequester.requestFocus() }
+    }
 
     // SAF launcher: opens the system document picker for audio files.
     // The picked Uri is forwarded to the AudioCoordinator which copies
@@ -132,7 +158,8 @@ fun AnimationScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
-            val displayName = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Audio"
+            val displayName = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.')
+                ?: context.getString(R.string.editor_default_audio)
             viewModel.importAudioClip(uri, displayName)
         }
     }
@@ -146,10 +173,111 @@ fun AnimationScreen(
         }
     }
 
-    Column(
+    val referenceFeedback = viewModel.referenceImageFeedback
+    LaunchedEffect(referenceFeedback) {
+        if (referenceFeedback != null) {
+            Toast.makeText(context, referenceFeedback, Toast.LENGTH_SHORT).show()
+            viewModel.clearReferenceImageFeedback()
+        }
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(DarkBackground)
+            .focusRequester(editorFocusRequester)
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                // Don't steal keys while text dialogs capture focus (they take priority).
+                if (viewModel.showTextLayerDialog) return@onPreviewKeyEvent false
+                when {
+                    event.isCtrlPressed && event.key == Key.Z -> {
+                        viewModel.undo(); true
+                    }
+                    event.isCtrlPressed && event.key == Key.Y -> {
+                        viewModel.redo(); true
+                    }
+                    !event.isCtrlPressed && event.key == Key.B -> {
+                        viewModel.selectTool(DrawingTool.BRUSH); true
+                    }
+                    !event.isCtrlPressed && event.key == Key.E -> {
+                        viewModel.selectTool(DrawingTool.ERASER); true
+                    }
+                    !event.isCtrlPressed && event.key == Key.S -> {
+                        viewModel.selectTool(DrawingTool.SMUDGE); true
+                    }
+                    !event.isCtrlPressed && event.key == Key.G -> {
+                        viewModel.selectTool(DrawingTool.FILL); true
+                    }
+                    !event.isCtrlPressed && event.key == Key.W -> {
+                        viewModel.selectTool(DrawingTool.MAGIC_WAND); true
+                    }
+                    !event.isCtrlPressed && event.key == Key.L -> {
+                        viewModel.selectTool(DrawingTool.LASSO); true
+                    }
+                    !event.isCtrlPressed && event.key == Key.I -> {
+                        viewModel.toggleEyedropper(); true
+                    }
+                    !event.isCtrlPressed && event.key == Key.Spacebar -> {
+                        viewModel.togglePlayback()
+                        true
+                    }
+                    !event.isCtrlPressed && event.key == Key.Q -> {
+                        viewModel.requestQuickRadialMenu(); true
+                    }
+                    !event.isCtrlPressed && event.key == Key.V -> {
+                        viewModel.openVectorStrokeEditor(); true
+                    }
+                    else -> false
+                }
+            }
+            .fileDropTarget(
+                acceptedKinds = setOf(
+                    DroppedFileKind.IMAGE,
+                    DroppedFileKind.AUDIO,
+                    DroppedFileKind.FONT
+                ),
+                onHoverChange = { isFileDropHover = it },
+                onDrop = { files ->
+                    var handled = false
+                    files.forEach { file ->
+                        when (file.kind) {
+                            DroppedFileKind.IMAGE -> {
+                                viewModel.importReferenceImage(file.uri)
+                                handled = true
+                            }
+                            DroppedFileKind.AUDIO -> {
+                                val name = file.displayName
+                                    ?.substringBeforeLast('.')
+                                    ?.ifBlank { null }
+                                    ?: context.getString(R.string.editor_default_audio)
+                                viewModel.importAudioClip(file.uri, name)
+                                handled = true
+                            }
+                            DroppedFileKind.FONT -> {
+                                val relative = viewModel.importCustomFont(file.uri)
+                                Toast.makeText(
+                                    context,
+                                    if (relative != null) {
+                                        context.getString(R.string.font_import_success)
+                                    } else {
+                                        context.getString(R.string.font_import_error)
+                                    },
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                handled = relative != null || handled
+                            }
+                            else -> Unit
+                        }
+                    }
+                    handled
+                }
+            )
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
     ) {
         // Top toolbar (fixed height)
         TopToolbar(
@@ -233,7 +361,7 @@ fun AnimationScreen(
                 )
             }
 
-            // Exit Camera Perform mode (only while active)
+            // Exit Camera Perform (center).
             if (viewModel.isCameraPerformMode) {
                 Box(
                     modifier = Modifier
@@ -257,7 +385,7 @@ fun AnimationScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Salir de cámara",
+                            text = stringResource(R.string.editor_exit_camera),
                             color = Color.White,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp
@@ -275,15 +403,62 @@ fun AnimationScreen(
                         .zIndex(10f),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(36.dp),
-                        strokeWidth = 3.dp,
-                        color = AccentPink
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (viewModel.isExporting && viewModel.exportProgress > 0f) {
+                            CircularProgressIndicator(
+                                progress = { viewModel.exportProgress.coerceIn(0f, 1f) },
+                                modifier = Modifier.size(48.dp),
+                                strokeWidth = 3.dp,
+                                color = AccentPink,
+                                trackColor = Color.White.copy(alpha = 0.2f)
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(36.dp),
+                                strokeWidth = 3.dp,
+                                color = AccentPink
+                            )
+                        }
+                        if (viewModel.isExporting) {
+                            val status = viewModel.exportStatus
+                            val pct = (viewModel.exportProgress * 100f).toInt().coerceIn(0, 100)
+                            Text(
+                                text = status?.let {
+                                    stringResource(R.string.editor_export_status_pct, it, pct)
+                                } ?: stringResource(R.string.editor_exporting_pct, pct),
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            androidx.compose.material3.TextButton(
+                                onClick = { viewModel.cancelExport() }
+                            ) {
+                                Text(
+                                    stringResource(R.string.editor_cancel),
+                                    color = AccentPink,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+
+    FileDropHoverBanner(
+        visible = isFileDropHover,
+        label = stringResource(R.string.file_drop_editor),
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(20f)
+            .testTag(UiTestTags.EDITOR_FILE_DROP_BANNER)
+    )
+    } // Box root (U-15 drop target)
+
     val restoreInfo = viewModel.pendingRestoreProjectInfo
     if (restoreInfo != null && !restoreInfo.isStartupRestore) {
         RestoreDialog(
@@ -306,7 +481,7 @@ fun AnimationScreen(
                 val relative = viewModel.importCustomFont(uri)
                 if (relative != null) {
                     val base = viewModel.getCurrentLayer()?.textContent
-                        ?: TextLayerContent(text = "Texto")
+                        ?: TextLayerContent(text = context.getString(R.string.editor_default_text))
                     val updated = base.copy(fontPathRelativeToProject = relative)
                     if (viewModel.getCurrentLayer()?.textContent == null) {
                         viewModel.addTextLayer(updated)
@@ -319,6 +494,51 @@ fun AnimationScreen(
                 }
             }
         )
+    }
+
+    // D-22: re-edit last vector stroke
+    if (viewModel.showVectorStrokeEditor) {
+        val stroke = viewModel.lastVectorStroke
+        if (stroke != null) {
+            VectorStrokeEditorDialog(
+                stroke = stroke,
+                onDismiss = viewModel::dismissVectorStrokeEditor,
+                onApply = { color, size, opacity ->
+                    viewModel.applyVectorStrokeEdit(color, size, opacity)
+                }
+            )
+        } else {
+            viewModel.dismissVectorStrokeEditor()
+        }
+    }
+
+    // T-6: cubic-bezier ease editor for camera keyframe segments.
+    viewModel.cameraEaseEditorKeyframeId?.let { easeId ->
+        val easeKf = viewModel.getCameraKeyframesForCurrentScene()
+            .firstOrNull { it.id == easeId }
+        if (easeKf != null) {
+            CameraEaseEditorDialog(
+                keyframe = easeKf,
+                onDismiss = viewModel::dismissCameraEaseEditor,
+                onApply = { x1, y1, x2, y2, zoomInterp, rotInterp ->
+                    viewModel.updateCameraKeyframe(
+                        keyframeId = easeId,
+                        interpolation = com.animation.libelulart.model.CameraInterpolation.BEZIER,
+                        easeX1 = x1,
+                        easeY1 = y1,
+                        easeX2 = x2,
+                        easeY2 = y2,
+                        zoomInterpolation = zoomInterp,
+                        clearZoomInterpolation = zoomInterp == null,
+                        rotationInterpolation = rotInterp,
+                        clearRotationInterpolation = rotInterp == null
+                    )
+                }
+            )
+        } else {
+            // Stale id (key deleted) — close quietly.
+            LaunchedEffect(easeId) { viewModel.dismissCameraEaseEditor() }
+        }
     }
 }
 
@@ -339,35 +559,119 @@ private fun FloatingLayersPanel(
     var isDragging by remember { mutableStateOf(false) }
     var editingLayerId by remember(viewModel.currentProjectId, layers.size) { mutableStateOf<Long?>(null) }
     var opacityLayerId by remember(viewModel.currentProjectId, layers.size) { mutableStateOf<Long?>(null) }
+    // Sprint4 U-5: multi-select layer indices (additive with long-press / checkbox mode)
+    var multiSelectMode by remember(viewModel.currentProjectId) { mutableStateOf(false) }
+    var selectedLayerIds by remember(viewModel.currentProjectId) { mutableStateOf(setOf<Long>()) }
     val thumbnailCache = remember(viewModel.currentProjectId) { mutableStateMapOf<String, androidx.compose.ui.graphics.ImageBitmap>() }
+    val hideLayerDesc = stringResource(R.string.layer_hide)
+    val showLayerDesc = stringResource(R.string.layer_show)
+    val lockLayerDesc = stringResource(R.string.layer_lock)
+    val unlockLayerDesc = stringResource(R.string.layer_unlock)
+    val filterOffLabel = stringResource(R.string.layer_filter_off)
+    val filterGrayscaleLabel = stringResource(R.string.layer_filter_grayscale)
+    val filterSatLabel = stringResource(R.string.layer_filter_saturation)
+    val filterContrastLabel = stringResource(R.string.layer_filter_contrast)
+    val filterBrightLabel = stringResource(R.string.layer_filter_brightness)
+    val filterPixelLabel = stringResource(R.string.layer_filter_pixelate)
+    val filterBlurLabel = stringResource(R.string.layer_filter_blur)
 
     Column(
         modifier = modifier
             .width(230.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xE518191B)) // Sleek dark glass background
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            // Sprint4 U-2: glass surface from Material scheme
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
             .padding(12.dp)
             .testTag(UiTestTags.LAYER_PANEL_ROOT)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "Capas",
-                color = TextPrimary,
+                text = if (multiSelectMode && selectedLayerIds.isNotEmpty()) {
+                    stringResource(R.string.editor_layers_selected, selectedLayerIds.size)
+                } else {
+                    stringResource(R.string.editor_layers)
+                },
+                color = MaterialTheme.colorScheme.onSurface,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.5.sp
             )
             Spacer(modifier = Modifier.weight(1f))
-            LayerIconButton(Icons.Default.Add, "Añadir capa", modifier = Modifier.testTag(UiTestTags.LAYER_PANEL_ADD), onClick = viewModel::addLayer)
+            LayerMiniButton(
+                text = if (multiSelectMode) "✓" else "☰",
+                modifier = Modifier.testTag(UiTestTags.LAYER_PANEL_MULTI_SELECT),
+                onClick = {
+                    multiSelectMode = !multiSelectMode
+                    if (!multiSelectMode) selectedLayerIds = emptySet()
+                }
+            )
             Spacer(modifier = Modifier.width(4.dp))
-            LayerIconButton(Icons.Default.Add, "Duplicar capa", modifier = Modifier.testTag(UiTestTags.LAYER_PANEL_DUPLICATE), onClick = viewModel::duplicateCurrentLayer)
+            // Sprint4 U-5: group selected layers into a folder
+            if (multiSelectMode && selectedLayerIds.size >= 2) {
+                LayerMiniButton(
+                    text = "📁",
+                    modifier = Modifier.testTag(UiTestTags.LAYER_PANEL_GROUP),
+                    onClick = {
+                        viewModel.groupLayers(selectedLayerIds)
+                        selectedLayerIds = emptySet()
+                        multiSelectMode = false
+                    }
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+            }
+            LayerIconButton(
+                Icons.Default.Add,
+                stringResource(R.string.layer_add),
+                modifier = Modifier.testTag(UiTestTags.LAYER_PANEL_ADD),
+                onClick = viewModel::addLayer
+            )
             Spacer(modifier = Modifier.width(4.dp))
-            LayerIconButton(Icons.Default.Close, "Eliminar capa", enabled = layers.size > 1, modifier = Modifier.testTag(UiTestTags.LAYER_PANEL_DELETE), onClick = viewModel::deleteCurrentLayer)
+            LayerIconButton(
+                Icons.Default.Add,
+                stringResource(R.string.layer_duplicate),
+                modifier = Modifier.testTag(UiTestTags.LAYER_PANEL_DUPLICATE),
+                onClick = viewModel::duplicateCurrentLayer
+            )
             Spacer(modifier = Modifier.width(4.dp))
-            LayerIconButton(Icons.Default.KeyboardArrowUp, "Mover capa arriba", enabled = viewModel.currentLayerIndex > 0, modifier = Modifier.testTag(UiTestTags.LAYER_PANEL_MOVE_UP), onClick = viewModel::moveCurrentLayerUp)
+            LayerIconButton(
+                Icons.Default.Close,
+                stringResource(R.string.layer_delete),
+                enabled = layers.size > 1,
+                modifier = Modifier.testTag(UiTestTags.LAYER_PANEL_DELETE),
+                onClick = {
+                    if (multiSelectMode && selectedLayerIds.size > 1) {
+                        // Delete multi-selected from top indices down
+                        layers.mapIndexedNotNull { i, l -> if (l.id in selectedLayerIds) i else null }
+                            .sortedDescending()
+                            .forEach { idx ->
+                                if (viewModel.getCurrentLayers().size > 1) {
+                                    viewModel.selectLayer(idx)
+                                    viewModel.deleteCurrentLayer()
+                                }
+                            }
+                        selectedLayerIds = emptySet()
+                    } else {
+                        viewModel.deleteCurrentLayer()
+                    }
+                }
+            )
             Spacer(modifier = Modifier.width(4.dp))
-            LayerIconButton(Icons.Default.KeyboardArrowDown, "Mover capa abajo", enabled = viewModel.currentLayerIndex < layers.lastIndex, modifier = Modifier.testTag(UiTestTags.LAYER_PANEL_MOVE_DOWN), onClick = viewModel::moveCurrentLayerDown)
+            LayerIconButton(
+                Icons.Default.KeyboardArrowUp,
+                stringResource(R.string.layer_move_up),
+                enabled = viewModel.currentLayerIndex > 0,
+                modifier = Modifier.testTag(UiTestTags.LAYER_PANEL_MOVE_UP),
+                onClick = viewModel::moveCurrentLayerUp
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            LayerIconButton(
+                Icons.Default.KeyboardArrowDown,
+                stringResource(R.string.layer_move_down),
+                enabled = viewModel.currentLayerIndex < layers.lastIndex,
+                modifier = Modifier.testTag(UiTestTags.LAYER_PANEL_MOVE_DOWN),
+                onClick = viewModel::moveCurrentLayerDown
+            )
             Spacer(modifier = Modifier.width(4.dp))
             LayerMiniButton(
                 text = if (compactMode) "▦" else "▤",
@@ -378,11 +682,24 @@ private fun FloatingLayersPanel(
 
         Spacer(modifier = Modifier.size(8.dp))
 
-        layers.forEachIndexed { index, layer ->
-            val isSelected = index == viewModel.currentLayerIndex
+        // Sprint4 U-5: hide children of collapsed groups in the panel list.
+        val collapsedGroupIds = layers
+            .filter { it.isGroupFolder && !it.isGroupExpanded }
+            .map { it.id }
+            .toSet()
+        val visibleLayerEntries = layers.mapIndexedNotNull { index, layer ->
+            val parent = layer.parentGroupId
+            if (parent != null && parent in collapsedGroupIds) null else index to layer
+        }
+
+        visibleLayerEntries.forEach { (index, layer) ->
+            val isActive = index == viewModel.currentLayerIndex
+            val isMultiSelected = layer.id in selectedLayerIds
+            val isSelected = if (multiSelectMode) isMultiSelected else isActive
             val isBeingDragged = isDragging && draggedLayerIndex == index
-            val showOpacity = !compactMode && opacityLayerId == layer.id
-            Column(modifier = Modifier.fillMaxWidth()) {
+            val showOpacity = !compactMode && opacityLayerId == layer.id && !layer.isGroupFolder
+            val nestPad = if (layer.parentGroupId != null) 12.dp else 0.dp
+            Column(modifier = Modifier.fillMaxWidth().padding(start = nestPad)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -472,7 +789,22 @@ private fun FloatingLayersPanel(
                             shape = RoundedCornerShape(10.dp)
                         )
                         .testTag(UiTestTags.layerRow(index))
-                        .clickable { viewModel.selectLayer(index) }
+                        .clickable {
+                            if (layer.isGroupFolder) {
+                                // Tap folder: select + toggle expand
+                                viewModel.selectLayer(index)
+                                viewModel.toggleGroupExpanded(layer.id)
+                            } else if (multiSelectMode) {
+                                selectedLayerIds = if (layer.id in selectedLayerIds) {
+                                    selectedLayerIds - layer.id
+                                } else {
+                                    selectedLayerIds + layer.id
+                                }
+                                viewModel.selectLayer(index)
+                            } else {
+                                viewModel.selectLayer(index)
+                            }
+                        }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -484,40 +816,62 @@ private fun FloatingLayersPanel(
                             .alpha(if (isSelected) 1f else 0f)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    val thumb = layer.bitmap
-                    val thumbKey = "${layer.id}_${System.identityHashCode(thumb)}_${thumb?.width ?: 0}x${thumb?.height ?: 0}"
-                    val thumbPreview = remember(thumbKey) {
-                        if (thumb != null && !thumb.isRecycled) {
-                            val targetW = if (compactMode) 48 else 64
-                            val targetH = if (compactMode) 36 else 42
-                            val scaled = Bitmap.createScaledBitmap(thumb, targetW, targetH, true)
-                            val img = scaled.asImageBitmap()
-                            thumbnailCache[thumbKey] = img
-                            img
-                        } else {
-                            null
-                        }
-                    } ?: thumbnailCache[thumbKey]
-                    Box(
-                        modifier = Modifier
-                            .size(width = if (compactMode) 28.dp else 34.dp, height = if (compactMode) 22.dp else 26.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(Color.Black.copy(alpha = 0.25f))
-                            .border(0.5.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(5.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (thumbPreview != null) {
-                            Image(
-                                bitmap = thumbPreview,
-                                contentDescription = "Preview ${layer.name}",
-                                modifier = Modifier.matchParentSize()
-                            )
-                        } else {
+                    if (layer.isGroupFolder) {
+                        // Folder affordance
+                        Box(
+                            modifier = Modifier
+                                .size(width = if (compactMode) 28.dp else 34.dp, height = if (compactMode) 22.dp else 26.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(AccentPink.copy(alpha = 0.18f))
+                                .border(0.5.dp, AccentPink.copy(alpha = 0.4f), RoundedCornerShape(5.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Text(
-                                text = if (isSelected) "❐" else "□",
-                                color = if (isSelected) AccentPink else TextDimmed,
-                                fontSize = 10.sp
+                                text = if (layer.isGroupExpanded) "▾" else "▸",
+                                color = AccentPink,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
                             )
+                        }
+                    } else {
+                        val thumb = layer.bitmap
+                        val thumbKey = "${layer.id}_${System.identityHashCode(thumb)}_${thumb?.width ?: 0}x${thumb?.height ?: 0}"
+                        val thumbPreview = remember(thumbKey) {
+                            if (thumb != null && !thumb.isRecycled) {
+                                val targetW = if (compactMode) 48 else 64
+                                val targetH = if (compactMode) 36 else 42
+                                val scaled = Bitmap.createScaledBitmap(thumb, targetW, targetH, true)
+                                val img = scaled.asImageBitmap()
+                                thumbnailCache[thumbKey] = img
+                                img
+                            } else {
+                                null
+                            }
+                        } ?: thumbnailCache[thumbKey]
+                        Box(
+                            modifier = Modifier
+                                .size(width = if (compactMode) 28.dp else 34.dp, height = if (compactMode) 22.dp else 26.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(Color.Black.copy(alpha = 0.25f))
+                                .border(0.5.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(5.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (thumbPreview != null) {
+                                Image(
+                                    bitmap = thumbPreview,
+                                    contentDescription = stringResource(
+                                        R.string.layer_preview_desc,
+                                        layer.name
+                                    ),
+                                    modifier = Modifier.matchParentSize()
+                                )
+                            } else {
+                                Text(
+                                    text = if (isSelected) "❐" else "□",
+                                    color = if (isSelected) AccentPink else TextDimmed,
+                                    fontSize = 10.sp
+                                )
+                            }
                         }
                     }
                     Spacer(modifier = Modifier.width(8.dp))
@@ -539,7 +893,7 @@ private fun FloatingLayersPanel(
                         )
                     } else {
                         Text(
-                            text = layer.name,
+                            text = if (layer.isGroupFolder) "📁 ${layer.name}" else layer.name,
                             color = if (isSelected) TextPrimary else TextPrimary.copy(alpha = 0.75f),
                             fontSize = if (compactMode) 9.sp else 10.sp,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
@@ -558,7 +912,13 @@ private fun FloatingLayersPanel(
                         modifier = Modifier
                             .size(24.dp)
                             .testTag(UiTestTags.layerVisibility(index))
-                            .semantics { contentDescription = if (layer.isVisible) "Ocultar capa" else "Mostrar capa" },
+                            .semantics {
+                                contentDescription = if (layer.isVisible) {
+                                    hideLayerDesc
+                                } else {
+                                    showLayerDesc
+                                }
+                            },
                         colors = CheckboxDefaults.colors(
                             checkedColor = AccentPink,
                             uncheckedColor = TextDimmed,
@@ -566,23 +926,40 @@ private fun FloatingLayersPanel(
                         )
                     )
                     if (!compactMode) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        LayerMiniButton(
-                            text = "α",
-                            active = showOpacity,
-                            modifier = Modifier.testTag(UiTestTags.layerOpacity(index)),
-                            onClick = {
-                                opacityLayerId = if (opacityLayerId == layer.id) null else layer.id
-                            }
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        LayerIconButton(
-                            icon = Icons.Default.Lock,
-                            description = if (layer.isLocked) "Desbloquear capa" else "Bloquear capa",
-                            active = layer.isLocked,
-                            modifier = Modifier.testTag(UiTestTags.layerLock(index)),
-                            onClick = { viewModel.toggleLayerLock(index) }
-                        )
+                        if (layer.isGroupFolder) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            LayerMiniButton(
+                                text = "↗",
+                                modifier = Modifier.testTag(UiTestTags.LAYER_PANEL_UNGROUP),
+                                onClick = { viewModel.ungroupLayer(layer.id) }
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            LayerMiniButton(
+                                text = "α",
+                                active = showOpacity,
+                                modifier = Modifier.testTag(UiTestTags.layerOpacity(index)),
+                                onClick = {
+                                    opacityLayerId = if (opacityLayerId == layer.id) null else layer.id
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            LayerIconButton(
+                                icon = Icons.Default.Lock,
+                                description = if (layer.isLocked) unlockLayerDesc else lockLayerDesc,
+                                active = layer.isLocked,
+                                modifier = Modifier.testTag(UiTestTags.layerLock(index)),
+                                onClick = { viewModel.toggleLayerLock(index) }
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            // Sprint5 D-15: alpha lock (paint only on opaque)
+                            LayerMiniButton(
+                                text = "αL",
+                                active = layer.isAlphaLocked,
+                                modifier = Modifier.testTag(UiTestTags.layerAlphaLock(index)),
+                                onClick = { viewModel.toggleLayerAlphaLock(index) }
+                            )
+                        }
                     }
                 }
                 if (showOpacity) {
@@ -601,7 +978,7 @@ private fun FloatingLayersPanel(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Opacidad",
+                                text = stringResource(R.string.editor_opacity),
                                 color = TextDimmed,
                                 fontSize = 9.sp
                             )
@@ -618,49 +995,54 @@ private fun FloatingLayersPanel(
                                 )
                             )
                             Spacer(modifier = Modifier.width(6.dp))
+                            // Sprint4 U-5: always-visible opacity tooltip %
                             Text(
                                 text = "${(layer.opacity.coerceIn(0f, 1f) * 100).roundToInt()}%",
-                                color = TextDimmed,
-                                fontSize = 9.sp
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
 
                         Spacer(modifier = Modifier.height(4.dp))
 
+                        // Sprint4 U-6: full blend-mode set (scrollable chip row)
+                        Text(
+                            text = stringResource(
+                                R.string.editor_blend_with_mode,
+                                layer.blendMode.labelEs
+                            ),
+                            color = TextDimmed,
+                            fontSize = 9.sp
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Text(
-                                text = "Mezcla",
-                                color = TextDimmed,
-                                fontSize = 9.sp
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            listOf(
-                                LayerBlendMode.NORMAL to "Normal",
-                                LayerBlendMode.MULTIPLY to "Multi",
-                                LayerBlendMode.SCREEN to "Trama",
-                                LayerBlendMode.ADD to "Suma"
-                            ).forEach { (mode, label) ->
+                            LayerBlendMode.entries.forEach { mode ->
                                 val isModeSelected = layer.blendMode == mode
                                 Box(
                                     modifier = Modifier
-                                        .weight(1f)
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(if (isModeSelected) AccentPink else Color.Transparent)
+                                        .background(
+                                            if (isModeSelected) AccentPink
+                                            else Color.White.copy(alpha = 0.06f)
+                                        )
                                         .clickable { viewModel.setLayerBlendMode(index, mode) }
-                                        .padding(vertical = 2.dp),
+                                        .padding(horizontal = 6.dp, vertical = 3.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = label,
+                                        text = mode.labelEs,
                                         color = if (isModeSelected) Color.White else TextDimmed,
                                         fontSize = 8.sp,
                                         fontWeight = if (isModeSelected) FontWeight.Bold else FontWeight.Normal
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(2.dp))
                             }
                         }
 
@@ -671,7 +1053,7 @@ private fun FloatingLayersPanel(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Filtro",
+                                text = stringResource(R.string.editor_filter),
                                 color = TextDimmed,
                                 fontSize = 9.sp
                             )
@@ -684,13 +1066,13 @@ private fun FloatingLayersPanel(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             listOf(
-                                LayerFilterType.NONE to "Off",
-                                LayerFilterType.GRAYSCALE to "B/N",
-                                LayerFilterType.SATURATION to "Sat",
-                                LayerFilterType.CONTRAST to "Con",
-                                LayerFilterType.BRIGHTNESS to "Bri",
-                                LayerFilterType.PIXELATE to "Pix",
-                                LayerFilterType.BLUR to "Blur"
+                                LayerFilterType.NONE to filterOffLabel,
+                                LayerFilterType.GRAYSCALE to filterGrayscaleLabel,
+                                LayerFilterType.SATURATION to filterSatLabel,
+                                LayerFilterType.CONTRAST to filterContrastLabel,
+                                LayerFilterType.BRIGHTNESS to filterBrightLabel,
+                                LayerFilterType.PIXELATE to filterPixelLabel,
+                                LayerFilterType.BLUR to filterBlurLabel
                             ).forEach { (type, label) ->
                                 val selected = layer.filter.type == type
                                 Box(
@@ -719,7 +1101,11 @@ private fun FloatingLayersPanel(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Amt", color = TextDimmed, fontSize = 9.sp)
+                                Text(
+                                    stringResource(R.string.editor_filter_amount),
+                                    color = TextDimmed,
+                                    fontSize = 9.sp
+                                )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 val maxAmt =
                                     if (layer.filter.type == LayerFilterType.SATURATION ||
@@ -752,12 +1138,30 @@ private fun FloatingLayersPanel(
 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "Frame ${viewModel.currentFrameIndex + 1} · ${layers.size} capas${if (isDragging) " · Reordenando" else ""}",
+                text = if (isDragging) {
+                    stringResource(
+                        R.string.editor_frame_layers_reordering,
+                        viewModel.currentFrameIndex + 1,
+                        layers.size
+                    )
+                } else {
+                    stringResource(
+                        R.string.editor_frame_layers,
+                        viewModel.currentFrameIndex + 1,
+                        layers.size
+                    )
+                },
                 color = TextDimmed,
                 fontSize = 9.sp,
                 modifier = Modifier.weight(1f)
             )
-            LayerIconButton(Icons.Default.KeyboardArrowDown, "Fusionar capa abajo", enabled = viewModel.currentLayerIndex > 0, modifier = Modifier.testTag(UiTestTags.LAYER_PANEL_MERGE_DOWN), onClick = viewModel::mergeCurrentLayerDown)
+            LayerIconButton(
+                Icons.Default.KeyboardArrowDown,
+                stringResource(R.string.layer_merge_down),
+                enabled = viewModel.currentLayerIndex > 0,
+                modifier = Modifier.testTag(UiTestTags.LAYER_PANEL_MERGE_DOWN),
+                onClick = viewModel::mergeCurrentLayerDown
+            )
         }
     }
 }

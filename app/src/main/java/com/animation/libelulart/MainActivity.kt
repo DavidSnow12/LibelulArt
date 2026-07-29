@@ -35,7 +35,20 @@ class MainActivity : ComponentActivity() {
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
         setContent {
-            LibelulArtTheme {
+            // Sprint4 U-2: observe AppSettings for real light/dark/system theme.
+            val settings = viewModel.appSettings
+            val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+            val darkTheme = when (settings.themeMode) {
+                com.animation.libelulart.data.AppSettings.ThemeMode.SYSTEM -> systemDark
+                com.animation.libelulart.data.AppSettings.ThemeMode.DARK -> true
+                com.animation.libelulart.data.AppSettings.ThemeMode.LIGHT -> false
+            }
+            LibelulArtTheme(
+                darkTheme = darkTheme,
+                dynamicColor = settings.dynamicColor,
+                highContrast = settings.highContrast,
+                fontScaleBoost = settings.fontScaleBoost
+            ) {
                 var showHome by rememberSaveable { mutableStateOf(true) }
 
                 if (showHome) {

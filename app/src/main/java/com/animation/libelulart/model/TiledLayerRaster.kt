@@ -133,11 +133,15 @@ class TiledLayerRaster(
     }
 
     fun clearPath(path: Path, bounds: RectF) {
+        // Sprint1 D-4: anti-aliased soft edge via DST_OUT (clipPath is binary
+        // and produced jaggy selection cutouts when the path was rotated/scaled).
         drawOperation(bounds) { canvas ->
-            canvas.save()
-            canvas.clipPath(path)
-            canvas.drawColor(android.graphics.Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-            canvas.restore()
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                xfermode = android.graphics.PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                color = android.graphics.Color.BLACK
+            }
+            canvas.drawPath(path, paint)
         }
     }
 

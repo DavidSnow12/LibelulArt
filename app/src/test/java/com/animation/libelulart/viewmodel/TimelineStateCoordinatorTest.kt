@@ -289,21 +289,23 @@ class TimelineStateCoordinatorTest {
 
     @Test
     fun updateTimelineOverviewScaleX_clampsToRange() {
-        coordinator.updateTimelineOverviewScaleX(0.05f)
-        assertTrue(coordinator.timelineOverviewScaleX >= 0.15f)
-        coordinator.updateTimelineOverviewScaleX(4f)
-        assertTrue(coordinator.timelineOverviewScaleX <= 2.5f)
-        // Zoom-in past base is allowed (Dreams-like)
-        coordinator.updateTimelineOverviewScaleX(1.8f)
-        assertEquals(1.8f, coordinator.timelineOverviewScaleX, 0.001f)
+        // Pro zoom: deep zoom-out floor (0.05) + extreme zoom-in ceiling (6.0).
+        coordinator.updateTimelineOverviewScaleX(0.02f)
+        assertTrue(coordinator.timelineOverviewScaleX >= 0.05f)
+        coordinator.updateTimelineOverviewScaleX(8f)
+        assertTrue(coordinator.timelineOverviewScaleX <= 6.0f)
+        // Zoom-in past base is allowed (Callipeg / Dreams 2-like)
+        coordinator.updateTimelineOverviewScaleX(3.5f)
+        assertEquals(3.5f, coordinator.timelineOverviewScaleX, 0.001f)
     }
 
     @Test
     fun updateTimelineOverviewScaleY_clampsToRange() {
+        // Pro zoom: deep zoom-out floor (0.25) + extreme zoom-in ceiling (4.0).
         coordinator.updateTimelineOverviewScaleY(0.1f)
-        assertTrue(coordinator.timelineOverviewScaleY >= 0.28f)
-        coordinator.updateTimelineOverviewScaleY(3f)
-        assertTrue(coordinator.timelineOverviewScaleY <= 2.0f)
+        assertTrue(coordinator.timelineOverviewScaleY >= 0.25f)
+        coordinator.updateTimelineOverviewScaleY(5f)
+        assertTrue(coordinator.timelineOverviewScaleY <= 4.0f)
     }
 
     @Test

@@ -4,13 +4,85 @@ import android.net.Uri
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 data class ExportResult(
     val success: Boolean,
     val outputUri: String? = null,
     val displayName: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    /**
+     * Sprint3 E-3: non-fatal issues (missing audio clips, silent decode, etc.).
+     * Empty when the export completed cleanly.
+     */
+    val warnings: List<String> = emptyList()
 )
+
+/**
+ * Sprint3 E-8: how the stage is mapped into the export frame when aspect
+ * ratios differ from the project canvas.
+ */
+enum class ExportFitMode(val label: String) {
+    /** Letterbox/pillarbox preserving aspect (default). */
+    FIT_CONTAIN("Contain"),
+    /** Fill the frame, cropping overflow. */
+    FIT_COVER("Cover"),
+    /** Stretch to fill (may distort). */
+    STRETCH("Stretch"),
+    /** Keep source pixel size; pad to even codec dims only. */
+    ORIGINAL("Original")
+}
+
+/**
+ * Sprint3 E-7: one-tap export dimension / quality recipes.
+ */
+enum class ExportQuickPreset(val label: String) {
+    ORIGINAL("Original"),
+    HD_720("720p"),
+    FULL_HD("1080p"),
+    UHD_4K("4K"),
+    INSTAGRAM_SQUARE("IG 1080²"),
+    YOUTUBE_4K60("YT 4K60"),
+    GIF_COMPACT("GIF 480"),
+    MP4_PROXY("Proxy 540")
+}
+
+/**
+ * Sprint3 E-17: color tagging for MP4 / Alpha export containers.
+ * Applied via MediaFormat KEY_COLOR_* when the codec accepts them.
+ */
+enum class ExportColorSpace(val label: String) {
+    /** Standard Rec.709 / sRGB SDR (default, maximum compatibility). */
+    SRGB("sRGB"),
+    /** Display-P3 wide gamut (tagged as BT.2020-ish where supported). */
+    DISPLAY_P3("Display-P3"),
+    /** HDR10 / BT.2100 PQ transfer (device + player dependent). */
+    BT2100_PQ("HDR PQ")
+}
+
+/**
+ * Sprint3 E-18: bitrate control strategy for MP4 / Alpha.
+ */
+enum class ExportBitrateMode(val label: String) {
+    /** Constant bitrate (stable size, less flexible quality). */
+    CBR("CBR"),
+    /** Variable bitrate (quality-oriented single pass). */
+    VBR("VBR"),
+    /**
+     * Two-pass VBR: first pass encodes to a temp file to measure size,
+     * second pass re-encodes to the destination with adjusted target bitrate.
+     */
+    TWO_PASS("2-pass")
+}
+
+/**
+ * Sprint3 E-6: pull frames one-by-one so exporters never hold the full
+ * animation in RAM. [createFrame] transfers ownership to the caller.
+ */
+interface ExportFrameProvider {
+    val frameCount: Int
+    fun createFrame(index: Int): android.graphics.Bitmap
+}
 
 enum class ExportFormat(
     val label: String,
@@ -40,6 +112,40 @@ enum class ExportFormat(
         label = "GIF",
         mimeType = "image/gif",
         extension = "gif",
+        destinationKind = ExportDestinationKind.DOCUMENT
+    ),
+    /** Sprint3 E-13: animated WebP (single file). */
+    WEBP_ANIMATED(
+        label = "WebP",
+        mimeType = "image/webp",
+        extension = "webp",
+        destinationKind = ExportDestinationKind.DOCUMENT
+    ),
+    /** Sprint3 E-14: NxM sprite sheet / atlas as PNG. */
+    SPRITE_SHEET(
+        label = "Sprite sheet",
+        mimeType = "image/png",
+        extension = "png",
+        destinationKind = ExportDestinationKind.DOCUMENT
+    ),
+    /**
+     * Sprint3 E-10: folder bundle with manifest + per-scene thumbnail +
+     * MP4 (when possible) + frame strip preview.
+     */
+    EXPORT_BUNDLE(
+        label = "Bundle",
+        mimeType = null,
+        extension = null,
+        destinationKind = ExportDestinationKind.DIRECTORY
+    ),
+    /**
+     * Sprint3 E-20: Lottie-compatible JSON (shape/text layers from project
+     * structure — not full raster Lottie).
+     */
+    LOTTIE_JSON(
+        label = "Lottie",
+        mimeType = "application/json",
+        extension = "json",
         destinationKind = ExportDestinationKind.DOCUMENT
     )
 }
@@ -84,7 +190,11 @@ data class AudioMixClip(
     val durationMs: Long,
     val volume: Float,
     val muted: Boolean,
-    val loop: Boolean
+    val loop: Boolean,
+    /** Sprint3 E-16: linear fade-in length (ms) applied at clip start. */
+    val fadeInMs: Long = 0L,
+    /** Sprint3 E-16: linear fade-out length (ms) applied at clip end. */
+    val fadeOutMs: Long = 0L
 )
 
 sealed interface ExportDestination {
@@ -115,7 +225,35 @@ data class PendingExportRequest(
     val outputWidth: Int? = null,
     val outputHeight: Int? = null,
     val audioMix: List<AudioMixClip>? = null,
-    val audioProjectIdHint: String? = null
+    val audioProjectIdHint: String? = null,
+    /** Sprint3 E-8 */
+    val fitMode: ExportFitMode = ExportFitMode.FIT_CONTAIN,
+    /** Sprint3 E-7 */
+    val quickPreset: ExportQuickPreset = ExportQuickPreset.ORIGINAL,
+    /** Project timeline fps (source). Used for E-11 oversampling when ≠ [fps]. */
+    val sourceFps: Int = 0,
+    /**
+     * Sprint3 E-14: sprite sheet columns (0 = auto √N).
+     * Ignored for other formats.
+     */
+    val spriteColumns: Int = 0,
+    /**
+     * Sprint3 E-19: when true, force output size = project canvas and
+     * solid background (stable batch renders).
+     */
+    val lockFrameSize: Boolean = false,
+    /** Sprint3 E-17 */
+    val colorSpace: ExportColorSpace = ExportColorSpace.SRGB,
+    /** Sprint3 E-18 */
+    val bitrateMode: ExportBitrateMode = ExportBitrateMode.VBR,
+    /** Sprint3 E-24: optional override; empty fields fall back to project metadata. */
+    val metadataTitle: String = "",
+    val metadataAuthor: String = "",
+    val metadataLicense: String = "",
+    val metadataDescription: String = "",
+    val metadataCopyright: String = "",
+    /** Sprint3 E-25: prefer Surface input path when the encoder supports it. */
+    val preferSurfaceInput: Boolean = true
 )
 
 data class PreparedExportRequest(
@@ -140,7 +278,20 @@ data class PreparedExportRequest(
     val outputWidth: Int? = null,
     val outputHeight: Int? = null,
     val audioMix: List<AudioMixClip>? = null,
-    val audioProjectIdHint: String? = null
+    val audioProjectIdHint: String? = null,
+    val fitMode: ExportFitMode = ExportFitMode.FIT_CONTAIN,
+    val quickPreset: ExportQuickPreset = ExportQuickPreset.ORIGINAL,
+    val sourceFps: Int = 0,
+    val spriteColumns: Int = 0,
+    val lockFrameSize: Boolean = false,
+    val colorSpace: ExportColorSpace = ExportColorSpace.SRGB,
+    val bitrateMode: ExportBitrateMode = ExportBitrateMode.VBR,
+    val metadataTitle: String = "",
+    val metadataAuthor: String = "",
+    val metadataLicense: String = "",
+    val metadataDescription: String = "",
+    val metadataCopyright: String = "",
+    val preferSurfaceInput: Boolean = true
 )
 
 data class ExportRequest(
@@ -164,7 +315,22 @@ data class ExportRequest(
     val outputWidth: Int? = null,
     val outputHeight: Int? = null,
     val audioMix: List<AudioMixClip>? = null,
-    val audioProjectIdHint: String? = null
+    val audioProjectIdHint: String? = null,
+    val fitMode: ExportFitMode = ExportFitMode.FIT_CONTAIN,
+    val quickPreset: ExportQuickPreset = ExportQuickPreset.ORIGINAL,
+    val sourceFps: Int = 0,
+    /** Sprint3 E-12: chapters from timeline markers (written as FFMETADATA sidecar). */
+    val chapters: List<ExportChapter> = emptyList(),
+    val spriteColumns: Int = 0,
+    val lockFrameSize: Boolean = false,
+    val colorSpace: ExportColorSpace = ExportColorSpace.SRGB,
+    val bitrateMode: ExportBitrateMode = ExportBitrateMode.VBR,
+    val metadataTitle: String = "",
+    val metadataAuthor: String = "",
+    val metadataLicense: String = "",
+    val metadataDescription: String = "",
+    val metadataCopyright: String = "",
+    val preferSurfaceInput: Boolean = true
 )
 
 object ExportRequestValidator {
@@ -206,7 +372,10 @@ object ExportRequestValidator {
                 )
             }
         }
-        val safeQuality = if (request.format == ExportFormat.PNG_SEQUENCE) {
+        val safeQuality = if (
+            request.format == ExportFormat.PNG_SEQUENCE ||
+            request.format == ExportFormat.EXPORT_BUNDLE
+        ) {
             ExportQualityPreset.MEDIUM
         } else {
             request.quality
@@ -224,6 +393,17 @@ object ExportRequestValidator {
             safeStart to safeEnd
         }
 
+        // Sprint3 E-19: lock to canvas size + solid bg for deterministic batch.
+        val locked = request.lockFrameSize
+        val outW = if (locked) safeWidth else request.outputWidth?.coerceAtLeast(1)
+        val outH = if (locked) safeHeight else request.outputHeight?.coerceAtLeast(1)
+        val fit = if (locked) ExportFitMode.FIT_CONTAIN else request.fitMode
+        val bgMode = if (locked) {
+            ExportBackgroundMode.SOLID_COLOR
+        } else {
+            safeBackgroundMode
+        }
+
         val suggestedName = buildSuggestedName(
             projectName = safeProjectName,
             format = request.format,
@@ -235,7 +415,7 @@ object ExportRequestValidator {
                 format = request.format,
                 projectName = safeProjectName,
                 sceneScope = request.sceneScope,
-                backgroundMode = safeBackgroundMode,
+                backgroundMode = bgMode,
                 backgroundColor = request.backgroundColor,
                 videoCodecName = request.videoCodecName,
                 videoColorFormat = request.videoColorFormat,
@@ -250,10 +430,23 @@ object ExportRequestValidator {
                 mimeType = request.format.mimeType,
                 gifLoopCount = request.gifLoopCount.coerceAtLeast(0),
                 manualBitrate = request.manualBitrate?.coerceIn(500_000, 50_000_000),
-                outputWidth = request.outputWidth?.coerceAtLeast(1),
-                outputHeight = request.outputHeight?.coerceAtLeast(1),
+                outputWidth = outW,
+                outputHeight = outH,
                 audioMix = request.audioMix?.filter { it.file.exists() && !it.muted },
-                audioProjectIdHint = request.audioProjectIdHint
+                audioProjectIdHint = request.audioProjectIdHint,
+                fitMode = fit,
+                quickPreset = request.quickPreset,
+                sourceFps = request.sourceFps.coerceAtLeast(0),
+                spriteColumns = request.spriteColumns.coerceAtLeast(0),
+                lockFrameSize = locked,
+                colorSpace = request.colorSpace,
+                bitrateMode = request.bitrateMode,
+                metadataTitle = request.metadataTitle.trim(),
+                metadataAuthor = request.metadataAuthor.trim(),
+                metadataLicense = request.metadataLicense.trim(),
+                metadataDescription = request.metadataDescription.trim(),
+                metadataCopyright = request.metadataCopyright.trim(),
+                preferSurfaceInput = request.preferSurfaceInput
             )
         )
     }
@@ -297,8 +490,22 @@ object ExportRequestValidator {
                     manualBitrate = request.manualBitrate,
                     outputWidth = request.outputWidth,
                     outputHeight = request.outputHeight,
+                    chapters = emptyList(),
                     audioMix = request.audioMix,
-                    audioProjectIdHint = request.audioProjectIdHint
+                    audioProjectIdHint = request.audioProjectIdHint,
+                    fitMode = request.fitMode,
+                    quickPreset = request.quickPreset,
+                    sourceFps = request.sourceFps,
+                    spriteColumns = request.spriteColumns,
+                    lockFrameSize = request.lockFrameSize,
+                    colorSpace = request.colorSpace,
+                    bitrateMode = request.bitrateMode,
+                    metadataTitle = request.metadataTitle,
+                    metadataAuthor = request.metadataAuthor,
+                    metadataLicense = request.metadataLicense,
+                    metadataDescription = request.metadataDescription,
+                    metadataCopyright = request.metadataCopyright,
+                    preferSurfaceInput = request.preferSurfaceInput
                 )
             )
         }
@@ -320,6 +527,10 @@ object ExportRequestValidator {
             ExportFormat.MP4_H264 -> "${scopeStem}_mp4_$timestamp"
             ExportFormat.VIDEO_ALPHA_EXPERIMENTAL -> "${scopeStem}_alpha_video_$timestamp"
             ExportFormat.GIF -> "${scopeStem}_gif_$timestamp"
+            ExportFormat.WEBP_ANIMATED -> "${scopeStem}_webp_$timestamp"
+            ExportFormat.SPRITE_SHEET -> "${scopeStem}_sprites_$timestamp"
+            ExportFormat.EXPORT_BUNDLE -> "${scopeStem}_bundle_$timestamp"
+            ExportFormat.LOTTIE_JSON -> "${scopeStem}_lottie_$timestamp"
         }
         val extension = format.extension ?: return stem
         return "$stem.$extension"
@@ -334,8 +545,39 @@ object ExportRequestValidator {
 object ExportSettingsResolver {
 
     fun supportsTransparentBackground(format: ExportFormat): Boolean {
-        return format != ExportFormat.MP4_H264
+        return when (format) {
+            ExportFormat.MP4_H264,
+            ExportFormat.EXPORT_BUNDLE,
+            ExportFormat.LOTTIE_JSON -> false
+            else -> true
+        }
     }
+
+    /**
+     * Sprint3 E-24: resolved export metadata (request overrides project fields).
+     */
+    fun resolvedExportMetadata(
+        request: ExportRequest,
+        projectTitleFallback: String
+    ): ResolvedExportMetadata {
+        return ResolvedExportMetadata(
+            title = request.metadataTitle.ifBlank { projectTitleFallback },
+            author = request.metadataAuthor,
+            license = request.metadataLicense,
+            description = request.metadataDescription,
+            copyright = request.metadataCopyright,
+            software = "LibelulArt"
+        )
+    }
+
+    data class ResolvedExportMetadata(
+        val title: String,
+        val author: String,
+        val license: String,
+        val description: String,
+        val copyright: String,
+        val software: String
+    )
 
     fun normalizedBackgroundMode(
         format: ExportFormat,
@@ -358,6 +600,90 @@ object ExportSettingsResolver {
         return manual?.coerceIn(500_000, 50_000_000) ?: bitrateFor(preset)
     }
 
+    /**
+     * Sprint3 E-17: apply MediaFormat color tags. Returns warnings when
+     * the device/API rejects a tag (export continues with defaults).
+     */
+    fun applyColorSpaceToFormat(
+        format: android.media.MediaFormat,
+        colorSpace: ExportColorSpace
+    ): List<String> {
+        val warnings = mutableListOf<String>()
+        // Constants available from API 24+.
+        try {
+            when (colorSpace) {
+                ExportColorSpace.SRGB -> {
+                    format.setInteger(
+                        android.media.MediaFormat.KEY_COLOR_STANDARD,
+                        android.media.MediaFormat.COLOR_STANDARD_BT709
+                    )
+                    format.setInteger(
+                        android.media.MediaFormat.KEY_COLOR_TRANSFER,
+                        android.media.MediaFormat.COLOR_TRANSFER_SDR_VIDEO
+                    )
+                    format.setInteger(
+                        android.media.MediaFormat.KEY_COLOR_RANGE,
+                        android.media.MediaFormat.COLOR_RANGE_LIMITED
+                    )
+                }
+                ExportColorSpace.DISPLAY_P3 -> {
+                    format.setInteger(
+                        android.media.MediaFormat.KEY_COLOR_STANDARD,
+                        android.media.MediaFormat.COLOR_STANDARD_BT2020
+                    )
+                    format.setInteger(
+                        android.media.MediaFormat.KEY_COLOR_TRANSFER,
+                        android.media.MediaFormat.COLOR_TRANSFER_SDR_VIDEO
+                    )
+                    format.setInteger(
+                        android.media.MediaFormat.KEY_COLOR_RANGE,
+                        android.media.MediaFormat.COLOR_RANGE_FULL
+                    )
+                    warnings.add("Display-P3: tagged as BT.2020 SDR (playback-dependent)")
+                }
+                ExportColorSpace.BT2100_PQ -> {
+                    format.setInteger(
+                        android.media.MediaFormat.KEY_COLOR_STANDARD,
+                        android.media.MediaFormat.COLOR_STANDARD_BT2020
+                    )
+                    format.setInteger(
+                        android.media.MediaFormat.KEY_COLOR_TRANSFER,
+                        android.media.MediaFormat.COLOR_TRANSFER_ST2084
+                    )
+                    format.setInteger(
+                        android.media.MediaFormat.KEY_COLOR_RANGE,
+                        android.media.MediaFormat.COLOR_RANGE_LIMITED
+                    )
+                    warnings.add("HDR PQ: requiere dispositivo/player HDR10 compatible")
+                }
+            }
+        } catch (e: Exception) {
+            warnings.add("Color space no aplicado: ${e.message ?: "error"}")
+        }
+        return warnings
+    }
+
+    /**
+     * Sprint3 E-18: map bitrate mode to MediaCodec KEY_BITRATE_MODE.
+     */
+    fun applyBitrateModeToFormat(
+        format: android.media.MediaFormat,
+        mode: ExportBitrateMode
+    ): List<String> {
+        val warnings = mutableListOf<String>()
+        try {
+            val codecMode = when (mode) {
+                ExportBitrateMode.CBR -> android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+                ExportBitrateMode.VBR,
+                ExportBitrateMode.TWO_PASS -> android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
+            }
+            format.setInteger(android.media.MediaFormat.KEY_BITRATE_MODE, codecMode)
+        } catch (e: Exception) {
+            warnings.add("Bitrate mode no aplicado: ${e.message ?: "error"}")
+        }
+        return warnings
+    }
+
     fun gifScaleFor(preset: ExportQualityPreset): Float = when (preset) {
         ExportQualityPreset.LOW -> 0.5f
         ExportQualityPreset.MEDIUM -> 0.75f
@@ -377,6 +703,60 @@ object ExportSettingsResolver {
         val evenHeight = if (safeHeight % 2 == 0) safeHeight else safeHeight + 1
         return evenWidth to evenHeight
     }
+
+    /**
+     * Sprint3 E-7: resolve canvas + optional override dims for a quick preset.
+     * Returns (width, height, fpsOverride nullable, quality).
+     */
+    fun applyQuickPreset(
+        preset: ExportQuickPreset,
+        canvasWidth: Int,
+        canvasHeight: Int
+    ): QuickPresetResolution {
+        val cw = canvasWidth.coerceAtLeast(1)
+        val ch = canvasHeight.coerceAtLeast(1)
+        return when (preset) {
+            ExportQuickPreset.ORIGINAL -> QuickPresetResolution(null, null, null, ExportQualityPreset.MEDIUM)
+            ExportQuickPreset.HD_720 -> fitLongSide(cw, ch, 1280).let {
+                QuickPresetResolution(it.first, it.second, null, ExportQualityPreset.MEDIUM)
+            }
+            ExportQuickPreset.FULL_HD -> fitLongSide(cw, ch, 1920).let {
+                QuickPresetResolution(it.first, it.second, null, ExportQualityPreset.HIGH)
+            }
+            ExportQuickPreset.UHD_4K -> fitLongSide(cw, ch, 3840).let {
+                QuickPresetResolution(it.first, it.second, null, ExportQualityPreset.HIGH)
+            }
+            ExportQuickPreset.INSTAGRAM_SQUARE ->
+                QuickPresetResolution(1080, 1080, null, ExportQualityPreset.HIGH)
+            ExportQuickPreset.YOUTUBE_4K60 ->
+                QuickPresetResolution(3840, 2160, 60, ExportQualityPreset.HIGH)
+            ExportQuickPreset.GIF_COMPACT ->
+                fitLongSide(cw, ch, 480).let {
+                    QuickPresetResolution(it.first, it.second, 12, ExportQualityPreset.LOW)
+                }
+            ExportQuickPreset.MP4_PROXY ->
+                fitLongSide(cw, ch, 960).let {
+                    QuickPresetResolution(it.first, it.second, null, ExportQualityPreset.LOW)
+                }
+        }
+    }
+
+    private fun fitLongSide(w: Int, h: Int, longSide: Int): Pair<Int, Int> {
+        return if (w >= h) {
+            val nh = (h * longSide / w.toFloat()).roundToInt().coerceAtLeast(1)
+            longSide to nh
+        } else {
+            val nw = (w * longSide / h.toFloat()).roundToInt().coerceAtLeast(1)
+            nw to longSide
+        }
+    }
+
+    data class QuickPresetResolution(
+        val outputWidth: Int?,
+        val outputHeight: Int?,
+        val fpsOverride: Int?,
+        val quality: ExportQualityPreset
+    )
 }
 
 const val DEFAULT_EXPORT_BACKGROUND_COLOR: Int = 0xFFFFFFFF.toInt()

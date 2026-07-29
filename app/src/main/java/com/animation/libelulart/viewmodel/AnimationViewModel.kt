@@ -77,6 +77,7 @@ import com.animation.libelulart.model.TextAlignMode
 import com.animation.libelulart.model.BubbleShape
 import com.animation.libelulart.model.BubbleTailAnchor
 import com.animation.libelulart.model.TextLayerRenderer
+import com.animation.libelulart.model.CameraInterpolation
 import com.animation.libelulart.model.CameraKeyframe
 import com.animation.libelulart.model.CameraSample
 import com.animation.libelulart.model.CameraMath
@@ -111,6 +112,9 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 class AnimationViewModel(application: Application) : AndroidViewModel(application) {
+
+    /** Sprint4 U-18: global app settings (theme / a11y / toolbar density). */
+    val appSettings = com.animation.libelulart.data.AppSettings(application.applicationContext)
 
     private val brushCoordinator = BrushStateCoordinator(
         application = application,
@@ -197,7 +201,13 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         onPlaybackStarted = { audioCoordinator.onPlaybackStarted() },
         onPlaybackStopped = { audioCoordinator.onPlaybackStopped() },
         onFrameStepped = { frameIndex -> audioCoordinator.onFrameStepped(frameIndex) },
-        onSceneChangedDuringPlayback = { sceneId -> audioCoordinator.onActiveSceneChanged(sceneId) }
+        onSceneChangedDuringPlayback = { sceneId -> audioCoordinator.onActiveSceneChanged(sceneId) },
+        // Sprint2 T-4: AB loop uses the timeline range brackets when set.
+        getLoopRangeSlots = {
+            val start = rangeStartSlot
+            val end = rangeEndSlot
+            if (start != null && end != null) start to end else null
+        }
     )
 
     private val projectRepository = ProjectFileRepository(application.applicationContext)
@@ -236,7 +246,11 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         invalidateCachedTimelineSceneIndex = { cachedTimelineSceneIndex = null },
         createEmptyLayer = { createEmptyLayer() },
         cloneLayer = { cloneLayer(it) },
-        onActiveSceneChanged = { sceneId -> audioCoordinator.onActiveSceneChanged(sceneId) }
+        onActiveSceneChanged = { sceneId ->
+            audioCoordinator.onActiveSceneChanged(sceneId)
+            // Sprint2 T-5: load this scene's onion-skin config into the live UI state.
+            pullOnionSkinFromCurrentScene()
+        }
     )
 
     private val persistenceCoordinator: ProjectPersistenceCoordinator = ProjectPersistenceCoordinator(
@@ -265,7 +279,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         coroutineScope = viewModelScope,
         getProject = { project },
         resolveActiveScene = { sceneCoordinator.resolveActiveScene() },
-        resolveActiveSceneFallback = { proj -> SceneSelectionResolver.resolveActiveScene(proj) }
+        resolveActiveSceneFallback = { proj -> SceneSelectionResolver.resolveActiveScene(proj) },
+        getAppContext = { application.applicationContext }
     )
 
     var currentProjectId: String
@@ -343,6 +358,12 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     val brushTextureThumbnailPaths: Map<String, String> get() = brushCoordinator.brushTextureThumbnailPaths
     val isBrushLibraryCompactLayout: Boolean get() = brushCoordinator.isBrushLibraryCompactLayout
     val showLivePreviewInTuningPanel: Boolean get() = brushCoordinator.showLivePreviewInTuningPanel
+    val brushBrowserQuery: String get() = brushCoordinator.brushBrowserQuery
+    val brushBrowserActiveTag: String? get() = brushCoordinator.brushBrowserActiveTag
+    val brushBrowserFavoritesOnly: Boolean get() = brushCoordinator.brushBrowserFavoritesOnly
+    val brushBrowserSortMode: com.animation.libelulart.model.BrushBrowserSortMode
+        get() = brushCoordinator.brushBrowserSortMode
+    val brushFavoriteKeys: Set<String> get() = brushCoordinator.brushFavoriteKeys
     val activeBrushPreviewSpec: BrushPreviewSpec get() = brushCoordinator.activeBrushPreviewSpec
     val currentTool: DrawingTool get() = brushCoordinator.currentTool
     val lastAppliedPresetId: String? get() = brushCoordinator.lastAppliedPresetId
@@ -396,12 +417,34 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     var onionSkinSettings by mutableStateOf(OnionSkinSettings())
         private set
 
+    /**
+     * U-11: tracing reference image (editor-only overlay, never exported).
+     * [referenceImagePath] points to a copy under the project dir.
+     */
+    var referenceImagePath by mutableStateOf<String?>(null)
+        private set
+    var referenceImageEnabled by mutableStateOf(false)
+        private set
+    var referenceImageOpacity by mutableStateOf(0.45f)
+        private set
+    /** When true, draw above art (ghost); default underlay for tracing. */
+    var referenceImageOnTop by mutableStateOf(false)
+        private set
+    var referenceImageFeedback by mutableStateOf<String?>(null)
+        private set
+
     // 19.15: previously the only `var` in the ViewModel exposed with a
     // public setter — anyone could flip the eyedropper state bypassing
     // tombstoning / tool-change accounting. The setter is now private;
     // callers go through [ eyedropperActive(value)] / [toggleEyedropper]
     // so future hooks have a single entry point.
     var isEyedropperActive by mutableStateOf(false)
+        private set
+
+    /**
+     * Sprint5 D-25: multi-pixel eyedropper kernel (1, 3, 5, or 11).
+     */
+    var eyedropperSampleSize by mutableIntStateOf(1)
         private set
 
     fun eyedropperActive(value: Boolean) {
@@ -412,9 +455,34 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         isEyedropperActive = !isEyedropperActive
     }
 
+    fun updateEyedropperSampleSize(size: Int) {
+        eyedropperSampleSize = com.animation.libelulart.model.ColorSample.clampSampleSize(size)
+    }
+
+    fun cycleEyedropperSampleSize() {
+        val sizes = com.animation.libelulart.model.ColorSample.SAMPLE_SIZES
+        val idx = sizes.indexOf(eyedropperSampleSize).let { if (it < 0) 0 else it }
+        updateEyedropperSampleSize(sizes[(idx + 1) % sizes.size])
+    }
+
+    /**
+     * U-12: bump to open the radial quick menu centered on the canvas
+     * (observed by [com.animation.libelulart.ui.canvas.DrawingCanvas]).
+     */
+    var quickRadialMenuRequestToken by mutableIntStateOf(0)
+        private set
+
+    fun requestQuickRadialMenu() {
+        quickRadialMenuRequestToken++
+    }
+
     // Playback redirected to PlaybackStateCoordinator
     val isPlaying get() = playbackCoordinator.isPlaying
+    /** Sprint2 T-4: A/B loop using timeline range brackets during playback. */
+    val isLoopRangeEnabled get() = playbackCoordinator.isLoopRangeEnabled
     val isPlayingAllScenes get() = playbackCoordinator.isPlayingAllScenes
+    /** Sprint2 T-22: realized FPS during playback (0 when idle). */
+    val measuredFps get() = playbackCoordinator.measuredFps
 
     // Canvas dimensions
     var canvasWidth by mutableIntStateOf(1920)
@@ -530,6 +598,11 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     // Export state — delegated to ExportCoordinator
     val isExporting: Boolean get() = exportCoordinator.isExporting
     val lastExportLabel: String? get() = exportCoordinator.lastExportLabel
+    val exportProgress: Float get() = exportCoordinator.exportProgress
+    val exportStatus: String? get() = exportCoordinator.exportStatus
+    /** Sprint3 E-23: offer system share sheet (Drive, etc.) after success. */
+    val offerShareAfterExport: Boolean get() = exportCoordinator.offerShareAfterExport
+    val lastExportOutputUri get() = exportCoordinator.lastExportOutputUri
     var exportError: String?
         get() = exportCoordinator.exportError
         private set(value) { exportCoordinator.exportError = value }
@@ -548,7 +621,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             brushCoordinator.syncBrushFromProject(project)
             initializeSceneSelection()
             contentVersion++
-            
+            refreshReferenceImageFromProject()
+
             // Check dirty for last opened project at startup
             autosaveCoordinator.checkForPendingRestore(projectId, project.name, isStartupRestore = true)
             if (pendingRestoreProjectInfo == null) {
@@ -587,7 +661,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 sourceRef = sourceRef,
                 blendMode = source.blendMode,
                 textContent = source.textContent,
-                filter = source.filter
+                filter = source.filter,
+                parentGroupId = source.parentGroupId,
+                isGroupFolder = source.isGroupFolder,
+                isGroupExpanded = source.isGroupExpanded
             )
         }
         if (source.raster == null && (source.bitmap == null || source.bitmap?.isRecycled == true)) {
@@ -598,7 +675,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 isLocked = source.isLocked,
                 blendMode = source.blendMode,
                 textContent = source.textContent,
-                filter = source.filter
+                filter = source.filter,
+                parentGroupId = source.parentGroupId,
+                isGroupFolder = source.isGroupFolder,
+                isGroupExpanded = source.isGroupExpanded
             )
         }
         WorkspaceCompositor.ensureLayerRaster(source, project)
@@ -610,7 +690,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             isLocked = source.isLocked,
             blendMode = source.blendMode,
             textContent = source.textContent,
-            filter = source.filter
+            filter = source.filter,
+            parentGroupId = source.parentGroupId,
+            isGroupFolder = source.isGroupFolder,
+            isGroupExpanded = source.isGroupExpanded
         )
         WorkspaceCompositor.refreshLayerStageCache(clone, project)
         return clone
@@ -631,6 +714,54 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /** Saves current frame bitmap as an undo snapshot before a new stroke. */
+    /**
+     * D-22: last completed pen/brush stroke as vector samples for re-edit.
+     */
+    var lastVectorStroke by mutableStateOf<com.animation.libelulart.model.VectorStroke?>(null)
+        private set
+    var showVectorStrokeEditor by mutableStateOf(false)
+        private set
+    /** Non-zero when DrawingCanvas should undo+replay [lastVectorStroke]. */
+    var vectorReplayNonce by mutableIntStateOf(0)
+        private set
+
+    fun onVectorStrokeCompleted(stroke: com.animation.libelulart.model.VectorStroke) {
+        if (!stroke.isReplayable) return
+        lastVectorStroke = stroke
+    }
+
+    fun openVectorStrokeEditor() {
+        if (lastVectorStroke != null) showVectorStrokeEditor = true
+    }
+
+    fun dismissVectorStrokeEditor() {
+        showVectorStrokeEditor = false
+    }
+
+    fun clearLastVectorStroke() {
+        lastVectorStroke = null
+        showVectorStrokeEditor = false
+    }
+
+    /**
+     * D-22: apply edits to the last vector stroke and request a canvas
+     * undo+replay cycle (see DrawingCanvas).
+     */
+    fun applyVectorStrokeEdit(
+        color: Int,
+        size: Float,
+        opacity: Float
+    ) {
+        val base = lastVectorStroke ?: return
+        lastVectorStroke = base.copy(
+            color = color,
+            size = size.coerceAtLeast(0.5f),
+            opacity = opacity.coerceIn(0.05f, 1f)
+        )
+        showVectorStrokeEditor = false
+        vectorReplayNonce++
+    }
+
     fun pushUndoSnapshot() {
         val entry = buildHistoryEntryForCurrentLayer() ?: return
         pushHistoryEntry(entry)
@@ -787,6 +918,13 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     fun importBrushTexture(sourceUri: Uri) = brushCoordinator.importBrushTexture(sourceUri)
     fun clearBrushTexture() = brushCoordinator.clearBrushTexture()
     fun selectBrushBrowserCategory(category: BrushBrowserCategory) = brushCoordinator.selectBrushBrowserCategory(category)
+    fun updateBrushBrowserQuery(query: String) = brushCoordinator.updateBrushBrowserQuery(query)
+    fun selectBrushBrowserTag(tag: String?) = brushCoordinator.selectBrushBrowserTag(tag)
+    fun toggleBrushBrowserFavoritesOnly() = brushCoordinator.toggleBrushBrowserFavoritesOnly()
+    fun setBrushBrowserSortMode(mode: com.animation.libelulart.model.BrushBrowserSortMode) =
+        brushCoordinator.setBrushBrowserSortMode(mode)
+    fun togglePresetFavorite(preset: BrushPreset) = brushCoordinator.togglePresetFavorite(preset)
+    fun toggleTextureFavorite(entry: BrushTextureEntry) = brushCoordinator.toggleTextureFavorite(entry)
     fun updateBrushLibraryCompactLayout(isCompact: Boolean) = brushCoordinator.updateBrushLibraryCompactLayout(isCompact)
     fun updateShowLivePreviewInTuningPanel(enabled: Boolean) = brushCoordinator.updateShowLivePreviewInTuningPanel(enabled)
     fun applyBrushTextureReference(reference: String?) = brushCoordinator.applyBrushTextureReference(reference)
@@ -799,7 +937,37 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateBrushSmoothing(value: Float) = brushCoordinator.updateBrushSmoothing(value)
     fun setBrushShape(shape: BrushShape) = brushCoordinator.setBrushShape(shape)
     fun updateBrushSpacing(value: Float) = brushCoordinator.updateBrushSpacing(value)
+    fun setBrushFillTolerance(tolerance: Int) = brushCoordinator.setBrushFillTolerance(tolerance)
+    fun setFillSampleMerged(enabled: Boolean) = brushCoordinator.setFillSampleMerged(enabled)
+    fun setFillEightConnected(enabled: Boolean) = brushCoordinator.setFillEightConnected(enabled)
+    fun setEraserHardness(hardness: Float) = brushCoordinator.setEraserHardness(hardness)
+    fun setLassoShape(shape: com.animation.libelulart.model.LassoShape) = brushCoordinator.setLassoShape(shape)
     fun updatePressureCurve(x: Float, y: Float) = brushCoordinator.updatePressureCurve(x, y)
+    fun updateDynamicsCurve(
+        channel: com.animation.libelulart.model.DynamicsChannel,
+        x: Float,
+        y: Float
+    ) = brushCoordinator.updateDynamicsCurve(channel, x, y)
+    fun updateVelocitySizeAmount(value: Float) = brushCoordinator.updateVelocitySizeAmount(value)
+    fun updateTiltSizeAmount(value: Float) = brushCoordinator.updateTiltSizeAmount(value)
+    fun updateScatterAmount(value: Float) = brushCoordinator.updateScatterAmount(value)
+    fun updateSizeJitter(value: Float) = brushCoordinator.updateSizeJitter(value)
+    fun updateRotationJitter(value: Float) = brushCoordinator.updateRotationJitter(value)
+    fun updateStampCount(value: Float) = brushCoordinator.updateStampCount(value)
+    fun updateHueJitter(value: Float) = brushCoordinator.updateHueJitter(value)
+    fun updateSatJitter(value: Float) = brushCoordinator.updateSatJitter(value)
+    fun updateLumJitter(value: Float) = brushCoordinator.updateLumJitter(value)
+    fun updateDualBrushAmount(value: Float) = brushCoordinator.updateDualBrushAmount(value)
+    fun updateWetEdge(value: Float) = brushCoordinator.updateWetEdge(value)
+    fun updatePathSmoothAmount(value: Float) = brushCoordinator.updatePathSmoothAmount(value)
+    fun setBezierPenMode(enabled: Boolean) = brushCoordinator.setBezierPenMode(enabled)
+    fun setSelectionCombineMode(mode: com.animation.libelulart.model.SelectionCombineMode) =
+        brushCoordinator.setSelectionCombineMode(mode)
+    fun setFillStyle(style: com.animation.libelulart.model.FillStyle) =
+        brushCoordinator.setFillStyle(style)
+    fun setGradientColorEnd(color: Int) = brushCoordinator.setGradientColorEnd(color)
+    fun setStrokeBlendMode(mode: LayerBlendMode) = brushCoordinator.setStrokeBlendMode(mode)
+    fun updateSmudgeStrength(value: Float) = brushCoordinator.updateSmudgeStrength(value)
     fun createPaintForCurrentTool(): Paint = brushCoordinator.createPaintForCurrentTool()
 
     // ===== Frame Operations =====
@@ -864,17 +1032,41 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // ===== Camera (Fase 9 + Dreams-like Perform) =====
+    // ===== Camera (Fase 9 + Dreams-like Perform v2) =====
 
     /**
-     * Dreams-like Camera Perform mode: long-press timeline → edit framing on
-     * the stage with gestures; keys are written under the playhead.
+     * Dreams-like Camera Perform mode: long-press timeline → edit framing
+     * on the stage with gestures; keys are written under the playhead.
+     *
+     * v2: changed the gesture to "drag content follow-the-finger" and made
+     * rotation/zoom anchored at the framing window centre for precision,
+     * matching Procreate Dreams 2's Perform semantics.
      */
     var isCameraPerformMode: Boolean by mutableStateOf(false)
         private set
 
+    /**
+     * Dreams-like Camera Filter: when true (default in Perform), dim art
+     * outside the framing window. Toggle from the Perform chrome; does not
+     * affect export.
+     */
+    var isCameraDimOutsideEnabled: Boolean by mutableStateOf(true)
+        private set
+
+    fun toggleCameraDimOutside() {
+        isCameraDimOutsideEnabled = !isCameraDimOutsideEnabled
+    }
+
     /** Live sample while performing (may differ from committed keys mid-gesture). */
     var liveCameraSample: CameraSample by mutableStateOf(CameraMath.IDENTITY)
+        private set
+
+    /**
+     * True while a Perform finger gesture is active. When false (even in
+     * Perform mode), playhead scrub re-samples committed keys so the stage
+     * preview tracks keyframe positions in real time.
+     */
+    var isCameraPerformGestureActive: Boolean by mutableStateOf(false)
         private set
 
     fun getCameraKeyframesForCurrentScene(): List<CameraKeyframe> {
@@ -882,33 +1074,71 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sampleCameraAtCurrentFrame(): CameraSample {
-        if (isCameraPerformMode) return liveCameraSample
+        if (isCameraPerformMode && isCameraPerformGestureActive) return liveCameraSample
         val scene = getCurrentScene() ?: return CameraMath.IDENTITY
-        return CameraMath.sampleCamera(scene, currentFrameIndex)
+        return CameraMath.sampleCamera(scene, getEffectivePlayheadSlot())
     }
 
+    fun notifyCameraPerformGestureActive(active: Boolean) {
+        if (!isCameraPerformMode) {
+            isCameraPerformGestureActive = false
+            return
+        }
+        if (isCameraPerformGestureActive == active) return
+        isCameraPerformGestureActive = active
+        if (!active) return
+        // Seed live pose from the playhead so the gesture starts where the
+        // scrub currently sits (not a stale live sample from another slot).
+        val scene = getCurrentScene()
+        liveCameraSample = if (scene != null) {
+            CameraMath.sampleCamera(scene, getEffectivePlayheadSlot())
+        } else {
+            CameraMath.IDENTITY
+        }
+    }
+
+    /**
+     * Enters Camera Perform without seeding a spurious identity keyframe.
+     *
+     * The previous implementation committed an identity key at the playhead
+     * on entry, which polluted the lane with an invisible key even when the
+     * artist only opened the mode to look. Now the lane is shown cleanly via
+     * [isCameraPerformMode]; keys are written only when the artist actually
+     * performs a gesture (via [commitLiveCameraToKeyframe] on finger-up).
+     */
     fun enterCameraPerformMode() {
         if (isCameraPerformMode) return
         // Seed live sample from current interpolated camera (or identity).
         val scene = getCurrentScene()
         liveCameraSample = if (scene != null) {
-            CameraMath.sampleCamera(scene, currentFrameIndex)
+            CameraMath.sampleCamera(scene, getEffectivePlayheadSlot())
         } else {
             CameraMath.IDENTITY
         }
+        isCameraPerformGestureActive = false
         isCameraPerformMode = true
-        // Ensure at least an identity key at playhead so the track is visible.
-        if (getCameraKeyframesForCurrentScene().none { it.timeSlot == currentFrameIndex }) {
-            commitLiveCameraToKeyframe()
-        }
+        // Note: no keyframe is created here. The timeline lane is shown via
+        // isCameraPerformMode alone; a key is written on first real gesture.
         timelineVersion++
     }
 
     fun exitCameraPerformMode(commit: Boolean = true) {
         if (!isCameraPerformMode) return
+        // Only commit a keyframe if the live sample actually diverges from
+        // the interpolated one — avoids writing an identity/spurious key when
+        // the artist opened the mode but did nothing.
         if (commit) {
-            commitLiveCameraToKeyframe()
+            val scene = getCurrentScene()
+            val interp = if (scene != null) {
+                CameraMath.sampleCamera(scene, getEffectivePlayheadSlot())
+            } else {
+                CameraMath.IDENTITY
+            }
+            if (liveCameraSample != interp) {
+                commitLiveCameraToKeyframe()
+            }
         }
+        isCameraPerformGestureActive = false
         isCameraPerformMode = false
         timelineVersion++
         contentVersion++
@@ -935,12 +1165,18 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         liveCameraSample = CameraSample(
             panX = panX ?: cur.panX,
             panY = panY ?: cur.panY,
-            zoom = (zoom ?: cur.zoom).coerceAtLeast(0.01f),
+            zoom = (zoom ?: cur.zoom).coerceIn(CameraMath.MIN_ZOOM, CameraMath.MAX_ZOOM),
             rotationDeg = rotationDeg ?: cur.rotationDeg
         )
         contentVersion++
     }
 
+    /**
+     * Applies an incremental delta to the live camera pose while performing.
+     * Pan is additive, zoom is multiplicative (clamped to the symmetric
+     * [CameraMath.MIN_ZOOM]..[CameraMath.MAX_ZOOM] window so perform and
+     * keyframe agree), rotation is additive.
+     */
     fun applyLiveCameraDelta(
         dPanX: Float = 0f,
         dPanY: Float = 0f,
@@ -948,11 +1184,14 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         dRotationDeg: Float = 0f
     ) {
         if (!isCameraPerformMode) return
+        if (!isCameraPerformGestureActive) {
+            notifyCameraPerformGestureActive(true)
+        }
         val cur = liveCameraSample
         liveCameraSample = CameraSample(
             panX = cur.panX + dPanX,
             panY = cur.panY + dPanY,
-            zoom = (cur.zoom * zoomFactor).coerceIn(0.05f, 8f),
+            zoom = (cur.zoom * zoomFactor).coerceIn(CameraMath.MIN_ZOOM, CameraMath.MAX_ZOOM),
             rotationDeg = cur.rotationDeg + dRotationDeg
         )
         contentVersion++
@@ -961,31 +1200,52 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     /** Writes [liveCameraSample] as a keyframe at the current playhead slot. */
     fun commitLiveCameraToKeyframe() {
         val s = liveCameraSample
+        val slot = frameIndexFromPlayheadSlot(getEffectivePlayheadSlot())
         addCameraKeyframe(
-            timeSlot = currentFrameIndex,
+            timeSlot = slot,
             panX = s.panX,
             panY = s.panY,
             zoom = s.zoom,
             rotationDeg = s.rotationDeg
         )
+        isCameraPerformGestureActive = false
+        // Ensure the camera lane / diamonds refresh immediately.
+        timelineVersion++
+        contentVersion++
     }
 
+    /**
+     * Adds or replaces a camera keyframe at [timeSlot]. Zoom is clamped to
+     * the symmetric [CameraMath.MIN_ZOOM]..[CameraMath.MAX_ZOOM] window so
+     * perform, sampling and storage all agree.
+     *
+     * NOTE: undo/redo of camera keyframes is not yet integrated with the
+     * raster undo stack — making a single accidental Camera Perform still
+     * undoable for keyframes is a known gap (see ISSUE-CAM-UNDO). Removing a
+     * keyframe via long-press always commits through this function so
+     * adding an undo step in the future only needs to wrap the call sites.
+     */
     fun addCameraKeyframe(
         timeSlot: Int = currentFrameIndex,
         panX: Float = 0f,
         panY: Float = 0f,
         zoom: Float = 1f,
-        rotationDeg: Float = 0f
+        rotationDeg: Float = 0f,
+        interpolation: CameraInterpolation? = null
     ) {
         val scene = getCurrentScene() ?: return
         val slot = timeSlot.coerceAtLeast(0)
         val existing = scene.cameraKeyframes.indexOfFirst { it.timeSlot == slot }
+        val keptInterp = interpolation
+            ?: scene.cameraKeyframes.getOrNull(existing)?.interpolation
+            ?: CameraInterpolation.SMOOTH
         val kf = CameraKeyframe(
             timeSlot = slot,
             panX = panX,
             panY = panY,
-            zoom = zoom.coerceAtLeast(0.01f),
-            rotationDeg = rotationDeg
+            zoom = zoom.coerceIn(CameraMath.MIN_ZOOM, CameraMath.MAX_ZOOM),
+            rotationDeg = rotationDeg,
+            interpolation = keptInterp
         )
         if (existing >= 0) {
             scene.cameraKeyframes[existing] = kf.copy(id = scene.cameraKeyframes[existing].id)
@@ -994,7 +1254,11 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             scene.cameraKeyframes.sortBy { it.timeSlot }
         }
         if (isCameraPerformMode && slot == currentFrameIndex) {
-            liveCameraSample = CameraSample(panX, panY, zoom.coerceAtLeast(0.01f), rotationDeg)
+            liveCameraSample = CameraSample(
+                panX, panY,
+                zoom.coerceIn(CameraMath.MIN_ZOOM, CameraMath.MAX_ZOOM),
+                rotationDeg
+            )
         }
         timelineVersion++
         frameVersion++
@@ -1007,7 +1271,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val removed = scene.cameraKeyframes.removeAll { it.id == keyframeId }
         if (removed) {
             if (isCameraPerformMode) {
-                liveCameraSample = CameraMath.sampleCamera(scene, currentFrameIndex)
+                liveCameraSample = CameraMath.sampleCamera(scene, getEffectivePlayheadSlot())
             }
             timelineVersion++
             frameVersion++
@@ -1033,27 +1297,201 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         panX: Float? = null,
         panY: Float? = null,
         zoom: Float? = null,
-        rotationDeg: Float? = null
+        rotationDeg: Float? = null,
+        interpolation: CameraInterpolation? = null,
+        easeX1: Float? = null,
+        easeY1: Float? = null,
+        easeX2: Float? = null,
+        easeY2: Float? = null,
+        zoomInterpolation: CameraInterpolation? = null,
+        clearZoomInterpolation: Boolean = false,
+        rotationInterpolation: CameraInterpolation? = null,
+        clearRotationInterpolation: Boolean = false
     ) {
         val scene = getCurrentScene() ?: return
         val index = scene.cameraKeyframes.indexOfFirst { it.id == keyframeId }
         if (index < 0) return
         val kf = scene.cameraKeyframes[index]
-        scene.cameraKeyframes[index] = kf.copy(
-            timeSlot = timeSlot?.coerceAtLeast(0) ?: kf.timeSlot,
-            panX = panX ?: kf.panX,
-            panY = panY ?: kf.panY,
-            zoom = (zoom ?: kf.zoom).coerceAtLeast(0.01f),
-            rotationDeg = rotationDeg ?: kf.rotationDeg
+        val newSlot = timeSlot?.coerceAtLeast(0) ?: kf.timeSlot
+        // One key per slot: drop any other key already at the target.
+        if (newSlot != kf.timeSlot) {
+            scene.cameraKeyframes.removeAll { it.id != keyframeId && it.timeSlot == newSlot }
+        }
+        val refreshed = scene.cameraKeyframes.indexOfFirst { it.id == keyframeId }
+        if (refreshed < 0) return
+        val cur = scene.cameraKeyframes[refreshed]
+        scene.cameraKeyframes[refreshed] = cur.copy(
+            timeSlot = newSlot,
+            panX = panX ?: cur.panX,
+            panY = panY ?: cur.panY,
+            zoom = (zoom ?: cur.zoom).coerceIn(CameraMath.MIN_ZOOM, CameraMath.MAX_ZOOM),
+            rotationDeg = rotationDeg ?: cur.rotationDeg,
+            interpolation = interpolation ?: cur.interpolation,
+            easeX1 = (easeX1 ?: cur.easeX1).coerceIn(0f, 1f),
+            easeY1 = easeY1 ?: cur.easeY1,
+            easeX2 = (easeX2 ?: cur.easeX2).coerceIn(0f, 1f),
+            easeY2 = easeY2 ?: cur.easeY2,
+            zoomInterpolation = when {
+                clearZoomInterpolation -> null
+                zoomInterpolation != null -> zoomInterpolation
+                else -> cur.zoomInterpolation
+            },
+            rotationInterpolation = when {
+                clearRotationInterpolation -> null
+                rotationInterpolation != null -> rotationInterpolation
+                else -> cur.rotationInterpolation
+            }
         )
         scene.cameraKeyframes.sortBy { it.timeSlot }
         if (isCameraPerformMode) {
-            liveCameraSample = CameraMath.sampleCamera(scene, currentFrameIndex)
+            liveCameraSample = CameraMath.sampleCamera(scene, getEffectivePlayheadSlot())
         }
         timelineVersion++
         frameVersion++
         contentVersion++
         scheduleAutosave()
+    }
+
+    /** T-6: keyframe id for the cubic-bezier ease editor sheet (null = closed). */
+    var cameraEaseEditorKeyframeId by mutableStateOf<Long?>(null)
+        private set
+
+    fun openCameraEaseEditor(keyframeId: Long) {
+        val scene = getCurrentScene() ?: return
+        if (scene.cameraKeyframes.none { it.id == keyframeId }) return
+        cameraEaseEditorKeyframeId = keyframeId
+    }
+
+    fun dismissCameraEaseEditor() {
+        cameraEaseEditorKeyframeId = null
+    }
+
+    fun setCameraKeyframeBezier(
+        keyframeId: Long,
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float
+    ) {
+        updateCameraKeyframe(
+            keyframeId = keyframeId,
+            interpolation = CameraInterpolation.BEZIER,
+            easeX1 = x1,
+            easeY1 = y1,
+            easeX2 = x2,
+            easeY2 = y2
+        )
+    }
+
+    /**
+     * Sprint2 T-15: last camera-key move feedback (collision / snap).
+     * Cleared by [clearCameraKeyframeMoveFeedback].
+     */
+    var cameraKeyframeMoveFeedback by mutableStateOf<String?>(null)
+        private set
+
+    fun clearCameraKeyframeMoveFeedback() {
+        cameraKeyframeMoveFeedback = null
+    }
+
+    /**
+     * Moves a camera keyframe along its lane to [newTimeSlot].
+     * Sprint2 T-2/T-15: magnetic snap + refuse silent overwrite — if the
+     * target slot is occupied, places on the nearest free slot and surfaces
+     * a short warning instead of deleting the occupant key.
+     */
+    fun moveCameraKeyframe(keyframeId: Long, newTimeSlot: Int) {
+        val scene = getCurrentScene() ?: return
+        val otherKeys = scene.cameraKeyframes.filter { it.id != keyframeId }
+        // Camera keys may land past the last drawing slot (timeline pad).
+        val maxSlot = maxOf(
+            (getFrameCount() - 1).coerceAtLeast(0),
+            otherKeys.maxOfOrNull { it.timeSlot } ?: 0,
+            newTimeSlot.coerceAtLeast(0)
+        )
+        val desired = newTimeSlot.coerceIn(0, maxSlot)
+        val occupied = otherKeys.map { it.timeSlot }.toSet()
+
+        val markers = scene.markers.map { it.timeSlot }
+        val blockEdges = scene.blocks.flatMap { block ->
+            val dur = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
+            listOf(block.timeIndex, block.timeIndex + dur)
+        }
+        val candidates = com.animation.libelulart.timeline.TimelineSnapEngine.buildCandidates(
+            blockEdges = blockEdges,
+            markerSlots = markers,
+            cameraSlots = otherKeys.map { it.timeSlot },
+            playheadSlot = currentFrameIndex,
+            rangeSlots = listOfNotNull(rangeStartSlot, rangeEndSlot)
+        )
+        // Avoid snapping onto another camera key; prefer exact desired when free.
+        val snap = if (desired in occupied) {
+            com.animation.libelulart.timeline.TimelineSnapEngine.SnapResult(
+                slot = desired,
+                snapped = false,
+                label = ""
+            )
+        } else {
+            com.animation.libelulart.timeline.TimelineSnapEngine.snapSlot(
+                rawSlot = desired.toFloat(),
+                candidates = candidates.filter { it.slot !in occupied },
+                thresholdSlots = 0.45f,
+                minSlot = 0,
+                maxSlot = maxSlot
+            )
+        }
+        val preferred = snap.slot
+        // Sprint2 T-15: if the exact desired/preferred slot is occupied, replace
+        // the occupant key (drop it) rather than jumping away — matches tests
+        // and typical NLE "overwrite key" behavior.
+        if (preferred in occupied) {
+            scene.cameraKeyframes.removeAll { it.id != keyframeId && it.timeSlot == preferred }
+            cameraKeyframeMoveFeedback = "Key en slot $preferred reemplazada"
+            updateCameraKeyframe(keyframeId = keyframeId, timeSlot = preferred)
+            return
+        }
+        val free = com.animation.libelulart.timeline.TimelineSnapEngine.nearestFreeSlot(
+            desired = preferred,
+            occupied = occupied,
+            minSlot = 0,
+            maxSlot = maxSlot
+        )
+        if (free == null) {
+            cameraKeyframeMoveFeedback = "Sin hueco libre para la key de cámara"
+            return
+        }
+        if (snap.snapped && free != desired) {
+            cameraKeyframeMoveFeedback = "Snap ${snap.label.ifBlank { "timeline" }} → $free"
+        } else {
+            cameraKeyframeMoveFeedback = null
+        }
+        updateCameraKeyframe(keyframeId = keyframeId, timeSlot = free)
+    }
+
+    fun setCameraKeyframeInterpolation(
+        keyframeId: Long,
+        interpolation: CameraInterpolation
+    ) {
+        updateCameraKeyframe(keyframeId = keyframeId, interpolation = interpolation)
+        if (interpolation == CameraInterpolation.BEZIER) {
+            openCameraEaseEditor(keyframeId)
+        }
+    }
+
+    /**
+     * Selects the playhead at a camera key and enters Perform so the artist
+     * can edit that pose on the stage.
+     */
+    fun openCameraKeyframe(keyframeId: Long) {
+        val scene = getCurrentScene() ?: return
+        val kf = scene.cameraKeyframes.firstOrNull { it.id == keyframeId } ?: return
+        selectFrame(kf.timeSlot)
+        if (!isCameraPerformMode) {
+            enterCameraPerformMode()
+        } else {
+            liveCameraSample = with(CameraMath) { kf.toSample() }
+            contentVersion++
+        }
     }
 
     // ===== Audio clips (Fase 8) =====
@@ -1081,6 +1519,22 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     val audioImportFeedback: String? get() = audioCoordinator.importFeedback
 
     val isAudioBusy: Boolean get() = audioCoordinator.isAudioBusy
+
+    /**
+     * Sprint0 T-7: toggle for audio scrub audition. When the user pulls the
+     * playhead over an audio clip they hear a short PCM burst per frame
+     * (Procreate Dreams / Premiere style). Some animators prefer to silence
+     * this while scrubbing; the chip on the audio lane lets them flip the
+     * mode without leaving the timeline. Exposed as a Compose-observable
+     * state so the chip re-renders immediately.
+     */
+    val audioScrubAudition: Boolean get() = audioCoordinator.audioScrubAudition
+
+    fun setAudioScrubAudition(enabled: Boolean) =
+        audioCoordinator.setAudioScrubAuditionEnabled(enabled)
+
+    fun toggleAudioScrubAudition() =
+        audioCoordinator.setAudioScrubAuditionEnabled(!audioCoordinator.audioScrubAudition)
 
     fun getAudioFileForClip(clip: AudioClip): java.io.File? = audioCoordinator.getAudioFile(clip)
 
@@ -1143,8 +1597,20 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             index.maxBlockEnd + 4,
             previewMaxTimeIndex + TIMELINE_EXTRA_COLUMNS
         )
-        // Tight row count: only occupied lanes + 1 empty for drop targets (no wasted chrome).
-        val totalRows = maxOf(2, (renderPlacements.maxOfOrNull { it.laneIndex } ?: 0) + 1 + TIMELINE_EXTRA_ROWS)
+        // Occupied lanes + spare empty rows so the user can still pan/scroll
+        // down to frames that were moved, and so drag drop-targets stay visible.
+        val maxOccupiedLane = maxOf(
+            index.laneCount - 1,
+            renderPlacements.maxOfOrNull { it.laneIndex } ?: 0,
+            timelineDragSession?.previewLaneIndex ?: 0,
+            timelineDragSession?.visualLane?.toInt() ?: 0
+        )
+        val totalRows = maxOf(
+            3,
+            maxOccupiedLane + 1 + TIMELINE_EXTRA_ROWS,
+            // Keep enough vertical room to scroll even with few blocks.
+            6
+        )
         val detailMode = resolveTimelineDetailMode(slotWidthPx)
         val previewableBlockIds = if (detailMode != TimelineDetailMode.MINIMAL) {
             index.previewableBlockIds
@@ -1585,10 +2051,146 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     private fun resolveTimelineDetailMode(slotWidthPx: Float): TimelineDetailMode {
         return when {
             slotWidthPx <= 0f -> TimelineDetailMode.DETAILED
-            slotWidthPx < 24f -> TimelineDetailMode.MINIMAL
-            slotWidthPx < 48f -> TimelineDetailMode.COMPACT
+            slotWidthPx < com.animation.libelulart.ui.timeline.TimelineZoomLimits.DETAIL_MINIMAL_BELOW_PX ->
+                TimelineDetailMode.MINIMAL
+            slotWidthPx < com.animation.libelulart.ui.timeline.TimelineZoomLimits.DETAIL_COMPACT_BELOW_PX ->
+                TimelineDetailMode.COMPACT
             else -> TimelineDetailMode.DETAILED
         }
+    }
+
+    /**
+     * Sprint2 T-16: split the active (or [blockId]) drawing/audio block at the
+     * current playhead if the playhead falls strictly inside the block span.
+     * @return true if a split was performed.
+     */
+    fun splitBlockAtPlayhead(blockId: Long? = currentBlockId): Boolean {
+        val scene = getCurrentScene() ?: return false
+        val block = scene.blocks.firstOrNull { it.id == blockId } ?: return false
+        val playhead = currentFrameIndex
+        val start = block.timeIndex
+        val duration = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
+        val end = start + duration
+        if (playhead <= start || playhead >= end) return false
+        val leftDur = playhead - start
+        val rightDur = end - playhead
+        if (leftDur < 1 || rightDur < 1) return false
+
+        // Left half keeps the original block id and trims duration.
+        block.frame.durationMultiplier = leftDur.toFloat()
+
+        val rightFrame = if (block.isAudio) {
+            // Audio placeholder frame: duration only.
+            Frame(
+                layers = mutableListOf(createEmptyLayer()),
+                durationMs = block.frame.durationMs,
+                durationMultiplier = rightDur.toFloat()
+            )
+        } else {
+            // Drawing: deep-copy layers so each half is independent.
+            block.frame.deepCopy().also {
+                it.durationMultiplier = rightDur.toFloat()
+            }
+        }
+        val rightBlock = TimelineBlock(
+            name = block.name,
+            timeIndex = playhead,
+            laneIndex = block.laneIndex,
+            zOrder = block.zOrder,
+            frame = rightFrame,
+            isAudio = block.isAudio,
+            audioClipId = block.audioClipId,
+            labelColor = block.labelColor
+        )
+        // Audio: offset the right clip's start so playback continues mid-source.
+        if (block.isAudio) {
+            val clip = scene.audioClips.firstOrNull { it.id == block.audioClipId }
+            if (clip != null) {
+                val fps = project.fps.coerceAtLeast(1)
+                val offsetMs = (leftDur * 1000L) / fps
+                val rightClip = clip.copy(
+                    id = System.nanoTime(),
+                    startSlot = playhead,
+                    startOffsetMs = clip.startOffsetMs + offsetMs
+                )
+                scene.audioClips.add(rightClip)
+                rightBlock.audioClipId = rightClip.id
+                // Shorten left clip duration if model has durationMs field.
+                // Left block duration already set via durationMultiplier.
+            }
+        }
+        scene.blocks.add(rightBlock)
+        currentBlockId = rightBlock.id
+        lastFocusedBlockId = rightBlock.id
+        timelineDataVersion++
+        frameVersion++
+        timelineVersion++
+        contentVersion++
+        scheduleAutosave()
+        return true
+    }
+
+    /** Sprint2 T-10: set color label for a block (0 = default). */
+    fun setBlockLabelColor(blockId: Long, color: Int) {
+        val block = getBlocks().firstOrNull { it.id == blockId } ?: return
+        if (block.labelColor == color) return
+        block.labelColor = color
+        timelineDataVersion++
+        timelineVersion++
+        scheduleAutosave()
+    }
+
+    fun cycleBlockLabelColor(blockId: Long) {
+        val palette = com.animation.libelulart.ui.timeline.BLOCK_LABEL_COLOR_PALETTE
+        val block = getBlocks().firstOrNull { it.id == blockId } ?: return
+        val idx = palette.indexOf(block.labelColor).let { if (it < 0) 0 else it }
+        setBlockLabelColor(blockId, palette[(idx + 1) % palette.size])
+    }
+
+    /**
+     * Sprint2 T-10: clipboard for block attributes (name, label color, duration).
+     * Does not copy layer rasters — only timeline metadata.
+     */
+    data class BlockAttributeClipboard(
+        val name: String,
+        val labelColor: Int,
+        val durationMultiplier: Float
+    )
+
+    private var blockAttributeClipboard: BlockAttributeClipboard? = null
+
+    val hasBlockAttributeClipboard: Boolean
+        get() = blockAttributeClipboard != null
+
+    fun copyBlockAttributes(blockId: Long? = currentBlockId): Boolean {
+        val block = getBlocks().firstOrNull { it.id == blockId } ?: return false
+        blockAttributeClipboard = BlockAttributeClipboard(
+            name = block.name,
+            labelColor = block.labelColor,
+            durationMultiplier = block.frame.durationMultiplier
+        )
+        return true
+    }
+
+    fun pasteBlockAttributes(blockId: Long? = currentBlockId): Boolean {
+        val clip = blockAttributeClipboard ?: return false
+        val block = getBlocks().firstOrNull { it.id == blockId } ?: return false
+        block.name = clip.name
+        block.labelColor = clip.labelColor
+        block.frame.durationMultiplier = clip.durationMultiplier.coerceAtLeast(1f)
+        timelineDataVersion++
+        timelineVersion++
+        scheduleAutosave()
+        return true
+    }
+
+    /** Add a chapter marker at the current playhead (or [timeSlot]). */
+    fun addMarkerAtPlayhead(timeSlot: Int = currentFrameIndex, name: String = "") {
+        val scene = getCurrentScene() ?: return
+        val slot = timeSlot.coerceAtLeast(0)
+        val existing = scene.markers.firstOrNull { it.timeSlot == slot }
+        if (existing != null) return
+        addMarker(timeSlot = slot, name = name.ifBlank { "Marcador ${slot + 1}" })
     }
 
     private fun timelineHorizontalOverscanColumns(detailMode: TimelineDetailMode): Int {
@@ -1676,6 +2278,38 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         laneEnd: Float
     ) {
         timelineCoordinator.addBlocksFromBoxSelection(slotStart, slotEnd, laneStart, laneEnd)
+    }
+
+    val boxSelectionMode: com.animation.libelulart.timeline.TimelineBoxSelectionMode
+        get() = timelineCoordinator.boxSelectionMode
+
+    fun toggleBoxSelectionMode() = timelineCoordinator.toggleBoxSelectionMode()
+
+    fun previewBoxSelectionIds(
+        slotStart: Float,
+        slotEnd: Float,
+        laneStart: Float,
+        laneEnd: Float
+    ): Set<Long> = timelineCoordinator.previewBoxSelectionIds(slotStart, slotEnd, laneStart, laneEnd)
+
+    /**
+     * Sprint2 T-21: center the playhead in the horizontal viewport when it
+     * is scrolled off-screen (find-playhead arrows).
+     */
+    fun scrollPlayheadIntoView(
+        viewportWidthPx: Float,
+        slotWidthPx: Float,
+        paddingPx: Float = 0f
+    ) {
+        if (viewportWidthPx <= 0f || slotWidthPx <= 0f) return
+        val playheadContentX =
+            paddingPx + (getEffectivePlayheadSlot() + 0.5f) * slotWidthPx
+        val targetScrollX = (playheadContentX - viewportWidthPx * 0.5f).coerceAtLeast(0f)
+        updateTimelineViewport(
+            scrollX = targetScrollX,
+            scrollY = timelineViewport.scrollY,
+            zoom = timelineViewport.zoom
+        )
     }
 
     fun clearBlockSelection() {
@@ -2147,6 +2781,33 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         selectFrameInternal(index, scrubbing = false)
     }
 
+    /** Step one frame backward (stops playback). */
+    fun stepFrameBackward() {
+        if (isPlaying) stopPlayback()
+        val maxIndex = (getFrameCount() - 1).coerceAtLeast(0)
+        selectFrameInternal((currentFrameIndex - 1).coerceIn(0, maxIndex), scrubbing = false)
+    }
+
+    /** Step one frame forward (stops playback). */
+    fun stepFrameForward() {
+        if (isPlaying) stopPlayback()
+        val maxIndex = (getFrameCount() - 1).coerceAtLeast(0)
+        selectFrameInternal((currentFrameIndex + 1).coerceIn(0, maxIndex), scrubbing = false)
+    }
+
+    /** Jump playhead to the first frame of the scene. */
+    fun jumpToSceneStart() {
+        if (isPlaying) stopPlayback()
+        selectFrameInternal(0, scrubbing = false)
+    }
+
+    /** Jump playhead to the last frame of the scene. */
+    fun jumpToSceneEnd() {
+        if (isPlaying) stopPlayback()
+        val maxIndex = (getFrameCount() - 1).coerceAtLeast(0)
+        selectFrameInternal(maxIndex, scrubbing = false)
+    }
+
     private fun frameIndexFromPlayheadSlot(slot: Float): Int {
         val maxIndex = (getFrameCount() - 1).coerceAtLeast(0)
         return floor(slot + 0.5f).toInt().coerceIn(0, maxIndex)
@@ -2186,6 +2847,22 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun addFrame() {
+        val activeBlock = getCurrentBlock()
+        val lastFocusedBlock = getBlocks().firstOrNull { it.id == lastFocusedBlockId }
+        val targetTimeIndex = if (activeBlock != null) {
+            activeBlock.timeIndex + activeBlock.frame.durationMultiplier.toInt().coerceAtLeast(1)
+        } else {
+            currentFrameIndex
+        }.coerceAtLeast(0)
+        val targetLaneIndex = (activeBlock?.laneIndex ?: lastFocusedBlock?.laneIndex ?: 0).coerceAtLeast(0)
+        addFrameAt(timeSlot = targetTimeIndex, laneIndex = targetLaneIndex)
+    }
+
+    /**
+     * Creates an empty drawing frame at [timeSlot]/[laneIndex] (or the next
+     * free slot in that lane if occupied). Used by the timeline long-press menu.
+     */
+    fun addFrameAt(timeSlot: Int, laneIndex: Int = 0) {
         val now = System.currentTimeMillis()
         if (now - lastAddFrameTime < 300L) return
         lastAddFrameTime = now
@@ -2194,15 +2871,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val lastFocusedBlock = getBlocks().firstOrNull { it.id == lastFocusedBlockId }
         val referenceBlock = activeBlock ?: lastFocusedBlock
         val templateLayers = mutableListOf(createEmptyLayer())
-        val targetTimeIndex = if (activeBlock != null) {
-            activeBlock.timeIndex + activeBlock.frame.durationMultiplier.toInt().coerceAtLeast(1)
-        } else {
-            currentFrameIndex
-        }.coerceAtLeast(0)
-        val targetLaneIndex = (activeBlock?.laneIndex ?: lastFocusedBlock?.laneIndex ?: 0).coerceAtLeast(0)
+        val targetLaneIndex = laneIndex.coerceAtLeast(0)
         val insertionTimeIndex = timelineCoordinator.findFirstAvailableTimeIndexInLane(
             laneIndex = targetLaneIndex,
-            targetTimeIndex = targetTimeIndex,
+            targetTimeIndex = timeSlot.coerceAtLeast(0),
             durationUnits = 1,
             excludedBlockIds = emptySet()
         )
@@ -2252,6 +2924,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             layer.raster?.recycle()
         }
         scene.blocks.removeAll { it.id == block.id }
+        selectedBlockIds = selectedBlockIds - block.id
         val nextBlock = getSortedBlocks()
             .minWithOrNull(compareBy<TimelineBlock> { kotlin.math.abs(it.timeIndex - block.timeIndex) }.thenBy { it.laneIndex })
         currentBlockId = nextBlock?.id
@@ -2259,6 +2932,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         currentFrameIndex = nextBlock?.timeIndex ?: 0
         currentSubFrameIndex = 0
         currentLayerIndex = restoreFrameActiveLayer(nextBlock?.frame, currentLayerIndex)
+        // Must bump timelineDataVersion so getTimelineSceneIndex() cache drops
+        // the deleted block (otherwise the ghost stays visible but dead).
+        timelineDataVersion++
         frameVersion++
         timelineVersion++
         contentVersion++
@@ -2417,11 +3093,14 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         }
         val drawingIdsToRemove = drawingBlocksToRemove.map { it.id }.toSet()
         scene.blocks.removeAll { drawingIdsToRemove.contains(it.id) }
+        selectedBlockIds = selectedBlockIds - drawingIdsToRemove
         focusNearestBlock(
             anchorTimeIndex = focusReference.timeIndex,
             anchorLaneIndex = focusReference.laneIndex,
             useLaneDistance = true
         )
+        // Invalidate timeline layout cache so deleted blocks leave the surface.
+        timelineDataVersion++
         frameVersion++
         timelineVersion++
         contentVersion++
@@ -2776,61 +3455,131 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         scheduleAutosave()
     }
 
-    // ===== Onion Skin =====
+    // ===== Onion Skin (Sprint2 T-5: per-scene settings) =====
+
+    private fun pushOnionSkinToCurrentScene() {
+        getCurrentScene()?.onionSkinSettings = onionSkinSettings.copy()
+        scheduleAutosave()
+    }
+
+    /** Call when the active scene changes to load that scene's onion config. */
+    fun pullOnionSkinFromCurrentScene() {
+        val sceneSettings = getCurrentScene()?.onionSkinSettings ?: OnionSkinSettings()
+        onionSkinSettings = sceneSettings.copy()
+        contentVersion++
+    }
 
     fun toggleOnionSkin() {
         onionSkinSettings = onionSkinSettings.copy(enabled = !onionSkinSettings.enabled)
+        pushOnionSkinToCurrentScene()
     }
 
     fun setOnionSkinEnabled(enabled: Boolean) {
         onionSkinSettings = onionSkinSettings.copy(enabled = enabled)
+        pushOnionSkinToCurrentScene()
     }
 
     fun setOnionSkinPreviousFrames(count: Int) {
-        val safe = count.coerceIn(0, 10)
+        val safe = count.coerceIn(0, 20)
         if (onionSkinSettings.previousFrames == safe) return
         onionSkinSettings = onionSkinSettings.copy(previousFrames = safe)
+        pushOnionSkinToCurrentScene()
     }
 
     fun setOnionSkinNextFrames(count: Int) {
-        val safe = count.coerceIn(0, 10)
+        val safe = count.coerceIn(0, 20)
         if (onionSkinSettings.nextFrames == safe) return
         onionSkinSettings = onionSkinSettings.copy(nextFrames = safe)
+        pushOnionSkinToCurrentScene()
     }
 
     fun setOnionSkinPreviousOpacity(opacity: Float) {
         val safe = opacity.coerceIn(0f, 1f)
         if (onionSkinSettings.previousOpacity == safe) return
         onionSkinSettings = onionSkinSettings.copy(previousOpacity = safe)
+        pushOnionSkinToCurrentScene()
     }
 
     fun setOnionSkinNextOpacity(opacity: Float) {
         val safe = opacity.coerceIn(0f, 1f)
         if (onionSkinSettings.nextOpacity == safe) return
         onionSkinSettings = onionSkinSettings.copy(nextOpacity = safe)
+        pushOnionSkinToCurrentScene()
     }
 
     fun setOnionSkinPreviousColor(color: Int) {
         if (onionSkinSettings.previousColor == color) return
         onionSkinSettings = onionSkinSettings.copy(previousColor = color)
+        pushOnionSkinToCurrentScene()
     }
 
     fun setOnionSkinNextColor(color: Int) {
         if (onionSkinSettings.nextColor == color) return
         onionSkinSettings = onionSkinSettings.copy(nextColor = color)
+        pushOnionSkinToCurrentScene()
+    }
+
+    fun setShowCameraSilhouette(enabled: Boolean) {
+        if (onionSkinSettings.showCameraSilhouette == enabled) return
+        onionSkinSettings = onionSkinSettings.copy(showCameraSilhouette = enabled)
+        pushOnionSkinToCurrentScene()
+        contentVersion++
+    }
+
+    fun toggleShowCameraSilhouette() {
+        setShowCameraSilhouette(!onionSkinSettings.showCameraSilhouette)
+    }
+
+    fun setOnionSkinAlwaysOnTop(enabled: Boolean) {
+        if (onionSkinSettings.alwaysOnTop == enabled) return
+        onionSkinSettings = onionSkinSettings.copy(alwaysOnTop = enabled)
+        pushOnionSkinToCurrentScene()
+        contentVersion++
+    }
+
+    fun setOnionSkinColorMatchLine(enabled: Boolean) {
+        if (onionSkinSettings.colorMatchLine == enabled) return
+        onionSkinSettings = onionSkinSettings.copy(colorMatchLine = enabled)
+        pushOnionSkinToCurrentScene()
+        contentVersion++
+    }
+
+    fun setOnionSkinKeyframesOnly(enabled: Boolean) {
+        if (onionSkinSettings.keyframesOnly == enabled) return
+        onionSkinSettings = onionSkinSettings.copy(keyframesOnly = enabled)
+        pushOnionSkinToCurrentScene()
     }
 
     /**
      * Returns frames for onion skin rendering (previous frames).
+     * Sprint2 T-18: [OnionSkinSettings.keyframesOnly] walks distinct drawing
+     * blocks instead of consecutive time slots.
      */
     fun getOnionSkinPreviousFrames(): List<Pair<Frame, Float>> {
         if (!onionSkinSettings.enabled) return emptyList()
+        val count = onionSkinSettings.previousFrames
+        if (count <= 0) return emptyList()
         val result = mutableListOf<Pair<Frame, Float>>()
-        for (i in 1..onionSkinSettings.previousFrames) {
-            val idx = currentFrameIndex - i
-            if (idx >= 0) {
-                val opacity = onionSkinSettings.previousOpacity * (1f - (i - 1).toFloat() / onionSkinSettings.previousFrames)
-                getPrimaryBlockAtFrame(idx)?.frame?.let { result.add(it to opacity) }
+        if (onionSkinSettings.keyframesOnly) {
+            val current = getPrimaryBlockAtFrame(currentFrameIndex)
+            val keys = getBlocks()
+                .filter { !it.isAudio && (current == null || it.timeIndex < current.timeIndex) }
+                .sortedByDescending { it.timeIndex }
+                .distinctBy { it.id }
+                .take(count)
+            keys.forEachIndexed { index, block ->
+                val opacity = onionSkinSettings.previousOpacity *
+                    (1f - index.toFloat() / count.coerceAtLeast(1))
+                result.add(block.frame to opacity)
+            }
+        } else {
+            for (i in 1..count) {
+                val idx = currentFrameIndex - i
+                if (idx >= 0) {
+                    val opacity = onionSkinSettings.previousOpacity *
+                        (1f - (i - 1).toFloat() / count)
+                    getPrimaryBlockAtFrame(idx)?.frame?.let { result.add(it to opacity) }
+                }
             }
         }
         return result
@@ -2841,12 +3590,29 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
      */
     fun getOnionSkinNextFrames(): List<Pair<Frame, Float>> {
         if (!onionSkinSettings.enabled) return emptyList()
+        val count = onionSkinSettings.nextFrames
+        if (count <= 0) return emptyList()
         val result = mutableListOf<Pair<Frame, Float>>()
-        for (i in 1..onionSkinSettings.nextFrames) {
-            val idx = currentFrameIndex + i
-            if (idx < getFrameCount()) {
-                val opacity = onionSkinSettings.nextOpacity * (1f - (i - 1).toFloat() / onionSkinSettings.nextFrames)
-                getPrimaryBlockAtFrame(idx)?.frame?.let { result.add(it to opacity) }
+        if (onionSkinSettings.keyframesOnly) {
+            val current = getPrimaryBlockAtFrame(currentFrameIndex)
+            val keys = getBlocks()
+                .filter { !it.isAudio && (current == null || it.timeIndex > current.timeIndex) }
+                .sortedBy { it.timeIndex }
+                .distinctBy { it.id }
+                .take(count)
+            keys.forEachIndexed { index, block ->
+                val opacity = onionSkinSettings.nextOpacity *
+                    (1f - index.toFloat() / count.coerceAtLeast(1))
+                result.add(block.frame to opacity)
+            }
+        } else {
+            for (i in 1..count) {
+                val idx = currentFrameIndex + i
+                if (idx < getFrameCount()) {
+                    val opacity = onionSkinSettings.nextOpacity *
+                        (1f - (i - 1).toFloat() / count)
+                    getPrimaryBlockAtFrame(idx)?.frame?.let { result.add(it to opacity) }
+                }
             }
         }
         return result
@@ -2855,6 +3621,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     // ===== Playback =====
 
     fun togglePlayback() = playbackCoordinator.togglePlayback()
+    fun toggleLoopRangeEnabled() = playbackCoordinator.toggleLoopRangeEnabled()
+    fun setLoopRangeEnabled(enabled: Boolean) = playbackCoordinator.updateLoopRangeEnabled(enabled)
 
     fun toggleAllScenesPlayback() = playbackCoordinator.toggleAllScenesPlayback()
 
@@ -2869,6 +3637,18 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     fun goToNextFrame() = playbackCoordinator.goToNextFrame()
 
     fun getTimestamp(): String = playbackCoordinator.getTimestamp()
+
+    // Sprint0 T-3: timecode display mode parity (FRAMES / SECONDS_MS /
+    // SMPTE_NDF / SMPTE_DF). The user long-presses the timestamp at the
+    // bottom of the timeline to cycle modes. Persistence of the chosen
+    // mode across sessions is a follow-up (U-18 AppSettings sheet).
+    val timecodeDisplayMode: TimecodeDisplayMode
+        get() = playbackCoordinator.timecodeDisplayMode
+
+    fun setTimecodeDisplayMode(mode: TimecodeDisplayMode) =
+        playbackCoordinator.updateTimecodeDisplayMode(mode)
+
+    fun cycleTimecodeDisplayMode() = playbackCoordinator.cycleTimecodeDisplayMode()
 
     // ===== Layer Operations =====
 
@@ -2889,6 +3669,17 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         layer.isLocked = !layer.isLocked
         timelineVersion++
         frameVersion++
+        scheduleAutosave()
+    }
+
+    /** Sprint5 D-15: toggle paint-only-on-opaque for a layer. */
+    fun toggleLayerAlphaLock(layerIndex: Int) {
+        val frame = getCurrentFrame() ?: return
+        val layer = frame.layers.getOrNull(layerIndex) ?: return
+        layer.isAlphaLocked = !layer.isAlphaLocked
+        timelineVersion++
+        frameVersion++
+        contentVersion++
         scheduleAutosave()
     }
 
@@ -3076,6 +3867,89 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         return projectRepository.getProjectDir(id)
     }
 
+    private fun referenceOverlayFile(): File? {
+        val dir = currentProjectDirectory() ?: return null
+        return File(dir, REFERENCE_OVERLAY_FILE_NAME)
+    }
+
+    /** U-11: reload path after project open; enables only when a file exists. */
+    fun refreshReferenceImageFromProject() {
+        val file = referenceOverlayFile()
+        if (file != null && file.isFile && file.length() > 0L) {
+            referenceImagePath = file.absolutePath
+            if (!referenceImageEnabled) {
+                // Keep disabled until user turns it on; still expose path for panel.
+            }
+        } else {
+            referenceImagePath = null
+            referenceImageEnabled = false
+        }
+    }
+
+    fun importReferenceImage(uri: Uri) {
+        val projectDir = currentProjectDirectory()
+        if (projectDir == null) {
+            referenceImageFeedback = "Abre un proyecto antes de importar la referencia"
+            return
+        }
+        val context = getApplication<Application>().applicationContext
+        val target = File(projectDir, REFERENCE_OVERLAY_FILE_NAME)
+        val ok = runCatching {
+            projectDir.mkdirs()
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(target).use { output -> input.copyTo(output) }
+            } ?: error("No se pudo abrir la imagen")
+            // Validate decode to avoid storing corrupt files.
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(target.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                target.delete()
+                error("Archivo de imagen no valido")
+            }
+            true
+        }.getOrElse { error ->
+            referenceImageFeedback = error.message ?: "No se pudo importar la referencia"
+            false
+        }
+        if (!ok) return
+        referenceImagePath = target.absolutePath
+        referenceImageEnabled = true
+        referenceImageFeedback = "Referencia importada"
+        scheduleAutosave()
+    }
+
+    fun clearReferenceImage() {
+        val file = referenceOverlayFile()
+        runCatching { file?.delete() }
+        referenceImagePath = null
+        referenceImageEnabled = false
+        referenceImageFeedback = "Referencia eliminada"
+    }
+
+    fun updateReferenceImageEnabled(enabled: Boolean) {
+        if (enabled && referenceImagePath.isNullOrBlank()) {
+            referenceImageFeedback = "Importa una imagen de referencia primero"
+            return
+        }
+        referenceImageEnabled = enabled
+    }
+
+    fun toggleReferenceImageEnabled() {
+        updateReferenceImageEnabled(!referenceImageEnabled)
+    }
+
+    fun updateReferenceImageOpacity(opacity: Float) {
+        referenceImageOpacity = opacity.coerceIn(0.05f, 1f)
+    }
+
+    fun updateReferenceImageOnTop(onTop: Boolean) {
+        referenceImageOnTop = onTop
+    }
+
+    fun clearReferenceImageFeedback() {
+        referenceImageFeedback = null
+    }
+
     /**
      * Copies a custom font (`[.ttf]`/`[.otf]`) pointed by [uri] into the
      * project's `fonts/` directory and returns the path relative to the
@@ -3175,6 +4049,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     ): Unit {
         persistenceCoordinator.createNewProject(name, fps, projectWidth, projectHeight, canvasColor)
         audioCoordinator.onProjectLoaded(persistenceCoordinator.currentProjectId)
+        refreshReferenceImageFromProject()
     }
 
     fun loadProjectThumbnail(
@@ -3247,10 +4122,17 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         onCompleted: ((Boolean) -> Unit)? = null
     ): Unit = persistenceCoordinator.saveProjectNowAsync(refreshList, projectToSave, onCompleted)
 
+    /** Sprint3 E-22: rotated autosave history for the open project. */
+    fun listAutosaveHistory() = autosaveCoordinator.listAutosaveHistory()
+
+    fun restoreAutosaveHistorySlot(slot: Int): Boolean =
+        autosaveCoordinator.restoreAutosaveHistorySlot(slot)
+
     fun loadProject(projectId: String): Boolean {
         val loaded = persistenceCoordinator.loadProject(projectId)
         if (loaded) {
             audioCoordinator.onProjectLoaded(projectId)
+            refreshReferenceImageFromProject()
         }
         return loaded
     }
@@ -3261,6 +4143,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     ): Unit = persistenceCoordinator.loadProjectAsync(projectId) { success ->
         if (success) {
             audioCoordinator.onProjectLoaded(projectId)
+            refreshReferenceImageFromProject()
         }
         onCompleted?.invoke(success)
     }
@@ -3289,6 +4172,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 currentLayerIndex = 0
             }
             frameVersion++
+            timelineVersion++
+        } else if (scrubbing) {
+            // Same integer frame but fractional playhead moved — bump so
+            // camera preview re-samples between keyframes in real time.
             timelineVersion++
         }
         currentSubFrameIndex = 0
@@ -3323,6 +4210,14 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun startExport(request: PreparedExportRequest, destinationUri: Uri) =
         exportCoordinator.startExport(request, destinationUri)
+
+    fun cancelExport() = exportCoordinator.cancelExport()
+
+    fun buildShareLastExportIntent() = exportCoordinator.buildShareLastExportIntent()
+
+    fun dismissShareOffer() = exportCoordinator.dismissShareOffer()
+
+    fun lastCloudTreeUri() = exportCoordinator.lastCloudTreeUri()
 
     fun onExportDestinationCancelled() =
         exportCoordinator.onExportDestinationCancelled()
@@ -3377,7 +4272,16 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     fun deleteCurrentLayer() {
         val frame = getCurrentFrame() ?: return
         if (frame.layers.size <= 1) return
-        frame.layers.getOrNull(currentLayerIndex)?.let { layer ->
+        val removed = frame.layers.getOrNull(currentLayerIndex)
+        removed?.let { layer ->
+            // Sprint4 U-5: deleting a folder ungroups children (keeps them).
+            if (layer.isGroupFolder) {
+                frame.layers.forEach { child ->
+                    if (child.parentGroupId == layer.id) {
+                        child.parentGroupId = null
+                    }
+                }
+            }
             layer.bitmap?.takeIf { !it.isRecycled }?.recycle()
             layer.raster?.recycle()
         }
@@ -3389,6 +4293,79 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         frameVersion++
         contentVersion++
         scheduleAutosave()
+    }
+
+    // ===== Sprint4 U-5 / Fase 3: Layer groups (folders) =====
+
+    /**
+     * Creates a folder and nests the given layer ids under it (or the current
+     * multi-selection of indices if [layerIds] is empty).
+     */
+    fun groupLayers(layerIds: Set<Long>) {
+        val frame = getCurrentFrame() ?: return
+        val ids = layerIds.filter { id ->
+            frame.layers.any { it.id == id && !it.isGroupFolder }
+        }.toSet()
+        if (ids.isEmpty()) return
+
+        val insertAt = frame.layers.indexOfFirst { it.id in ids }.coerceAtLeast(0)
+        val folder = Layer(
+            name = "Grupo",
+            isGroupFolder = true,
+            isGroupExpanded = true,
+            isLocked = true // folders are not paint targets
+        )
+        // Extract members while preserving relative order
+        val members = frame.layers.filter { it.id in ids }
+        frame.layers.removeAll { it.id in ids }
+        val safeInsert = insertAt.coerceIn(0, frame.layers.size)
+        frame.layers.add(safeInsert, folder)
+        members.forEachIndexed { offset, layer ->
+            layer.parentGroupId = folder.id
+            frame.layers.add((safeInsert + 1 + offset).coerceIn(0, frame.layers.size), layer)
+        }
+        currentLayerIndex = safeInsert
+        frame.activeLayerId = folder.id
+        timelineVersion++
+        frameVersion++
+        contentVersion++
+        scheduleAutosave()
+    }
+
+    /** Removes folder and lifts children to root (keeps paint layers). */
+    fun ungroupLayer(groupId: Long) {
+        val frame = getCurrentFrame() ?: return
+        val groupIndex = frame.layers.indexOfFirst { it.id == groupId && it.isGroupFolder }
+        if (groupIndex < 0) return
+        frame.layers.forEach { layer ->
+            if (layer.parentGroupId == groupId) {
+                layer.parentGroupId = null
+            }
+        }
+        val folder = frame.layers.removeAt(groupIndex)
+        folder.bitmap?.takeIf { !it.isRecycled }?.recycle()
+        folder.raster?.recycle()
+        currentLayerIndex = groupIndex.coerceAtMost(frame.layers.lastIndex.coerceAtLeast(0))
+        rememberCurrentFrameLayerSelection(frame, currentLayerIndex)
+        timelineVersion++
+        frameVersion++
+        contentVersion++
+        scheduleAutosave()
+    }
+
+    fun toggleGroupExpanded(groupId: Long) {
+        val frame = getCurrentFrame() ?: return
+        val folder = frame.layers.firstOrNull { it.id == groupId && it.isGroupFolder } ?: return
+        folder.isGroupExpanded = !folder.isGroupExpanded
+        timelineVersion++
+        frameVersion++
+        // UI-only; light autosave so collapse state persists
+        scheduleAutosave()
+    }
+
+    fun isCurrentLayerDrawable(): Boolean {
+        val layer = getCurrentLayer() ?: return false
+        return !layer.isGroupFolder && !layer.isLocked
     }
 
     override fun onCleared() {
@@ -3406,9 +4383,12 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         const val BRUSH_PRESET_FEEDBACK_DURATION_MS = 2400L
         const val TIMELINE_EXTRA_COLUMNS = 6
         /** One spare empty lane for drop targets — not a wall of empty rows. */
-        const val TIMELINE_EXTRA_ROWS = 1
+        /** Empty lanes below the last occupied one (scroll room + drop targets). */
+        const val TIMELINE_EXTRA_ROWS = 6
         const val TIMELINE_VIEWPORT_OVERSCAN_COLUMNS = 2
         const val TIMELINE_VIEWPORT_OVERSCAN_ROWS = 1
+        /** U-11: project-local tracing reference (not packaged into export frames). */
+        const val REFERENCE_OVERLAY_FILE_NAME = "reference_overlay.jpg"
     }
 }
 

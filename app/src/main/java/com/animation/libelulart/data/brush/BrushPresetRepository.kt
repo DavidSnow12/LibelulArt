@@ -4,6 +4,7 @@ import android.content.Context
 import com.animation.libelulart.model.BrushPreset
 import com.animation.libelulart.model.BrushShape
 import com.animation.libelulart.model.DrawingTool
+import com.animation.libelulart.model.LassoShape
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -250,6 +251,30 @@ class BrushPresetRepository(context: Context) {
             put("factoryKey", preset.factoryKey)
             put("pressureCurveX", preset.pressureCurveX.toDouble())
             put("pressureCurveY", preset.pressureCurveY.toDouble())
+            put("sizeCurveX", preset.sizeCurveX.toDouble())
+            put("sizeCurveY", preset.sizeCurveY.toDouble())
+            put("opacityCurveX", preset.opacityCurveX.toDouble())
+            put("opacityCurveY", preset.opacityCurveY.toDouble())
+            put("flowCurveX", preset.flowCurveX.toDouble())
+            put("flowCurveY", preset.flowCurveY.toDouble())
+            put("scatterCurveX", preset.scatterCurveX.toDouble())
+            put("scatterCurveY", preset.scatterCurveY.toDouble())
+            put("rotationCurveX", preset.rotationCurveX.toDouble())
+            put("rotationCurveY", preset.rotationCurveY.toDouble())
+            put("velocitySizeAmount", preset.velocitySizeAmount.toDouble())
+            put("tiltSizeAmount", preset.tiltSizeAmount.toDouble())
+            put("scatterAmount", preset.scatterAmount.toDouble())
+            put("sizeJitter", preset.sizeJitter.toDouble())
+            put("rotationJitter", preset.rotationJitter.toDouble())
+            put("stampCount", preset.stampCount)
+            put("hueJitter", preset.hueJitter.toDouble())
+            put("satJitter", preset.satJitter.toDouble())
+            put("lumJitter", preset.lumJitter.toDouble())
+            put("fillTolerance", preset.fillTolerance)
+            put("fillSampleMerged", preset.fillSampleMerged)
+            put("fillEightConnected", preset.fillEightConnected)
+            put("eraserHardness", preset.eraserHardness.toDouble())
+            put("lassoShape", preset.lassoShape.name)
             put("createdAt", preset.createdAt)
         }
     }
@@ -260,9 +285,13 @@ class BrushPresetRepository(context: Context) {
     ): BrushPreset? {
         val tool = runCatching { DrawingTool.valueOf(obj.optString("tool", DrawingTool.PEN.name)) }
             .getOrDefault(DrawingTool.PEN)
-            .let { if (it == DrawingTool.BRUSH) DrawingTool.BRUSH else DrawingTool.PEN }
+            // BUG-BR.8: preserve ERASER pre-roundtrip (was previously demoted to PEN).
+            .let { BrushPreset.normalizePersistableTool(it) }
         val shape = runCatching { BrushShape.valueOf(obj.optString("shape", BrushShape.ROUND.name)) }
             .getOrDefault(BrushShape.ROUND)
+        val lassoShape = runCatching {
+            LassoShape.valueOf(obj.optString("lassoShape", LassoShape.FREEHAND.name))
+        }.getOrDefault(LassoShape.FREEHAND)
 
         val sanitizedName = sanitizePresetName(
             rawName = obj.optString("name"),
@@ -286,6 +315,30 @@ class BrushPresetRepository(context: Context) {
             factoryKey = obj.optString("factoryKey").takeIf { it in FACTORY_PRESET_KEYS },
             pressureCurveX = obj.optDouble("pressureCurveX", 0.5).toFloat(),
             pressureCurveY = obj.optDouble("pressureCurveY", 0.5).toFloat(),
+            sizeCurveX = obj.optDouble("sizeCurveX", obj.optDouble("pressureCurveX", 0.5)).toFloat(),
+            sizeCurveY = obj.optDouble("sizeCurveY", obj.optDouble("pressureCurveY", 0.5)).toFloat(),
+            opacityCurveX = obj.optDouble("opacityCurveX", obj.optDouble("pressureCurveX", 0.5)).toFloat(),
+            opacityCurveY = obj.optDouble("opacityCurveY", obj.optDouble("pressureCurveY", 0.5)).toFloat(),
+            flowCurveX = obj.optDouble("flowCurveX", 0.5).toFloat(),
+            flowCurveY = obj.optDouble("flowCurveY", 0.5).toFloat(),
+            scatterCurveX = obj.optDouble("scatterCurveX", 0.5).toFloat(),
+            scatterCurveY = obj.optDouble("scatterCurveY", 0.5).toFloat(),
+            rotationCurveX = obj.optDouble("rotationCurveX", 0.5).toFloat(),
+            rotationCurveY = obj.optDouble("rotationCurveY", 0.5).toFloat(),
+            velocitySizeAmount = obj.optDouble("velocitySizeAmount", 0.0).toFloat(),
+            tiltSizeAmount = obj.optDouble("tiltSizeAmount", 0.0).toFloat(),
+            scatterAmount = obj.optDouble("scatterAmount", 0.0).toFloat(),
+            sizeJitter = obj.optDouble("sizeJitter", 0.0).toFloat(),
+            rotationJitter = obj.optDouble("rotationJitter", 0.0).toFloat(),
+            stampCount = obj.optInt("stampCount", 1).coerceIn(1, 8),
+            hueJitter = obj.optDouble("hueJitter", 0.0).toFloat(),
+            satJitter = obj.optDouble("satJitter", 0.0).toFloat(),
+            lumJitter = obj.optDouble("lumJitter", 0.0).toFloat(),
+            fillTolerance = obj.optInt("fillTolerance", 30).coerceIn(0, 255),
+            fillSampleMerged = obj.optBoolean("fillSampleMerged", false),
+            fillEightConnected = obj.optBoolean("fillEightConnected", false),
+            eraserHardness = obj.optDouble("eraserHardness", 1.0).toFloat().coerceIn(0f, 1f),
+            lassoShape = lassoShape,
             createdAt = obj.optLong("createdAt", System.currentTimeMillis())
         )
     }

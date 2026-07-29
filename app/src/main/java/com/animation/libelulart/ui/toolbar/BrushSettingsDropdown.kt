@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,12 +16,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
@@ -34,10 +37,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
@@ -48,12 +53,18 @@ import com.animation.libelulart.data.brush.BrushPreviewKind
 import com.animation.libelulart.data.brush.BrushPreviewRenderer
 import com.animation.libelulart.data.brush.BrushPreviewSpec
 import com.animation.libelulart.data.brush.resolveVisualBrushFamily
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.animation.libelulart.model.BrushBrowserFilter
 import com.animation.libelulart.model.BrushPreset
 import com.animation.libelulart.model.BrushBrowserCategory
+import com.animation.libelulart.model.BrushBrowserSortMode
 import com.animation.libelulart.model.BrushShape
 import com.animation.libelulart.model.BrushTextureEntry
 import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.browserCategory
+import com.animation.libelulart.model.browserTags
+import com.animation.libelulart.model.favoriteKey
 import com.animation.libelulart.ui.theme.AccentPink
 import com.animation.libelulart.ui.theme.DarkSurface
 import com.animation.libelulart.ui.theme.DarkSurfaceVariant
@@ -63,6 +74,7 @@ import com.animation.libelulart.ui.theme.TextSecondary
 import com.animation.libelulart.ui.theme.WarmAccent
 import com.animation.libelulart.viewmodel.AnimationViewModel
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 @Composable
 internal fun BrushSettingsDropdown(
@@ -90,7 +102,7 @@ internal fun BrushSettingsDropdown(
     LaunchedEffect(isCompactLayout) {
         viewModel.updateBrushLibraryCompactLayout(isCompactLayout)
     }
-    val visiblePresets = remember(viewModel.brushPresets, tool) {
+    val basePresets = remember(viewModel.brushPresets, tool) {
         viewModel.brushPresets
             .filter { preset -> preset.tool == tool }
             .ifEmpty { viewModel.brushPresets }
@@ -103,28 +115,92 @@ internal fun BrushSettingsDropdown(
                 )
             )
     }
+    val visiblePresets = remember(
+        basePresets,
+        viewModel.brushBrowserQuery,
+        viewModel.brushBrowserActiveTag,
+        viewModel.brushBrowserFavoritesOnly,
+        viewModel.brushFavoriteKeys,
+        viewModel.brushBrowserSortMode
+    ) {
+        BrushBrowserFilter.filterAndSortPresets(
+            presets = basePresets,
+            query = viewModel.brushBrowserQuery,
+            activeTag = viewModel.brushBrowserActiveTag,
+            favoritesOnly = viewModel.brushBrowserFavoritesOnly,
+            favoriteKeys = viewModel.brushFavoriteKeys,
+            mode = viewModel.brushBrowserSortMode
+        )
+    }
     val factoryPresets = remember(visiblePresets) { visiblePresets.filter(::presetIsFactory) }
     val userPresets = remember(visiblePresets) { visiblePresets.filterNot(::presetIsFactory) }
+    val factoryPresetsUnfiltered = remember(basePresets) { basePresets.filter(::presetIsFactory) }
+    val userPresetsUnfiltered = remember(basePresets) { basePresets.filterNot(::presetIsFactory) }
+    val filteredTextures = remember(
+        viewModel.brushTextureEntries,
+        viewModel.brushBrowserQuery,
+        viewModel.brushBrowserActiveTag,
+        viewModel.brushBrowserFavoritesOnly,
+        viewModel.brushFavoriteKeys,
+        viewModel.brushBrowserSortMode
+    ) {
+        BrushBrowserFilter.filterAndSortTextures(
+            entries = viewModel.brushTextureEntries,
+            query = viewModel.brushBrowserQuery,
+            activeTag = viewModel.brushBrowserActiveTag,
+            favoritesOnly = viewModel.brushBrowserFavoritesOnly,
+            favoriteKeys = viewModel.brushFavoriteKeys,
+            mode = viewModel.brushBrowserSortMode
+        )
+    }
+    // Keep category rail stable from unfiltered base so empty search doesn't hide rails.
     val visibleCategories = remember(
         viewModel.brushBrowserCategories,
-        factoryPresets,
-        userPresets,
+        factoryPresetsUnfiltered,
+        userPresetsUnfiltered,
         viewModel.brushTextureEntries
     ) {
         viewModel.brushBrowserCategories.filter { category ->
             when {
-                category == BrushBrowserCategory.USER_BRUSHES -> userPresets.isNotEmpty()
+                category == BrushBrowserCategory.USER_BRUSHES -> userPresetsUnfiltered.isNotEmpty()
                 category.isTextureCategory -> viewModel.brushTextureEntries.any { it.browserCategory() == category }
-                else -> factoryPresets.any { it.browserCategory() == category }
+                else -> factoryPresetsUnfiltered.any { it.browserCategory() == category }
             }
         }
     }
-    val categoryCounts = remember(factoryPresets, userPresets, viewModel.brushTextureEntries) {
+    val categoryCounts = remember(factoryPresets, userPresets, filteredTextures) {
         BrushBrowserCategory.entries.associateWith { category ->
             when {
                 category == BrushBrowserCategory.USER_BRUSHES -> userPresets.size
-                category.isTextureCategory -> viewModel.brushTextureEntries.count { it.browserCategory() == category }
+                category.isTextureCategory -> filteredTextures.count { it.browserCategory() == category }
                 else -> factoryPresets.count { it.browserCategory() == category }
+            }
+        }
+    }
+    val availableTags = remember(
+        viewModel.brushBrowserCategory,
+        factoryPresetsUnfiltered,
+        userPresetsUnfiltered,
+        viewModel.brushTextureEntries
+    ) {
+        when (viewModel.brushBrowserCategory) {
+            BrushBrowserCategory.TEXTURES,
+            BrushBrowserCategory.IMPORTED -> {
+                viewModel.brushTextureEntries
+                    .filter { it.browserCategory() == viewModel.brushBrowserCategory }
+                    .flatMap { it.browserTags() }
+                    .distinct()
+                    .sorted()
+            }
+            BrushBrowserCategory.USER_BRUSHES -> {
+                userPresetsUnfiltered.flatMap { it.browserTags() }.distinct().sorted()
+            }
+            else -> {
+                factoryPresetsUnfiltered
+                    .filter { it.browserCategory() == viewModel.brushBrowserCategory }
+                    .flatMap { it.browserTags() }
+                    .distinct()
+                    .sorted()
             }
         }
     }
@@ -144,7 +220,11 @@ internal fun BrushSettingsDropdown(
             id = "live-preview",
             name = activePreset?.name ?: presetBaseName,
             color = viewModel.brushSettings.color,
-            tool = if (tool == DrawingTool.BRUSH) DrawingTool.BRUSH else DrawingTool.PEN,
+            // BUG-BR.7: reuse the shared normalizer so a preview built while
+            // the Eraser is active reflects ERASER instead of silently
+            // collapsing to PEN (the rendering hint for the live card and
+            // the toolbar icon both depend on `tool`).
+            tool = BrushPreset.normalizePersistableTool(tool),
             size = viewModel.brushSettings.size,
             opacity = viewModel.brushSettings.opacity,
             pressureSizeEnabled = viewModel.brushSettings.pressureSizeEnabled,
@@ -211,10 +291,32 @@ internal fun BrushSettingsDropdown(
                 )
             }
 
+            BrushBrowserSearchBar(
+                query = viewModel.brushBrowserQuery,
+                onQueryChange = viewModel::updateBrushBrowserQuery,
+                favoritesOnly = viewModel.brushBrowserFavoritesOnly,
+                onToggleFavorites = viewModel::toggleBrushBrowserFavoritesOnly,
+                sortMode = viewModel.brushBrowserSortMode,
+                onSortMode = viewModel::setBrushBrowserSortMode,
+                compact = isCompactLayout
+            )
+
+            if (availableTags.isNotEmpty()) {
+                BrushBrowserTagRow(
+                    tags = availableTags,
+                    activeTag = viewModel.brushBrowserActiveTag,
+                    onSelectTag = { tag ->
+                        viewModel.selectBrushBrowserTag(
+                            if (viewModel.brushBrowserActiveTag == tag) null else tag
+                        )
+                    }
+                )
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = layout.contentMinHeight, max = dropdownMaxHeight - 92.dp),
+                    .heightIn(min = layout.contentMinHeight, max = dropdownMaxHeight - 148.dp),
                 horizontalArrangement = Arrangement.spacedBy(layout.contentGap)
             ) {
                 Column(
@@ -252,7 +354,7 @@ internal fun BrushSettingsDropdown(
                             when (viewModel.brushBrowserCategory) {
                                 BrushBrowserCategory.TEXTURES,
                                 BrushBrowserCategory.IMPORTED -> {
-                                    val visibleTextures = viewModel.brushTextureEntries.filter {
+                                    val visibleTextures = filteredTextures.filter {
                                         it.browserCategory() == viewModel.brushBrowserCategory
                                     }
                                     BrushTextureVerticalList(
@@ -261,9 +363,19 @@ internal fun BrushSettingsDropdown(
                                         entries = visibleTextures,
                                         thumbnailPaths = viewModel.brushTextureThumbnailPaths,
                                         selectedReference = activeTextureReference,
+                                        favoriteKeys = viewModel.brushFavoriteKeys,
                                         onApply = { entry -> viewModel.applyBrushTextureReference(entry.reference) },
+                                        onToggleFavorite = viewModel::toggleTextureFavorite,
                                         onImportTexture = onImportTexture,
-                                        onClearTexture = onClearTexture
+                                        onClearTexture = onClearTexture,
+                                        emptyMessage = if (viewModel.brushBrowserQuery.isNotBlank() ||
+                                            viewModel.brushBrowserActiveTag != null ||
+                                            viewModel.brushBrowserFavoritesOnly
+                                        ) {
+                                            "Sin texturas para este filtro."
+                                        } else {
+                                            "No hay texturas en esta categoria."
+                                        }
                                     )
                                 }
 
@@ -275,15 +387,26 @@ internal fun BrushSettingsDropdown(
                                         thumbnailPaths = viewModel.brushPresetThumbnailPaths,
                                         selectedPresetId = viewModel.lastAppliedPresetId,
                                         selectionPulse = viewModel.brushPresetSelectionPulse,
+                                        favoriteKeys = viewModel.brushFavoriteKeys,
                                         onApply = viewModel::applyPreset,
+                                        onToggleFavorite = viewModel::togglePresetFavorite,
                                         onRename = { preset -> viewModel.beginRenamePreset(preset.id) },
                                         onDelete = { preset -> viewModel.requestDeletePreset(preset.id) },
-                                        emptyMessage = "Aun no tienes pinceles guardados."
+                                        emptyMessage = if (viewModel.brushBrowserQuery.isNotBlank() ||
+                                            viewModel.brushBrowserActiveTag != null ||
+                                            viewModel.brushBrowserFavoritesOnly
+                                        ) {
+                                            "Sin pinceles para este filtro."
+                                        } else {
+                                            "Aun no tienes pinceles guardados."
+                                        }
                                     )
                                 }
 
                                 else -> {
-                                    val categoryPresets = factoryPresets.filter { it.browserCategory() == viewModel.brushBrowserCategory }
+                                    val categoryPresets = factoryPresets.filter {
+                                        it.browserCategory() == viewModel.brushBrowserCategory
+                                    }
                                     BrushPresetVerticalList(
                                         title = viewModel.brushBrowserCategory.title,
                                         subtitle = viewModel.brushBrowserCategory.subtitle,
@@ -291,10 +414,19 @@ internal fun BrushSettingsDropdown(
                                         thumbnailPaths = viewModel.brushPresetThumbnailPaths,
                                         selectedPresetId = viewModel.lastAppliedPresetId,
                                         selectionPulse = viewModel.brushPresetSelectionPulse,
+                                        favoriteKeys = viewModel.brushFavoriteKeys,
                                         onApply = viewModel::applyPreset,
+                                        onToggleFavorite = viewModel::togglePresetFavorite,
                                         onRename = { preset -> viewModel.beginRenamePreset(preset.id) },
                                         onDelete = { preset -> viewModel.requestDeletePreset(preset.id) },
-                                        emptyMessage = "No hay pinceles en esta familia para la herramienta actual."
+                                        emptyMessage = if (viewModel.brushBrowserQuery.isNotBlank() ||
+                                            viewModel.brushBrowserActiveTag != null ||
+                                            viewModel.brushBrowserFavoritesOnly
+                                        ) {
+                                            "Sin pinceles para este filtro."
+                                        } else {
+                                            "No hay pinceles en esta familia para la herramienta actual."
+                                        }
                                     )
                                 }
                             }
@@ -326,6 +458,91 @@ internal fun BrushSettingsDropdown(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BrushBrowserSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    favoritesOnly: Boolean,
+    onToggleFavorites: () -> Unit,
+    sortMode: BrushBrowserSortMode,
+    onSortMode: (BrushBrowserSortMode) -> Unit,
+    compact: Boolean
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(DarkSurfaceVariant.copy(alpha = 0.55f))
+                    .border(1.dp, DividerColor.copy(alpha = 0.28f), RoundedCornerShape(9.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (query.isEmpty()) {
+                    Text("Buscar pinceles…", color = TextSecondary, fontSize = 10.sp)
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = TextStyle(color = TextPrimary, fontSize = 11.sp),
+                    cursorBrush = SolidColor(AccentPink),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            BrushActionChip(
+                label = if (favoritesOnly) "★ Fav" else "☆ Fav",
+                accent = favoritesOnly,
+                onClick = onToggleFavorites
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            BrushBrowserSortMode.entries.forEach { mode ->
+                BrushActionChip(
+                    label = if (compact && mode == BrushBrowserSortMode.FAVORITES_FIRST) "★" else mode.label,
+                    accent = sortMode == mode,
+                    onClick = { onSortMode(mode) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrushBrowserTagRow(
+    tags: List<String>,
+    activeTag: String?,
+    onSelectTag: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("Tags", color = TextSecondary, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+        tags.take(12).forEach { tag ->
+            BrushActionChip(
+                label = tag,
+                accent = activeTag == tag,
+                onClick = { onSelectTag(tag) }
+            )
         }
     }
 }
@@ -421,7 +638,9 @@ private fun BrushPresetVerticalList(
     thumbnailPaths: Map<String, String>,
     selectedPresetId: String?,
     selectionPulse: Int,
+    favoriteKeys: Set<String>,
     onApply: (BrushPreset) -> Unit,
+    onToggleFavorite: (BrushPreset) -> Unit,
     onRename: (BrushPreset) -> Unit,
     onDelete: (BrushPreset) -> Unit,
     emptyMessage: String
@@ -451,7 +670,9 @@ private fun BrushPresetVerticalList(
                     thumbnailPath = thumbnailPaths[preset.id],
                     isSelected = preset.id == selectedPresetId,
                     selectionPulse = selectionPulse,
+                    isFavorite = preset.favoriteKey() in favoriteKeys,
                     onApply = { onApply(preset) },
+                    onToggleFavorite = { onToggleFavorite(preset) },
                     onRename = { onRename(preset) },
                     onDelete = { onDelete(preset) },
                     modifier = Modifier.fillMaxWidth()
@@ -468,9 +689,12 @@ private fun BrushTextureVerticalList(
     entries: List<BrushTextureEntry>,
     thumbnailPaths: Map<String, String>,
     selectedReference: String?,
+    favoriteKeys: Set<String>,
     onApply: (BrushTextureEntry) -> Unit,
+    onToggleFavorite: (BrushTextureEntry) -> Unit,
     onImportTexture: () -> Unit,
-    onClearTexture: () -> Unit
+    onClearTexture: () -> Unit,
+    emptyMessage: String = "No hay texturas en esta categoria."
 ) {
     Column(
         modifier = Modifier
@@ -495,78 +719,19 @@ private fun BrushTextureVerticalList(
         }
 
         if (entries.isEmpty()) {
-            Text("No hay texturas disponibles todavia.", color = TextSecondary, fontSize = 10.sp)
+            Text(emptyMessage, color = TextSecondary, fontSize = 10.sp)
         } else {
             entries.forEach { entry ->
                 BrushTextureCard(
                     entry = entry,
                     thumbnailPath = thumbnailPaths[entry.id],
                     isSelected = if (entry.isProcedural) selectedReference == null else selectedReference == entry.reference,
+                    isFavorite = entry.favoriteKey() in favoriteKeys,
                     onApply = { onApply(entry) },
+                    onToggleFavorite = { onToggleFavorite(entry) },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun BrushPresetCardGrid(
-    presets: List<BrushPreset>,
-    thumbnailPaths: Map<String, String>,
-    selectedPresetId: String?,
-    selectionPulse: Int,
-    onApply: (BrushPreset) -> Unit,
-    onRename: (BrushPreset) -> Unit,
-    onDelete: (BrushPreset) -> Unit
-) {
-    val columns = 2
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        presets.chunked(columns).forEach { rowPresets ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                rowPresets.forEach { preset ->
-                    BrushPresetCard(
-                        preset = preset,
-                        thumbnailPath = thumbnailPaths[preset.id],
-                        isSelected = preset.id == selectedPresetId,
-                        selectionPulse = selectionPulse,
-                        onApply = { onApply(preset) },
-                        onRename = { onRename(preset) },
-                        onDelete = { onDelete(preset) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                repeat(columns - rowPresets.size) {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BrushPresetSectionHeader(
-    title: String,
-    subtitle: String,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, color = TextSecondary, fontSize = 10.sp)
-        }
-        if (actionLabel != null && onAction != null) {
-            BrushActionChip(label = actionLabel, accent = true, onClick = onAction)
         }
     }
 }
@@ -577,7 +742,9 @@ private fun BrushPresetCard(
     thumbnailPath: String?,
     isSelected: Boolean,
     selectionPulse: Int,
+    isFavorite: Boolean,
     onApply: () -> Unit,
+    onToggleFavorite: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
@@ -641,6 +808,11 @@ private fun BrushPresetCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            BrushActionChip(
+                label = if (isFavorite) "★" else "☆",
+                accent = isFavorite,
+                onClick = onToggleFavorite
+            )
             BrushInfoChip(
                 label = if (isSelected) "Activo" else brushCharacterLabel(preset),
                 tint = if (isSelected) Color.White else browserCategoryAccent(preset.browserCategory())
@@ -680,7 +852,9 @@ private fun BrushTextureCard(
     entry: BrushTextureEntry,
     thumbnailPath: String?,
     isSelected: Boolean,
+    isFavorite: Boolean,
     onApply: () -> Unit,
+    onToggleFavorite: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var pulseScaleTarget by remember(entry.id) { mutableStateOf(1f) }
@@ -735,6 +909,11 @@ private fun BrushTextureCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            BrushActionChip(
+                label = if (isFavorite) "★" else "☆",
+                accent = isFavorite,
+                onClick = onToggleFavorite
+            )
             BrushInfoChip(
                 label = if (isSelected) "Activa" else textureSourceLabel(entry),
                 tint = if (isSelected) Color.White else textureSourceTint(entry)
@@ -771,6 +950,41 @@ internal fun BrushLivePreviewCard(
     compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    // U-10: loop a partial-stroke animation while the card is visible.
+    // Quantize to ~14 frames so we don't re-render on every display frame.
+    val animKey = remember(
+        preset.id,
+        preset.color,
+        preset.size,
+        preset.opacity,
+        preset.shape,
+        preset.spacing,
+        preset.customTexturePath,
+        preset.pressureCurveX,
+        preset.pressureCurveY
+    ) {
+        listOf(
+            preset.id, preset.color, preset.size, preset.opacity, preset.shape,
+            preset.spacing, preset.customTexturePath, preset.pressureCurveX, preset.pressureCurveY
+        ).joinToString("|")
+    }
+    var strokeProgress by remember(animKey) { mutableStateOf(0f) }
+    LaunchedEffect(animKey) {
+        while (true) {
+            val drawMs = 1_250L
+            val holdMs = 650L
+            val frameCount = 14
+            val frameMs = drawMs / frameCount
+            for (step in 0..frameCount) {
+                strokeProgress = step / frameCount.toFloat()
+                delay(frameMs)
+            }
+            strokeProgress = 1f
+            delay(holdMs)
+            strokeProgress = 0f
+            delay(120)
+        }
+    }
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
@@ -798,6 +1012,7 @@ internal fun BrushLivePreviewCard(
             isSelected = false,
             previewKind = BrushPreviewKind.LIVE_PREVIEW,
             thumbnailHeight = if (compact) 56.dp else 84.dp,
+            strokeProgress = strokeProgress,
             modifier = Modifier.fillMaxWidth()
         )
         if (compact) {
@@ -830,32 +1045,73 @@ internal fun rememberBrushPresetThumbnail(
     thumbnailPath: String?
 ): androidx.compose.ui.graphics.ImageBitmap? {
     val key = thumbnailPath ?: "procedural"
-    return remember<androidx.compose.ui.graphics.ImageBitmap?>(key) {
-        runCatching {
-            if (thumbnailPath != null) {
-                val file = java.io.File(thumbnailPath)
-                if (file.exists()) {
-                    android.graphics.BitmapFactory.decodeFile(file.absolutePath)
-                        ?.asImageBitmap()
-                } else null
-            } else null
-        }.getOrNull()
+    var image by remember(key) {
+        mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
     }
+    LaunchedEffect(key) {
+        if (thumbnailPath == null) {
+            image = null
+            return@LaunchedEffect
+        }
+        image = withContext(Dispatchers.IO) {
+            runCatching {
+                val file = java.io.File(thumbnailPath)
+                if (!file.exists()) return@runCatching null
+                val options = android.graphics.BitmapFactory.Options().apply {
+                    // Disk PNGs are opaque (dark background baked in); RGB_565
+                    // halves RAM for the 50+ library thumbnails open at once.
+                    inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+                }
+                android.graphics.BitmapFactory.decodeFile(file.absolutePath, options)
+                    ?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    return image
 }
 
 @Composable
 internal fun rememberBrushPreviewBitmap(
     spec: BrushPreviewSpec,
     widthPx: Int,
-    heightPx: Int
+    heightPx: Int,
+    strokeProgress: Float = 1f
 ): android.graphics.Bitmap? {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val key = "${spec.stableId}_${spec.size}_${spec.opacity}_${spec.shape}_${spec.textureReference}_${widthPx}x${heightPx}"
-    return remember<android.graphics.Bitmap?>(key) {
-        runCatching {
-            BrushPreviewRenderer(context).render(spec, widthPx, heightPx)
-        }.getOrNull()
+    val appContext = context.applicationContext
+    // Quantize progress so small float noise doesn't thrash the cache.
+    val progressStep = if (spec.previewKind == BrushPreviewKind.LIVE_PREVIEW) {
+        (strokeProgress.coerceIn(0f, 1f) * 14f).roundToInt()
+    } else {
+        14
     }
+    val key = listOf(
+        spec.stableId,
+        spec.size,
+        spec.opacity,
+        spec.shape,
+        spec.color,
+        spec.pressureCurveX,
+        spec.pressureCurveY,
+        spec.pressureSizeEnabled,
+        spec.textureReference,
+        "${widthPx}x${heightPx}",
+        progressStep
+    ).joinToString("|")
+    var bitmap by remember(key) {
+        mutableStateOf<android.graphics.Bitmap?>(null)
+    }
+    LaunchedEffect(key) {
+        // Off-main-thread stamp rendering so opening the brush library / live
+        // preview never blocks composition while ~70 stamps are drawn.
+        val progress = progressStep / 14f
+        bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                BrushPreviewRenderer(appContext).render(spec, widthPx, heightPx, progress)
+            }.getOrNull()
+        }
+    }
+    return bitmap
 }
 
 @Composable

@@ -1,5 +1,6 @@
 ﻿package com.animation.libelulart.ui.toolbar
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
@@ -15,7 +16,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -40,6 +40,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -54,14 +55,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -82,6 +78,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
+import com.animation.libelulart.R
 import com.animation.libelulart.data.brush.BrushPresetRepository
 import com.animation.libelulart.data.brush.BrushPreviewKind
 import com.animation.libelulart.data.brush.BrushPreviewRenderer
@@ -110,6 +107,7 @@ import com.animation.libelulart.ui.theme.SliderThumb
 import com.animation.libelulart.ui.theme.SliderTrack
 import com.animation.libelulart.ui.theme.TextPrimary
 import com.animation.libelulart.ui.theme.TextSecondary
+import com.animation.libelulart.ui.theme.TextDimmed
 import com.animation.libelulart.ui.theme.ErrorRed
 import com.animation.libelulart.ui.theme.BlueAccent
 import com.animation.libelulart.ui.theme.WarmAccent
@@ -121,6 +119,10 @@ import java.io.File
 import kotlin.math.sin
 
 private const val TOOL_LONG_PRESS_DELAY_MS = 500L
+/** U-17: delay before showing a long-press tooltip bubble. */
+private const val TOOL_TOOLTIP_DELAY_MS = 380L
+/** U-17: how long the tooltip stays visible after release/show. */
+private const val TOOL_TOOLTIP_VISIBLE_MS = 1_400L
 private val TOOLBAR_TITLE_WIDTH = 280.dp
 private val TOOLBAR_STATUS_HEIGHT = 18.dp
 private val TOOLBAR_SCENE_TEXT_MAX_WIDTH = 210.dp
@@ -195,15 +197,46 @@ fun TopToolbar(
     modifier: Modifier = Modifier
 ) {
     var showColorPicker by remember { mutableStateOf(false) }
+    var showEyedropperSampleMenu by remember { mutableStateOf(false) }
     var showPenPanel by remember { mutableStateOf(false) }
     var showBrushPanel by remember { mutableStateOf(false) }
+    var showReferencePanel by remember { mutableStateOf(false) }
     var showSettingsMenu by remember { mutableStateOf(false) }
+    var showAppSettingsSheet by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var showCreateProjectSheet by remember { mutableStateOf(false) }
     var showProjectSettingsSheet by remember { mutableStateOf(false) }
     var showScenesDialog by remember { mutableStateOf(false) }
     var preparedExport by remember { mutableStateOf<PreparedExportRequest?>(null) }
+    val context = LocalContext.current
 
+    val webpDocumentLauncher = rememberLauncherForActivityResult(CreateDocument("image/webp")) { uri ->
+        val pending = preparedExport
+        preparedExport = null
+        if (uri != null && pending != null) {
+            viewModel.startExport(pending, uri)
+        } else {
+            viewModel.onExportDestinationCancelled()
+        }
+    }
+    val spriteDocumentLauncher = rememberLauncherForActivityResult(CreateDocument("image/png")) { uri ->
+        val pending = preparedExport
+        preparedExport = null
+        if (uri != null && pending != null) {
+            viewModel.startExport(pending, uri)
+        } else {
+            viewModel.onExportDestinationCancelled()
+        }
+    }
+    val lottieDocumentLauncher = rememberLauncherForActivityResult(CreateDocument("application/json")) { uri ->
+        val pending = preparedExport
+        preparedExport = null
+        if (uri != null && pending != null) {
+            viewModel.startExport(pending, uri)
+        } else {
+            viewModel.onExportDestinationCancelled()
+        }
+    }
     val mp4DocumentLauncher = rememberLauncherForActivityResult(CreateDocument("video/mp4")) { uri ->
         val pending = preparedExport
         preparedExport = null
@@ -252,9 +285,16 @@ fun TopToolbar(
         }
     }
 
+    val referenceImageImportLauncher = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+        if (uri != null) {
+            viewModel.importReferenceImage(uri)
+        }
+    }
+
     fun closeProPanels() {
         showPenPanel = false
         showBrushPanel = false
+        showReferencePanel = false
     }
 
     val activePreset = remember(viewModel.lastAppliedPresetId, viewModel.brushPresets) {
@@ -313,12 +353,16 @@ fun TopToolbar(
         }
     }
 
+    // Sprint4 U-16: compact density from AppSettings
+    val compactToolbar = viewModel.appSettings.toolbarCompact
+    val toolbarVPad = if (compactToolbar) 4.dp else 8.dp
+    val toolbarHPad = if (compactToolbar) 10.dp else 16.dp
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(DarkBackground)
+            .background(MaterialTheme.colorScheme.background)
             .testTag(UiTestTags.TOOLBAR_ROOT)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = toolbarHPad, vertical = toolbarVPad),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Title
@@ -356,13 +400,42 @@ fun TopToolbar(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    viewModel.lastExportLabel != null -> Text(
-                        text = "Exportado: ${viewModel.lastExportLabel}",
-                        color = AccentPink,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    viewModel.lastExportLabel != null -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Exportado: ${viewModel.lastExportLabel}",
+                            color = AccentPink,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        // Sprint3 E-23: share to Drive / cloud apps via system sheet
+                        if (viewModel.offerShareAfterExport || viewModel.lastExportOutputUri != null) {
+                            Text(
+                                text = stringResource(R.string.export_share_cloud),
+                                color = AccentPink,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .testTag(UiTestTags.EXPORT_SHARE_BUTTON)
+                                    .clickable {
+                                        val intent = viewModel.buildShareLastExportIntent()
+                                        if (intent != null) {
+                                            context.startActivity(
+                                                Intent.createChooser(
+                                                    intent,
+                                                    context.getString(R.string.export_share_chooser_title)
+                                                )
+                                            )
+                                            viewModel.dismissShareOffer()
+                                        }
+                                    }
+                            )
+                        }
+                    }
                     viewModel.exportError != null -> Text(
                         text = viewModel.exportError ?: "Error de export",
                         color = ErrorRed,
@@ -402,6 +475,54 @@ fun TopToolbar(
                             testTag = UiTestTags.TOOLBAR_SCENE_NEXT,
                             enabled = viewModel.canSelectNextScene(),
                             onClick = viewModel::selectNextScene
+                        )
+                        // A bit to the right of scene controls: camera frame silhouette.
+                        val hasCameraKeys =
+                            viewModel.getCameraKeyframesForCurrentScene().isNotEmpty()
+                        if (viewModel.isCameraPerformMode || hasCameraKeys) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            val silhouetteOn = viewModel.onionSkinSettings.showCameraSilhouette
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (silhouetteOn) Color(0xFF4FC3F7).copy(alpha = 0.92f)
+                                        else DarkSurface
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (silhouetteOn) Color.White.copy(alpha = 0.35f)
+                                        else DividerColor.copy(alpha = 0.7f),
+                                        RoundedCornerShape(999.dp)
+                                    )
+                                    .clickable { viewModel.toggleShowCameraSilhouette() }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    .testTag(UiTestTags.TIMELINE_CAMERA_LANE + ":silhouetteToggle"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (silhouetteOn) "Marco" else "Marco",
+                                    color = if (silhouetteOn) Color.White else TextSecondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        // Sprint0 U-13: live canvas/editing status line.
+                        // Mirrors the After Effects / Procreate info bar at
+                        // the top of the editor: canvas dimensions, project
+                        // FPS, the current frame index, and the current
+                        // timeline timecode (mode-aware via T-3). Kept short
+                        // so it fits between the scene stepper and the right
+                        // side of the toolbar; falls back gracefully on
+                        // ellipsis when the device is too narrow.
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "${viewModel.canvasWidth}×${viewModel.canvasHeight} · ${viewModel.project.fps} FPS · ${viewModel.getTimestamp()}",
+                            color = TextDimmed,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -497,13 +618,56 @@ fun TopToolbar(
                 }
             )
 
+            // Sprint5 D-14: Smudge
+            ToolButton(
+                emoji = "≈",
+                isActive = viewModel.currentTool == DrawingTool.SMUDGE,
+                accessibilityLabel = "Smudge",
+                shortcutHint = "S",
+                testTag = UiTestTags.TOOLBAR_SMUDGE,
+                onClick = {
+                    closeProPanels()
+                    viewModel.selectTool(DrawingTool.SMUDGE)
+                }
+            )
+
+            // D-22: re-edit last vector stroke
+            if (viewModel.lastVectorStroke != null) {
+                ToolButton(
+                    emoji = "↺",
+                    isActive = viewModel.showVectorStrokeEditor,
+                    accessibilityLabel = stringResource(com.animation.libelulart.R.string.toolbar_vector_reedit),
+                    shortcutHint = "V",
+                    testTag = UiTestTags.TOOLBAR_VECTOR_REEDIT,
+                    onClick = {
+                        closeProPanels()
+                        viewModel.openVectorStrokeEditor()
+                    }
+                )
+            }
+
             // Fill tool
             ToolButton(
                 emoji = "ꗃ",
                 isActive = viewModel.currentTool == DrawingTool.FILL,
+                accessibilityLabel = "Fill",
+                shortcutHint = "G",
                 onClick = {
                     closeProPanels()
                     viewModel.selectTool(DrawingTool.FILL)
+                }
+            )
+
+            // Sprint5 D-17: Magic Wand
+            ToolButton(
+                emoji = "✧",
+                isActive = viewModel.currentTool == DrawingTool.MAGIC_WAND,
+                accessibilityLabel = "Magic Wand",
+                shortcutHint = "W",
+                testTag = UiTestTags.TOOLBAR_MAGIC_WAND,
+                onClick = {
+                    closeProPanels()
+                    viewModel.selectTool(DrawingTool.MAGIC_WAND)
                 }
             )
 
@@ -535,12 +699,120 @@ fun TopToolbar(
                 }
             )
 
+            // U-11: Reference image (tracing overlay)
+            Box {
+                ToolButton(
+                    emoji = "⬚",
+                    isActive = showReferencePanel || viewModel.referenceImageEnabled,
+                    accessibilityLabel = "Reference image",
+                    testTag = UiTestTags.TOOLBAR_REFERENCE,
+                    onClick = {
+                        closeProPanels()
+                        showReferencePanel = !showReferencePanel
+                    }
+                )
+                DropdownMenu(
+                    expanded = showReferencePanel,
+                    onDismissRequest = { showReferencePanel = false },
+                    modifier = Modifier
+                        .widthIn(min = 220.dp, max = 280.dp)
+                        .background(DarkSurface)
+                        .testTag(UiTestTags.TOOLBAR_REFERENCE_PANEL)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Imagen de referencia",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        )
+                        Text(
+                            text = if (viewModel.referenceImagePath != null) {
+                                "Listo para calcar · no se exporta"
+                            } else {
+                                "Importa una foto o sketch de guía"
+                            },
+                            color = TextSecondary,
+                            fontSize = 10.sp
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TextButton(onClick = {
+                                referenceImageImportLauncher.launch(
+                                    arrayOf("image/png", "image/jpeg", "image/webp", "image/*")
+                                )
+                            }) {
+                                Text("Importar", color = AccentPink, fontSize = 11.sp)
+                            }
+                            TextButton(
+                                onClick = viewModel::toggleReferenceImageEnabled,
+                                enabled = viewModel.referenceImagePath != null
+                            ) {
+                                Text(
+                                    if (viewModel.referenceImageEnabled) "Ocultar" else "Mostrar",
+                                    color = TextPrimary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            TextButton(
+                                onClick = viewModel::clearReferenceImage,
+                                enabled = viewModel.referenceImagePath != null
+                            ) {
+                                Text("Quitar", color = TextSecondary, fontSize = 11.sp)
+                            }
+                        }
+                        Text(
+                            text = "Opacidad ${(viewModel.referenceImageOpacity * 100f).toInt()}%",
+                            color = TextSecondary,
+                            fontSize = 10.sp
+                        )
+                        Slider(
+                            value = viewModel.referenceImageOpacity,
+                            onValueChange = viewModel::updateReferenceImageOpacity,
+                            valueRange = 0.05f..1f,
+                            enabled = viewModel.referenceImagePath != null,
+                            colors = SliderDefaults.colors(
+                                thumbColor = AccentPink,
+                                activeTrackColor = AccentPink
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(UiTestTags.TOOLBAR_REFERENCE_OPACITY)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(
+                                    enabled = viewModel.referenceImagePath != null
+                                ) {
+                                    viewModel.updateReferenceImageOnTop(!viewModel.referenceImageOnTop)
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Encima del dibujo", color = TextPrimary, fontSize = 11.sp)
+                            Text(
+                                text = if (viewModel.referenceImageOnTop) "Sí" else "No (calcar)",
+                                color = if (viewModel.referenceImageOnTop) AccentPink else TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
             // Undo button
             ToolButton(
                 emoji = "☚",
                 isActive = false,
                 enabled = viewModel.canUndo,
-                accessibilityLabel = "Undo",
+                accessibilityLabel = "Deshacer",
+                shortcutHint = "Ctrl+Z",
                 testTag = UiTestTags.TOOLBAR_UNDO,
                 onClick = { viewModel.undo() },
                 fontSize = 30.sp
@@ -551,11 +823,84 @@ fun TopToolbar(
                 emoji = "☛",
                 isActive = false,
                 enabled = viewModel.canRedo,
-                accessibilityLabel = "Redo",
+                accessibilityLabel = "Rehacer",
+                shortcutHint = "Ctrl+Y",
                 testTag = UiTestTags.TOOLBAR_REDO,
                 onClick = { viewModel.redo() },
                 fontSize = 30.sp
             )
+
+            // U-12: radial quick menu (also: two-finger hold on canvas)
+            ToolButton(
+                emoji = "◎",
+                isActive = false,
+                accessibilityLabel = "Menú radial",
+                shortcutHint = "2 dedos hold",
+                testTag = UiTestTags.TOOLBAR_QUICK_RADIAL,
+                onClick = {
+                    closeProPanels()
+                    showColorPicker = false
+                    viewModel.requestQuickRadialMenu()
+                }
+            )
+
+            // U-14 / D-25 / D-26: eyedropper + loupe; long-press cycles sample size
+            Box {
+                ToolButton(
+                    emoji = "⊕",
+                    isActive = viewModel.isEyedropperActive,
+                    accessibilityLabel = "Gotero ${viewModel.eyedropperSampleSize}×${viewModel.eyedropperSampleSize}",
+                    shortcutHint = "I",
+                    testTag = UiTestTags.TOOLBAR_EYEDROPPER,
+                    onClick = {
+                        closeProPanels()
+                        showColorPicker = false
+                        showEyedropperSampleMenu = false
+                        viewModel.toggleEyedropper()
+                    },
+                    onLongPress = {
+                        closeProPanels()
+                        showColorPicker = false
+                        showEyedropperSampleMenu = true
+                        if (!viewModel.isEyedropperActive) {
+                            viewModel.eyedropperActive(true)
+                        }
+                    }
+                )
+                // D-25: sample size chips
+                DropdownMenu(
+                    expanded = showEyedropperSampleMenu,
+                    onDismissRequest = { showEyedropperSampleMenu = false },
+                    modifier = Modifier
+                        .background(DarkSurface)
+                        .testTag(UiTestTags.TOOLBAR_EYEDROPPER_SAMPLE_MENU)
+                ) {
+                    Text(
+                        "Tamaño de muestra",
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                    com.animation.libelulart.model.ColorSample.SAMPLE_SIZES.forEach { size ->
+                        val selected = viewModel.eyedropperSampleSize == size
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "${size}×${size}",
+                                    color = if (selected) AccentPink else TextPrimary,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            onClick = {
+                                viewModel.updateEyedropperSampleSize(size)
+                                showEyedropperSampleMenu = false
+                                viewModel.eyedropperActive(true)
+                            },
+                            modifier = Modifier.testTag(UiTestTags.eyedropperSampleSize(size))
+                        )
+                    }
+                }
+            }
 
             // Color picker button
             Box {
@@ -566,8 +911,21 @@ fun TopToolbar(
                         .semantics { contentDescription = "Brush Color" }
                         .clip(CircleShape)
                         .background(Color(viewModel.brushSettings.color))
-                        .border(2.dp, if (showColorPicker) AccentPink else Color.White.copy(alpha = 0.3f), CircleShape)
-                        .clickable { showColorPicker = !showColorPicker }
+                        .border(
+                            2.dp,
+                            when {
+                                viewModel.isEyedropperActive -> AccentPink
+                                showColorPicker -> AccentPink
+                                else -> Color.White.copy(alpha = 0.3f)
+                            },
+                            CircleShape
+                        )
+                        .clickable {
+                            if (viewModel.isEyedropperActive) {
+                                viewModel.eyedropperActive(false)
+                            }
+                            showColorPicker = !showColorPicker
+                        }
                 )
                 ColorPickerDropdown(
                     expanded = showColorPicker,
@@ -576,6 +934,10 @@ fun TopToolbar(
                         viewModel.setBrushColor(color)
                     },
                     onDismiss = { showColorPicker = false },
+                    onEyedropper = {
+                        showColorPicker = false
+                        viewModel.eyedropperActive(true)
+                    },
                     paletteColors = viewModel.paletteColors,
                     recentColors = viewModel.recentColors,
                     onAddToPalette = { viewModel.addColorToPalette(viewModel.brushSettings.color) },
@@ -637,6 +999,14 @@ fun TopToolbar(
                     onClick = {
                         showSettingsMenu = false
                         showProjectSettingsSheet = true
+                    }
+                )
+                DropdownMenuItem(
+                    modifier = Modifier.testTag(UiTestTags.TOOLBAR_APP_SETTINGS),
+                    text = { Text("Ajustes de la app…", color = TextPrimary) },
+                    onClick = {
+                        showSettingsMenu = false
+                        showAppSettingsSheet = true
                     }
                 )
                 DropdownMenuItem(
@@ -739,10 +1109,18 @@ fun TopToolbar(
                 when (prepared.destinationKind) {
                     ExportDestinationKind.DOCUMENT -> {
                         when (prepared.format) {
-                            ExportFormat.MP4_H264 -> mp4DocumentLauncher.launch(prepared.suggestedName)
-                            ExportFormat.VIDEO_ALPHA_EXPERIMENTAL -> mp4DocumentLauncher.launch(prepared.suggestedName)
+                            ExportFormat.MP4_H264,
+                            ExportFormat.VIDEO_ALPHA_EXPERIMENTAL ->
+                                mp4DocumentLauncher.launch(prepared.suggestedName)
                             ExportFormat.GIF -> gifDocumentLauncher.launch(prepared.suggestedName)
-                            ExportFormat.PNG_SEQUENCE -> Unit
+                            ExportFormat.WEBP_ANIMATED ->
+                                webpDocumentLauncher.launch(prepared.suggestedName)
+                            ExportFormat.SPRITE_SHEET ->
+                                spriteDocumentLauncher.launch(prepared.suggestedName)
+                            ExportFormat.LOTTIE_JSON ->
+                                lottieDocumentLauncher.launch(prepared.suggestedName)
+                            ExportFormat.PNG_SEQUENCE,
+                            ExportFormat.EXPORT_BUNDLE -> Unit
                         }
                     }
                     ExportDestinationKind.DIRECTORY -> pngDirectoryLauncher.launch(null)
@@ -755,6 +1133,13 @@ fun TopToolbar(
         ScenesDialog(
             viewModel = viewModel,
             onDismiss = { showScenesDialog = false }
+        )
+    }
+
+    if (showAppSettingsSheet) {
+        com.animation.libelulart.ui.settings.AppSettingsSheet(
+            viewModel = viewModel,
+            onDismiss = { showAppSettingsSheet = false }
         )
     }
 
@@ -893,8 +1278,9 @@ private fun CompactBrushToolPreview(
     )
     val previewImage = rememberBrushPreviewBitmap(
         spec = BrushPreviewSpec.fromPreset(previewPreset, BrushPreviewKind.TOOLBAR_ICON),
-        widthPx = 112,
-        heightPx = 112
+        // v2: doubled for crisp round-toolbar preview on xxxhdpi screens.
+        widthPx = 224,
+        heightPx = 224
     )?.asImageBitmap()
     Box(
         modifier = modifier
@@ -921,70 +1307,6 @@ private fun CompactBrushToolPreview(
           )
       }
   }
-
-@Composable
-private fun BrushToolbarHeroIconCanvas(
-    preset: BrushPreset,
-    modifier: Modifier = Modifier
-) {
-    Canvas(modifier = modifier) {
-        val family = visualBrushFamily(preset)
-        val accent = browserCategoryAccent(family)
-        drawCircle(color = Color(0xFF15171A))
-        drawCircle(
-            color = accent.copy(alpha = 0.24f),
-            radius = size.minDimension * 0.48f,
-            style = Stroke(width = size.minDimension * 0.05f)
-        )
-        if (preset.customTexturePath != null) {
-            repeat(12) { index ->
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.08f + previewNoise(index + preset.id.hashCode()) * 0.09f),
-                    radius = size.minDimension * 0.016f,
-                    center = Offset(
-                        x = size.width * (0.2f + (index % 4) * 0.2f),
-                        y = size.height * (0.22f + (index / 4) * 0.22f)
-                    )
-                )
-            }
-        }
-        when (family) {
-            BrushBrowserCategory.SKETCHING -> {
-                val path = heroStrokePath(size, 0.74f, 0.28f, 0.78f, 0.34f)
-                drawPath(path = path, color = Color.White, style = Stroke(width = size.height * 0.14f, cap = StrokeCap.Round))
-                repeat(22) { index ->
-                    val point = pointOnHeroPath(size, index / 21f)
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.12f + previewNoise(index + preset.id.hashCode()) * 0.16f),
-                        radius = size.minDimension * 0.02f,
-                        center = point + Offset(0f, size.height * ((previewNoise(index) - 0.5f) * 0.1f))
-                    )
-                }
-            }
-            BrushBrowserCategory.CALLIGRAPHY -> {
-                drawPath(path = heroRibbonPath(size, 0.62f, 0.18f), color = Color.White)
-                drawPath(
-                    path = heroStrokePath(size, 0.62f, 0.22f, 0.74f, 0.3f),
-                    color = Color.White.copy(alpha = 0.18f),
-                    style = Stroke(width = size.height * 0.04f, cap = StrokeCap.Round)
-                )
-            }
-            BrushBrowserCategory.MARKERS -> drawPath(path = heroRibbonPath(size, 0.66f, 0.22f), color = Color.White)
-            else -> {
-                drawPath(
-                    path = heroStrokePath(size, 0.62f, 0.4f, 0.58f, 0.36f),
-                    color = Color.White,
-                    style = Stroke(width = size.height * 0.11f, cap = StrokeCap.Round)
-                )
-                drawPath(
-                    path = heroStrokePath(size, 0.68f, 0.52f, 0.64f, 0.44f),
-                    color = Color.White.copy(alpha = 0.16f),
-                    style = Stroke(width = size.height * 0.05f, cap = StrokeCap.Round)
-                )
-            }
-        }
-    }
-}
 
 @Composable
 private fun BrushToolButton(
@@ -1020,6 +1342,8 @@ private fun ToolButton(
     isActive: Boolean,
     enabled: Boolean = true,
     accessibilityLabel: String? = null,
+    /** U-17: optional shortcut hint shown under the tooltip title (e.g. "Ctrl+Z"). */
+    shortcutHint: String? = null,
     testTag: String? = null,
     onClick: () -> Unit,
     onLongPress: (() -> Unit)? = null,
@@ -1029,67 +1353,126 @@ private fun ToolButton(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     var suppressNextClick by remember { mutableStateOf(false) }
+    // U-17: transient long-press tooltip (title + optional shortcut).
+    var showTooltip by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     val resolvedAccessibilityLabel = accessibilityLabel ?: remember(emoji) { stableToolButtonDescription(emoji) }
     val resolvedTestTag = testTag ?: "toolButton:$resolvedAccessibilityLabel"
-    val displayEmoji = if (resolvedAccessibilityLabel == "Transform Tool") "⤢" else emoji
+    val displayEmoji = if (resolvedAccessibilityLabel == "Transform Tool") "\u2922" else emoji
+    val tooltipText = buildString {
+        append(resolvedAccessibilityLabel)
+        if (!shortcutHint.isNullOrBlank()) {
+            append(" · ")
+            append(shortcutHint)
+        }
+    }
 
     LaunchedEffect(isPressed, enabled, onLongPress) {
-        if (!enabled || onLongPress == null || !isPressed) return@LaunchedEffect
-        delay(TOOL_LONG_PRESS_DELAY_MS)
+        if (!enabled || !isPressed) {
+            showTooltip = false
+            return@LaunchedEffect
+        }
+        // Brief hold shows the tooltip; full hold (if any) still fires onLongPress.
+        delay(TOOL_TOOLTIP_DELAY_MS)
+        if (isPressed) {
+            showTooltip = true
+        }
+        if (onLongPress == null) return@LaunchedEffect
+        val remaining = (TOOL_LONG_PRESS_DELAY_MS - TOOL_TOOLTIP_DELAY_MS).coerceAtLeast(0L)
+        delay(remaining)
         if (isPressed) {
             suppressNextClick = true
+            showTooltip = false
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             onLongPress()
         }
     }
 
-    Box(
-        modifier = Modifier
-            .size(44.dp)
-            .testTag(resolvedTestTag)
-            .semantics(mergeDescendants = true) {
-                contentDescription = resolvedAccessibilityLabel
-                role = Role.Button
-                if (!enabled) {
-                    disabled()
+    LaunchedEffect(showTooltip) {
+        if (!showTooltip) return@LaunchedEffect
+        delay(TOOL_TOOLTIP_VISIBLE_MS)
+        showTooltip = false
+    }
+
+    Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .testTag(resolvedTestTag)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = tooltipText
+                    role = Role.Button
+                    if (!enabled) {
+                        disabled()
+                    }
+                }
+                .clip(CircleShape)
+                .background(
+                    if (isActive) AccentPink.copy(alpha = 0.2f)
+                    else Color.Transparent
+                )
+                .then(
+                    if (enabled) {
+                        Modifier.clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = {
+                                if (suppressNextClick) {
+                                    suppressNextClick = false
+                                } else {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onClick()
+                                }
+                            }
+                        )
+                    } else Modifier
+                )
+                .then(
+                    if (isActive) Modifier.border(1.5.dp, AccentPink, CircleShape)
+                    else Modifier
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (content != null) {
+                content()
+            } else {
+                Text(
+                    text = displayEmoji,
+                    fontSize = fontSize,
+                    color = if (enabled) Color.White else Color.White.copy(alpha = 0.35f)
+                )
+            }
+        }
+
+        if (showTooltip) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(top = 48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(DarkSurface.copy(alpha = 0.96f))
+                    .border(1.dp, DividerColor.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag(UiTestTags.TOOLBAR_TOOLTIP)
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = resolvedAccessibilityLabel,
+                        color = TextPrimary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    if (!shortcutHint.isNullOrBlank()) {
+                        Text(
+                            text = shortcutHint,
+                            color = AccentPink,
+                            fontSize = 9.sp,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
-            .clip(CircleShape)
-            .background(
-                if (isActive) AccentPink.copy(alpha = 0.2f)
-                else Color.Transparent
-            )
-            .then(
-                if (enabled) {
-                    Modifier.clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = {
-                            if (suppressNextClick) {
-                                suppressNextClick = false
-                            } else {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onClick()
-                            }
-                        }
-                    )
-                } else Modifier
-            )
-            .then(
-                if (isActive) Modifier.border(1.5.dp, AccentPink, CircleShape)
-                else Modifier
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        if (content != null) {
-            content()
-        } else {
-            Text(
-                text = displayEmoji,
-                fontSize = fontSize,
-                color = if (enabled) Color.White else Color.White.copy(alpha = 0.35f)
-            )
         }
     }
 }
@@ -1141,6 +1524,7 @@ private fun ColorPickerDropdown(
     currentColor: Int,
     onColorSelected: (Int) -> Unit,
     onDismiss: () -> Unit,
+    onEyedropper: (() -> Unit)? = null,
     paletteColors: List<Int> = emptyList(),
     recentColors: List<Int> = emptyList(),
     onAddToPalette: (() -> Unit)? = null,
@@ -1163,6 +1547,18 @@ private fun ColorPickerDropdown(
             .padding(12.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (onEyedropper != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Color", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    TextButton(onClick = onEyedropper) {
+                        Text("Gotero ⊕", color = AccentPink, fontSize = 11.sp)
+                    }
+                }
+            }
             ColorSpectrumControls(
                 currentColor = currentColor,
                 onColorSelected = onColorSelected
@@ -1222,6 +1618,13 @@ private fun ColorPickerDropdown(
                 )
             }
 
+            // Sprint4 U-4: hue-gradient strip of harmony colors for quick pick
+            HarmonyHueStrip(
+                colors = harmonyColors,
+                selectedColor = currentColor,
+                onSelect = onColorSelected
+            )
+
             ColorSwatchRow(
                 title = null,
                 colors = harmonyColors,
@@ -1233,6 +1636,53 @@ private fun ColorPickerDropdown(
                 BrushActionChip(
                     label = "Aplicar armonía a paleta",
                     onClick = { onApplyHarmony(harmonyType) }
+                )
+            }
+        }
+    }
+}
+
+/** Sprint4 U-4: full-width gradient strip built from harmony swatches. */
+@Composable
+private fun HarmonyHueStrip(
+    colors: List<Int>,
+    selectedColor: Int,
+    onSelect: (Int) -> Unit
+) {
+    if (colors.isEmpty()) return
+    val brushColors = remember(colors) {
+        colors.map { Color(it) } + listOf(Color(colors.first()))
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(22.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Brush.horizontalGradient(brushColors))
+            .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(8.dp))
+            .pointerInput(colors) {
+                detectTapGestures { offset ->
+                    val t = (offset.x / size.width).coerceIn(0f, 0.999f)
+                    val index = (t * colors.size).toInt().coerceIn(0, colors.lastIndex)
+                    onSelect(colors[index])
+                }
+            }
+    ) {
+        // Selection marker
+        val selectedIndex = colors.indexOf(selectedColor).takeIf { it >= 0 }
+        if (selectedIndex != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxWidth(fraction = (selectedIndex + 0.5f) / colors.size.coerceAtLeast(1))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .border(1.dp, Color.Black.copy(alpha = 0.35f), CircleShape)
                 )
             }
         }

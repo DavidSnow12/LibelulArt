@@ -68,6 +68,26 @@ class AudioCoordinator(
     var isAudioBusy by mutableStateOf(false)
         private set
 
+    /**
+     * Sprint0 T-7: Audio scrub audition toggle. When `false`, dragging the
+     * timeline playhead no longer triggers the per-frame PCM "scrub burst"
+     * in [onScrubbedFrame]. Default `true` preserves the Fase 8c "audio
+     * follows the playhead" behaviour. Exposed to the ViewModel/UI so a
+     * chip on the audio lane can flip it without forcing the user to
+     * listen to scrub noise while nudging the playhead in silence.
+     *
+     * Backed by private `mutableStateOf` + public getter to keep Compose
+     * reactivity while letting the explicit setter method stop the scrub
+     * engine atomically when disabled.
+     */
+    private val _audioScrubAudition = mutableStateOf(true)
+    val audioScrubAudition: Boolean get() = _audioScrubAudition.value
+
+    fun setAudioScrubAuditionEnabled(enabled: Boolean) {
+        if (!enabled) scrubEngine.stop()
+        _audioScrubAudition.value = enabled
+    }
+
     /** MediaPlayer per clip-id for the currently-active scene. */
     // 19.13: previously a plain `mutableMapOf`. Accessor threads:
     //   - `importAudioClip` launches `coroutineScope.launch { ... }` that
@@ -441,6 +461,15 @@ class AudioCoordinator(
      * MediaPlayer pipeline resumes for continuous playback.
      */
     fun onScrubbedFrame(frameIndex: Int) {
+        // Sprint0 T-7: when the user opts to silence scrub audition the
+        // playhead is moved silently; the MediaPlayer path still re-aligns
+        // the next time playback starts (handled separately in
+        // AudioCoordinator.onPlaybackStarted).
+        if (!audioScrubAudition) {
+            players.values.forEach { if (it.isPlaying) it.pause() }
+            scrubEngine.stop()
+            return
+        }
         val scene = getCurrentScene() ?: return
         if (activeSceneId != scene.id) {
             releaseAllPlayers()
@@ -726,6 +755,8 @@ class AudioCoordinator(
     private fun stripExtension(name: String): String = name.substringBeforeLast('.')
 
     private companion object {
+        /** Sprint2 T-20: coarse overview peaks for narrow clip chips. */
+        const val PEAK_SAMPLE_COUNT_LOW = 80
         const val PEAK_SAMPLE_COUNT = 256
         const val PEAK_SAMPLE_COUNT_HIGH = 4096
         const val DRIFT_TOLERANCE_MS = 50

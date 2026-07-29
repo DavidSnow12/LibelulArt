@@ -55,8 +55,21 @@ class AlphaVideoExporter(private val context: Context) {
                 outputUri = destination.uri.toString(),
                 displayName = request.suggestedName
             )
-        }.getOrElse {
-            ExportResult(success = false, errorMessage = it.message)
+        }.getOrElse { error ->
+            // Sprint0 E-2: delete the partial HEVC alpha MP4 so the user is
+            // not left with a corrupt-but-present .mp4 (mirrors Mp4Exporter).
+            runCatching {
+                android.provider.DocumentsContract.deleteDocument(
+                    context.contentResolver,
+                    destination.uri
+                )
+            }.onFailure { delErr ->
+                android.util.Log.w(
+                    "AlphaVideoExporter",
+                    "No se pudo borrar MP4-alpha parcial tras error: ${delErr.message}"
+                )
+            }
+            ExportResult(success = false, errorMessage = error.message)
         }
     }
 

@@ -54,12 +54,14 @@ class AudioTrackMuxer(
     private val totalDurationMs: Long
 ) {
 
-    /** AAC configuration. SAMPLE_RATE matches the most widely-compatible
-     *  Android encoder profile (44.1 kHz stereo doubles the bitrate cost
-     *  and isn't needed for a single mixed-down mono stem). */
+    /**
+     * AAC configuration. Sprint3 E-15: stereo (2-ch) mix at 44.1 kHz —
+     * still a single mixed stem, but dual-channel so external editors
+     * and players treat the track as stereo (L=R when source is mono).
+     */
     private val sampleRate = 44_100
-    private val channelCount = 1
-    private val bitrate = 96_000
+    private val channelCount = 2
+    private val bitrate = 160_000
 
     private var aacCodec: MediaCodec? = null
     private var aacStarted = false
@@ -67,6 +69,14 @@ class AudioTrackMuxer(
     private var aacTrackIndex = -1
     private val pendingPackets = mutableListOf<AacPacket>()
     private var inputBytesFed = 0
+    // Sprint3 E-3: structured warnings (missing files, decode failures).
+    private val warnings = mutableListOf<String>()
+
+    fun consumeWarnings(): List<String> {
+        val out = warnings.toList()
+        warnings.clear()
+        return out
+    }
 
     /**
      * Decodes all clips, sums them into PCM, configures + starts the AAC
@@ -81,7 +91,12 @@ class AudioTrackMuxer(
         if (clips.isNullOrEmpty()) return -1
         return runCatching {
             val pcm = mixToPcm(clips)
-            if (pcm.isEmpty()) return -1
+            if (pcm.isEmpty()) {
+                if (warnings.isEmpty()) {
+                    warnings.add("Mezcla de audio vacía (clips silenciosos o ilegibles)")
+                }
+                return -1
+            }
             val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
             val format = MediaFormat.createAudioFormat(
                 MediaFormat.MIMETYPE_AUDIO_AAC,
@@ -98,6 +113,7 @@ class AudioTrackMuxer(
                 aacStarted = true
             } catch (e: Exception) {
                 runCatching { codec.release() }
+                warnings.add("No se pudo iniciar codificador AAC: ${e.message ?: "error"}")
                 return -1
             }
             aacCodec = codec
@@ -171,9 +187,10 @@ class AudioTrackMuxer(
                         inBuf.clear()
                         val remainingBytes = pcmBytes.limit() - inputBytesFed
                         if (remainingBytes <= 0) {
+                            val bytesPerSec = sampleRate * channelCount * 2L
                             codec.queueInputBuffer(
                                 inIdx, 0, 0,
-                                (inputBytesFed.toLong() * 1_000_000L) / (sampleRate * 2L),
+                                (inputBytesFed.toLong() * 1_000_000L) / bytesPerSec,
                                 MediaCodec.BUFFER_FLAG_END_OF_STREAM
                             )
                             inputEosQueued = true
@@ -182,7 +199,9 @@ class AudioTrackMuxer(
                             pcmBytes.position(inputBytesFed)
                             pcmBytes.limit(inputBytesFed + chunkBytes)
                             inBuf.put(pcmBytes)
-                            val ptsUs = (inputBytesFed.toLong() * 1_000_000L) / (sampleRate * 2L)
+                            // bytes per second = sampleRate * channels * sizeof(short)
+                            val bytesPerSec = sampleRate * channelCount * 2L
+                            val ptsUs = (inputBytesFed.toLong() * 1_000_000L) / bytesPerSec
                             codec.queueInputBuffer(inIdx, 0, chunkBytes, ptsUs, 0)
                             inputBytesFed += chunkBytes
                             pcmBytes.limit(pcmBytes.capacity())
@@ -258,9 +277,13 @@ class AudioTrackMuxer(
         }
         temp.flip()
         inBuf.put(temp)
-        val ptsUs = (0L * 1_000_000L) / (sampleRate * 2L)
+        val bytesPerSec = sampleRate * channelCount * 2L
+        val ptsUs = 0L
         codec.queueInputBuffer(inIdx, 0, chunkBytes, ptsUs, 0)
         inputBytesFed = chunkBytes
+        // silence unused
+        @Suppress("UNUSED_VARIABLE")
+        val _bps = bytesPerSec
     }
 
     private fun drainUntilFormatKnown(muxer: MediaMuxer, codec: MediaCodec) {
@@ -327,34 +350,73 @@ class AudioTrackMuxer(
     }
 
     private fun mixToPcm(clips: List<AudioMixClip>): ShortArray {
-        val totalSamplesNeeded = ((totalDurationMs * sampleRate) / 1000L)
+        // Interleaved stereo: [L0,R0,L1,R1,…] — totalSamplesNeeded is frames.
+        val totalFramesNeeded = ((totalDurationMs * sampleRate) / 1000L)
             .coerceAtLeast(0L)
             .toInt()
-        if (totalSamplesNeeded <= 0) return ShortArray(0)
-        val mix = ShortArray(totalSamplesNeeded)
+        if (totalFramesNeeded <= 0) return ShortArray(0)
+        val mix = ShortArray(totalFramesNeeded * channelCount)
         var anyContribution = false
         clips.forEach { clip ->
             if (clip.muted) return@forEach
-            val pcm = decodeClipToPcm(clip) ?: return@forEach
+            if (!clip.file.exists()) {
+                warnings.add("Audio ausente: ${clip.file.name}")
+                return@forEach
+            }
+            val pcm = decodeClipToPcm(clip) // mono samples
+            if (pcm == null) {
+                warnings.add("No se pudo decodificar: ${clip.file.name}")
+                return@forEach
+            }
             if (pcm.isEmpty()) return@forEach
             val clipStartMs = (clip.startSlot * 1000L) / max(1, fps) + clip.startOffsetMs
-            val startSample = ((clipStartMs * sampleRate) / 1000L).toInt().coerceAtLeast(0)
+            val startFrame = ((clipStartMs * sampleRate) / 1000L).toInt().coerceAtLeast(0)
+            val fadeInFrames = ((clip.fadeInMs.coerceAtLeast(0L) * sampleRate) / 1000L)
+                .toInt()
+                .coerceAtLeast(0)
+            val fadeOutFrames = ((clip.fadeOutMs.coerceAtLeast(0L) * sampleRate) / 1000L)
+                .toInt()
+                .coerceAtLeast(0)
+
+            fun gainAt(localFrame: Int, totalLocal: Int): Float {
+                var g = clip.volume.coerceIn(0f, 1f)
+                // Sprint3 E-16: linear fade in/out envelopes.
+                if (fadeInFrames > 0 && localFrame < fadeInFrames) {
+                    g *= (localFrame + 1).toFloat() / fadeInFrames
+                }
+                if (fadeOutFrames > 0 && localFrame >= totalLocal - fadeOutFrames) {
+                    val remain = (totalLocal - localFrame).coerceAtLeast(0)
+                    g *= remain.toFloat() / fadeOutFrames
+                }
+                return g
+            }
+
             if (clip.loop) {
-                var pos = startSample
-                while (pos < mix.size) {
-                    val chunk = minOf(pcm.size, mix.size - pos)
+                var pos = startFrame
+                while (pos < totalFramesNeeded) {
+                    val chunk = minOf(pcm.size, totalFramesNeeded - pos)
                     for (i in 0 until chunk) {
-                        val mixed = (mix[pos + i].toInt() + (pcm[i] * clip.volume).toInt())
-                        mix[pos + i] = mixed.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                        val g = gainAt(i, pcm.size)
+                        val sample = (pcm[i] * g).toInt()
+                        val idx = (pos + i) * channelCount
+                        val mixedL = mix[idx].toInt() + sample
+                        val mixedR = mix[idx + 1].toInt() + sample
+                        mix[idx] = mixedL.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                        mix[idx + 1] = mixedR.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                     }
                     pos += pcm.size
                     anyContribution = true
                 }
             } else {
-                val chunk = minOf(pcm.size, mix.size - startSample).coerceAtLeast(0)
+                val chunk = minOf(pcm.size, totalFramesNeeded - startFrame).coerceAtLeast(0)
                 for (i in 0 until chunk) {
-                    val mixed = (mix[startSample + i].toInt() + (pcm[i] * clip.volume).toInt())
-                    mix[startSample + i] = mixed.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    val g = gainAt(i, pcm.size)
+                    val sample = (pcm[i] * g).toInt()
+                    val idx = (startFrame + i) * channelCount
+                    val mixedL = mix[idx].toInt() + sample
+                    val mixedR = mix[idx + 1].toInt() + sample
+                    mix[idx] = mixedL.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    mix[idx + 1] = mixedR.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                 }
                 if (chunk > 0) anyContribution = true
             }

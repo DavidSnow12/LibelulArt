@@ -123,6 +123,7 @@ El roadmap completo está en [`docs/roadmap-mejoras.md`](docs/roadmap-mejoras.md
 - Fase 19: ✅ 16/16 refactorización arquitectónica (19.5 completado en 2026-07-21 con extracción de BrushSettingsDropdown.kt)
 - Fase 20: ✅ 9/10 UI/UX/accesibilidad/i18n
 - Fase 21: ✅ 15/15 tests/CI/CD/calidad + 1 test pre-existente anteriormente fallido ahora FIXED (2026-07-21)
+- Fase 22: ✅ Auditoría + 7 fixes de brochas (ERASER roundtrip, Lazy Mouse residual, LRU caches de texturas/stamps, pressure UP, inMutable) (2026-07-27)
 
 ## Licencia
 

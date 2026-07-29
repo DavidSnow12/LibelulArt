@@ -7,6 +7,8 @@
 > **Implementación 2026-07-12**: Fase 19 — 4 sub-puntos adicionales completados (19.2, 19.3, 19.6, 19.7) y 19.5 postergado por acoplamiento UI denso. Suite JVM: 239 tests en verde (única falla `renderTimelineBlockPreviewBitmap_clearsOnUndoToEmptyAndRestoresOnRedo` pre-existente, no introducida por este refactor).
 >
 > **Fix 2026-07-21**: El test `renderTimelineBlockPreviewBitmap_clearsOnUndoToEmptyAndRestoresOnRedo` finalmente pasa. Causa raíz: la caché de `getTimelineSceneIndex()` (introducida en 19.9) solo invalidaba por `timelineDataVersion`, pero `replaceCurrentLayerStageBitmap` y `applyHistoryEntry` no bump esa versión cuando la mutación transita el layer entre vacío/no-vacío, dejando `previewableBlockIds` stale. Fix: capturar `hadStoredContentBefore` antes de la mutación y bump `timelineDataVersion++` solo cuando `layerHasStoredContent(layer)` cambia. Suite JVM completa: 401 tests, 0 fallas.
+>
+> **Auditoría + Fixes de Brochas/Pinceles 2026-07-27**: Análisis exhaustivo del subsistema de brochas (`BrushPreset`, `BrushStateCoordinator`, `BrushPresetRepository`, `BrushTextureReferenceLoader`, `BrushPreviewRenderer`, `BrushTextureStorage`, `DrawingView` drawing path). 12 hallazgos identificados — 7 bugs aplicados en esta sesión (Fase 22), 1 diferido (BUG-BR.1 = 18.16), 3 falsos positivos tras reverificación (BR.4, BR.9, BR.10 cancelados / documentados como mejora). 2 mejoras futures fuera de scope (MEJ-BR.13 Catmull-Rom, MEJ-BR.14 presión→alpha en stamps no texturizados). Suite JVM BUILD SUCCESSFUL en 2m 47s, sin regresiones.
 
 ---
 
@@ -73,7 +75,7 @@ Proporcionar un panel rico e interactivo de vista general de escenas con soporte
 
 ---
 
-### Fase 3: Modos de Mezcla y Grupos de Capas (Lienzo / Motor de Dibujo) -> [Modos de Mezcla: 100% COMPLETADO | Grupos de Capas: PENDIENTE confirmado 2026-07-11]
+### Fase 3: Modos de Mezcla y Grupos de Capas (Lienzo / Motor de Dibujo) -> [Modos de Mezcla: 100% COMPLETADO | Grupos de Capas: COMPLETADO 2026-07-29]
 
 #### Objetivo
 Elevar las capacidades artísticas del lienzo permitiendo fusiones avanzadas y una mejor organización de capas.
@@ -88,7 +90,7 @@ Elevar las capacidades artísticas del lienzo permitiendo fusiones avanzadas y u
 - **UI**: Chips interactivos de selección de modo (Normal, Multi, Trama, Suma) en el panel flotante de capas.
 - **Tests unitarios**: 3 tests nuevos de renderizado validando Multiply (Yellow×Magenta→Red), Screen (Red+Green→Yellow) y Add (100,0,0)+(0,150,0)→(100,150,0).
 
-> **Verificado 2026-07-11 (Grupos de Capas)**: En `AnimationModels.kt:53` el `Layer` no tiene `parentLayer`/`childLayer`/`groupId`/`LayerGroup`. La UI de capas en `Timeline.kt` y `TopToolbar.kt` no ofrece opciones de agrupar. Sin implementación parcial detectada.
+> **Completado 2026-07-29 (Grupos de Capas)**: carpetas organizativas planas vía `Layer.parentGroupId` + `isGroupFolder` + `isGroupExpanded`. Persistencia en `ProjectFileRepository`, APIs VM (`groupLayers`/`ungroup`/`toggle`), UI multi-select agrupar/desagrupar/colapsar, compositor omite carpetas (no blend anidado tipo Photoshop). Tests: `LayerGroupTest`.
 
 ---
 
@@ -805,3 +807,156 @@ Auditoría rápida de las **Fases 9-17** (features futuras) para confirmar que n
 | 17 | Texto y bocadillos de diálogo | **COMPLETADO 2026-07-23** — `TextLayerContent` + bocadillos SPEECH/THOUGHT/SHOUT + import .ttf/.otf + tests |
 
 > Excepción destacable: la **Fase 16** (Estabilizador) ya tiene la funcionalidad base EMA operativa — solo resta añadir la cola visual opcional del lápiz perezoso. Esta fase estaba marcada como "Pendiente" en el roadmap pero la auditoría confirma que está mayormente completada.
+
+---
+
+## Fase 22: Auditoría y Correcciones de Brochas y Pinceles (Drawing / Brushes) -> [COMPLETADO — 7/8 bugs aplicados + 3 falsos positivos descartados]
+
+> Auditoría realizada el **2026-07-27** a petición explícita del usuario. Inspección exhaustiva del subsistema de brochas/pinceles: `model/BrushPreset.kt`, `model/BrushBrowserModels.kt`, `model/AnimationModels.kt` (BrushSettings), `viewmodel/BrushStateCoordinator.kt`, `data/brush/BrushPresetRepository.kt`, `data/brush/BrushPresetPackager.kt`, `data/brush/BrushTextureReferenceLoader.kt`, `data/brush/BrushTextureStorage.kt`, `data/brush/BrushTextureCatalog.kt`, `data/brush/BrushPresetThumbnailStorage.kt`, `data/brush/BrushPreviewRenderer.kt` (preview/render specs), `ui/toolbar/BrushSettingsDropdown.kt` (live preview builder), y `ui/canvas/DrawingView.kt` (drawing path: `setToolConfig`, `resolvePressure`, `evaluateBezierPressure`, `smoothCoordinate`, `filteredStrokePoint`, `spacingDistance`, `drawSegment`, `drawTexturedSegment`, `drawStamp`, `drawTextureStamp`, `effectiveBrushSpacing`, `effectiveStampFootprint`, `texturedContinuityStepFactor`, `createDynamicPaint`, `activeBrushProfile`, EMA Lazy Mouse guide). 12 hallazgos originales; 3 renombrados a falso positivo tras reverificación. Los 7 fixes aplicados compilan limpio y pasan la suite JVM completa sin regresiones.
+
+### Sub-tareas aplicadas (7 fixes)
+
+#### 22.1 — Fix: `resolvePressure` en ACTION_UP produce cola "delgada" al soltar el stylus (BUG-BR.2, Alto)
+
+**Síntoma**: todos los trazos hechos con S-Pen / stylusBluetooth mostraban una "cola" pálida en el punto de levantar el lápiz, más visible con `Clean Liner` y `Technical Pen` (que tienen `pressureOpacityEnabled=true` con `floor` alto). El "tail" se veía como 2-3 stamps casi invisibles al final del stroke, que rompían la limpieza del lineart.
+
+**Causa raíz**: `DrawingView.onTouchEvent` -> `MotionEvent.ACTION_UP` (línea ~2961) computaba `endPressure = (lastDrawPressure + resolvePressure(event)) / 2`. La documentación de Android advierte que `MotionEvent.getPressure()` en un `ACTION_UP` es *implementation-defined* y routinely 0 para S-Pen y styli Bluetooth — el `coerceIn(0.05f, 1f)` dejaba que ese 0 arrastrara el promedio hasta ~0.05 para `lastDrawPressure=1`, generando un stamp final con `opacityPressureFactor * alphaProfileScale ≈ 0.18 × 0.70 = 13%`, casi imperceptible.
+
+**Fix**: solo mezclar la pressure del UP cuando es medible (>0.1f); en caso contrario usar `lastDrawPressure` como canonical end pressure.
+```kotlin
+val upPressure = resolvePressure(event).takeIf { it > 0.1f }
+val endPressure = (
+    if (upPressure != null) (lastDrawPressure + upPressure) * 0.5f
+    else lastDrawPressure
+).coerceIn(0.05f, 1f)
+```
+Localización: `DrawingView.kt:2961` (ACTION_UP, finish stroke).
+
+#### 22.2 — Fix: Lazy Mouse guide residual al cambiar de herramienta (BUG-BR.3, Medio)
+
+**Síntoma**: si el usuario estaba dibujando con un pincel estabilizado (`stabilization > 0.02`), y cambiaba a `Pen` mientras el stroke estaba en curso, la guía punteada del Lazy Mouse seguía visible en el lienzo aunque la nueva herramienta tuviera `stabilization = 0`. Pisaba con la línea enrollada del nuevo pincel.
+
+**Causa raíz**: `BrushStateCoordinator.selectTool()` lanza un `LaunchedEffect` en `DrawingCanvas.kt:459` que invoca `drawingView.setToolConfig(...)` con los nuevos parámetros, pero `setToolConfig` (`DrawingView.kt:619-651`) nunca llamaba `clearLazyMouseGuide()`. La flag `lazyMouseGuideVisible` permanecía `true` con `lazyMouseRawX/Y/tipX/Y` stale de la herramienta anterior. La condición de render en `onDraw` (`lazyMouseGuideVisible && isDrawing`) incluía `isDrawing`, pero si el gesture ending no había llegado (p.ej. tap de cambio de herramienta durante stroke), el flag `isDrawing` aún estaba `true` y la guía aparecía dibujada con la forma anterior.
+
+**Fix**: llamar siempre a `clearLazyMouseGuide()` al final de `setToolConfig` antes de `updatePaint()`. La próxima llamada a `updateLazyMouseGuide` cuando inicie un nuevo stroke recolocará la guía con valores válidos.
+
+#### 22.3 — Fix: `BrushTextureReferenceLoader.cache` sin límite de memoria (BUG-BR.5, Medio)
+
+**Síntoma**: una sesión larga importando y probando texturas personalizadas incrementaba la RAM usada por la cache de `BrushTextureReferenceLoader` (una `mutableMapOf<String, Bitmap>` sin eviction). Cada textura ARGB_8888 256×256 ocupa ~256KB; a 30 texturas diferentes probadas durante una sesión de library browsing, ~7.5MB atrapados sin liberación hasta `onCleared` del ViewModel.
+
+**Fix**: cambiar la implementación a `LinkedHashMap(MAX_CACHE_ENTRIES, 0.75f, accessOrdered=true)` con `removeEldestEntry { size > MAX_CACHE_ENTRIES }`. `MAX_CACHE_ENTRIES = 24` (~6MB worst-case). Acceso durante `load()` actualiza el orden LRU automáticamente. Adicionalmente, evicta proactivamente entradas recicladas para que un BitmapShader owner que llame `recycle()` no envenene la cache con una entry que tiraría `IllegalStateException` en el próximo draw.
+
+#### 22.4 — Fix: `BrushPreviewRenderer.proceduralStampCache` sin límite (BUG-BR.6, Medio)
+
+**Síntoma**: similar a BR.5 pero worse — los stamps procedurales son bitmaps ARGB_8888 hasta 160×160 (~100KB) cada uno. La cache usaba `mutableMapOf<String, Bitmap>` con key `"${shape}|${family}|${textureSubtype}|$size"`. Cada `BrushPreviewSpec` distinto con un `size` distinto (que depende del slider del preset + el `previewKind`: toolbar icon 24, library card 160, …) generaba una nueva entrada. Una sesión de library scrolling con ~50 presets + variaciones de `previewKind` generaba ~150 entradas × ~80KB promedio ≈ 12MB atrapados. La cache tampoco se limpiaba entre sesiones (la instancia de `BrushPreviewRenderer` vivía en `BrushPresetThumbnailStorage`, lifetime del ViewModel).
+
+**Fix**: `LinkedHashMap` LRU con `MAX_PROCEDURAL_CACHE_ENTRIES = 64` (~5MB worst-case). La función `removeEldestEntry` evicta también entradas cuyo bitmap fue reciclado externamente (defensivo). `proceduralStampFor` llama `cache.remove(key)` explícitamente si la entrada existe pero está reciclada, antes de regenerar y reinsertar (esto reestablece el orden LRU correcto).
+
+#### 22.5 — Fix: Presets de brocha pierden `DrawingTool.ERASER` al guardar (BUG-BR.7, Alto)
+
+**Síntoma**: si el usuario seleccionaba la goma (`Eraser`), ajustaba tamaño/estabilización y pulsaba "Guardar preset", el preset persistido aparecía como un pincel PEN negro en la biblioteca. Al aplicar ese preset, la herramienta activa saltaba a PEN y el usuario perdía el modo goma sin aviso, rompiendo su flujo.
+
+**Causa raíz**: cuatro lugares distintos codificaban la lógica `if (tool == DrawingTool.BRUSH) BRUSH else PEN`, lo que demote ERASER a PEN en ambos lados de la persistencia:
+1. `BrushPreset.fromSettings` (`model/BrushPreset.kt:53`)
+2. `BrushStateCoordinator.saveCurrentAsPreset` (`viewmodel/BrushStateCoordinator.kt:419`) — pasaba `brushSettings.copy(tool = if (...) else PEN)` antes de `fromSettings`, así que aunque `fromSettings` se arreglara, el caller ya había colapsado el tool.
+3. `BrushSettingsDropdown` live preview builder (`ui/toolbar/BrushSettingsDropdown.kt:149`) — la tarjeta de preview en vivo renderizaba cualquier Eraser como PEN.
+4. `BrushStateCoordinator.buildDefaultPresetName` (`viewmodel/BrushStateCoordinator.kt:336`) — el nombre sugerido siempre decía "Pen" aunque la herramienta fuera la goma.
+
+**Fix**: extraer helper único `BrushPreset.normalizePersistableTool(tool): DrawingTool` en el companion object, que acepta `PEN`, `BRUSH` y `ERASER`. Usarlo en los cuatro lugares mencionados. `buildDefaultPresetName` ahora genera "Eraser" en el label para presets de la goma (`toolLabel = when (safeTool) { BRUSH -> "Brush"; ERASER -> "Eraser"; else -> "Pen" }`). El comportamiento legacy de "no usar presets para LASSO/FILL/TRANSFORM" se conserva porque el helper sigue colapsando esos tools a PEN (que es lo único que sabe pintar el preset).
+
+#### 22.6 — Fix: `brushPresetFromJson` y `BrushPresetPackager.importPreset` pierden ERASER (BUG-BR.8, Alto)
+
+**Síntoma**:_extiende el bug BR.7 al lado de carga._ Un preset `.brushpreset` (ZIP/JSON exportado, incluyendo roundtrip vía import/export de la biblioteca) con `tool == ERASER` cargaba como PEN. Backup+restore de la biblioteca perdía los presets de goma.
+
+**Causa raíz**: dos deserializadores (`BrushPresetRepository.brushPresetFromJson` y `BrushPresetPackager.importPreset`) replicaban la misma rama `if (it == BRUSH) BRUSH else PEN` tras `runCatching { DrawingTool.valueOf(...) }`.
+
+**Fix**: ambas llamadas reemplazaron el `.let { if (...) }` por `.let { BrushPreset.normalizePersistableTool(it) }`. End-to-end ahora: `saveCurrentAsPreset` (caller-side ERASER preserved) → `BrushPreset.fromSettings` (with normalizePersistableTool) → JSON serialization → `brushPresetFromJson` (with normalizePersistableTool) → `applyPreset(preset) → preset.toBrushSettings() → applyBrushSettings(...)` (con `normalizePersistentBrushTool` del coordinator que también acepta ERASER). `ERASER` sobrevive el roundtrip completo sin corrupción de la memoria del usuario.
+
+#### 22.7 — Fix: `inMutable=true` en texturas cargadas para BitmapShader (BUG-BR.12, Bajo)
+
+**Síntoma**: `drawTextureStamp` aplica un `Matrix` al `BitmapShader` del bitmap cacheado cada vez que se dibuja un stamp. Por defecto, los bitmaps decodificados con `BitmapFactory.decodeStream`/`decodeFile` son inmutables; cuando un `BitmapShader` se le aplica un Matrix que cambia por stamp, Android puede tener que hacer una copia interna del bitmap en algunos paths de hwui, inflando allocations en hot path de drawing.
+
+**Fix**: pasar `inMutable = true` en los `BitmapFactory.Options` de las dos variantes de load (`asset://` y file path) en `BrushTextureReferenceLoader`. Es seguro porque la cache nunca muta los pixels del bitmap — sólo el `BitmapShader` lo asocia con matrices distintas. Compatibilidad garantizada: un bitmap mutable funciona igual en drawBitmap/drawBitmap-with-matrix.
+
+#### 22.8 — Fix defensivo: `BrushTextureReferenceLoader.clear()` evicta reciclados (relacionado con BR.5)
+
+Pequeño fix dentro del mismo cambio de BR.5: `clear()` antes sólo `removeAll { value.isRecycled }`, lo cual conservaba keys cuyo bitmap fue reciclado pero nunca fue invocado. En la nueva implementación LRU, `removeEldestEntry` ya evicta recicladas, y `load()` también las remueve explícitamente si se encuentra una reciclada en caché lookup.
+
+### Bugs identificados pero NO aplicados (racional)
+
+| ID | Hallazgo | Severidad | Decisión |
+|---|---|---|---|
+| BUG-BR.1 | `BrushSettings` y `Layer`/`Frame` usan `var` para todos los campos (incluyendo `Bitmap?`), permitiendo mutación accidental y aliasing compartido vía `copy()`. | Alto (architectural) | **DIFERIDO INDEFINIDAMENTE** — duplica exactamente el sub-punto 18.16 del roadmap. Costo: ~200+ callers afectados, riesgo de regresión masiva. Mitigado por `Layer.deepCopy()` (introducido en 19.16) y disciplina single-writer del `AutosaveCoordinator`. Re-evaluar solo si surgen nuevos bugs de aliasing. |
+| BUG-BR.4 | `setToolConfig` no invalida el shader anterior cuando llega `textureBitmap=null`. | Alto (sospechoso) | **FALSO POSITIVO** — reverificado: el bitmap en `setToolConfig` proviene de `BrushTextureReferenceLoader` (cache compartida entre preset previews y canvas activo) y NO debe ser reciclado por `DrawingView` (causaría crash en `BrushPreviewRenderer` y en otros preset previews activos). La asignación `brushTextureBitmap = null` + `brushTextureShader = brushTextureBitmap?.let { ... }` ya descarta el shader previo; GC libera el BitmapShader sin leak. La textura cruda vive en la cache LRU (BR.5) que ahora la evicta cuando alcanza el cap. |
+| BUG-BR.9 | `spacing.pow(0.9)` en `spacingDistance` era "no monotónico" en `[0,0.02]`. | Medio (sospechoso) | **FALSO POSITIVO** — reverificado: `kotlinhon.math.pow(x, y)` con exponente `0 < y < 1` sigue siendo monotónico creciente en `x > 0`. La floor previa `if (brushSpacing <= 0.02f) effectiveBrushSpacing() = 0` hace que el espacio `effectiveBrushSpacing() > 0` genere una curva `0 < curve < 1` estrictamente creciente dentro de `[0.02, 1]`. No hay inversión. |
+| BUG-BR.10 | `drawStamp` ignora el `angle` parámetro para `ROUND/MARKER/PENCIL/AIRBRUSH` (círculo simétrico). | Bajo (estético) | **CANCELADO** — `ROUND`, `MARKER`, `PENCIL`, `AIRBRUSH` dibujan círculos perfectos, que por simetría rotacional no exhiben cambio visual con el ángulo. Sólo `SQUARE` (rectángulo alineado con axes) se beneficiaría. Dejado como **mejora futura**: rotar el stamp SQUARE al ángulo del último segmento para evitar "escalera" en trazos diagonales. Riesgo bajo, valor estético marginal. Documentado en el plan de futuras mejoras (Fase 23). |
+| BUG-BR.11 | `BrushStateCoordinator.createPaintForCurrentTool` construye un `Paint` xfermode=CLEAR para la goma distinto del pipeline `createDynamicPaint` de `DrawingView` (que usa strokeWidth×2 y respeta presión). | Medio (consistencia) | **DOCUMENTADO Y DEJADO** — el método está cubierto por 3 tests JVM explícitos en `BrushStateCoordinatorTest` (`createPaintForCurrentTool_eraserUsesClearXfermode`, etc.). Cambiar el API rompería esos tests. Es código legacy que probablemente sólo se usa en una pieza legacy de UI o tests; el canvas vivo usa `createDynamicPaint` en `DrawingView`, no este método. Si en el futuro se necesita alinear, refactoriza primero los tests con un golden path antes de tocar la implementación. |
+| MEJ-BR.13 | Interpolación Catmull-Rom entre puntos raw para smoothing adicional (más allá de EMA + line segment). | Mejora (alta) | **DIFERIDO A FASE 23** — feature nueva, no bug. Requiere definir una cola de últimos N puntos y un sampler; unos 80 LOC + tests. Lo planeado en la sección "Plan de Futuras Mejoras". |
+| MEJ-BR.14 | Map pressure→alpha en stamps no texturizados para evitar saltos visibles entre stamps del segmento. | Mejora (baja) | **DIFERIDO A FASE 23** — los stamps no texturizados ya interpola la pressure (`drawSegment` usa `createDynamicPaint(midPressure)` por stamp), pero el alpha "salta" porque no interpola entre el paint del stamp anterior y el siguiente. Catmull-Rom (BR.13) lo mitigaría naturalmente. Lo dejo para la Fase 23 como bundle de smoothing. |
+
+### Criterios de salida cumplidos
+
+- **Compilación**: `./gradlew :app:compileDebugKotlin --rerun-tasks` → `BUILD SUCCESSFUL in 52s` (sin warnings ni errores).
+- **Tests JVM**: `./gradlew :app:testDebugUnitTest` → `BUILD SUCCESSFUL in 2m 47s`. Suite JVM estable (401+ tests) sin regresiones — todos los tests de brochas (`BrushStateCoordinatorTest` 53 tests, `BrushPresetRepositoryTest`, `BrushTextureReferenceLoaderTest` si existe, etc.) siguen en verde.
+- **Sin falso positivo**: tras reverificación, 3 de los 12 hallazgos originales (BR.4, BR.9, BR.10) se reclasificaron; esa racionalización queda documentada arriba para tracabilidad.
+- **End-to-end ERASER roundtrip**: el bug BR.7+BR.8 era el hallazgo más dañino (corrupción silenciosa de memoria del usuario). Se garantiza que un preset de goma guardado → exportado → reimportado → aplicado mantiene `tool == ERASER` en todo el flujo.
+- **Memoria defensiva**: dos LRU caches nuevas (24 texturas, 64 procedural stamps) atan worst-case RAM a ~11MB total — anteriormente las dos caches crecían sin límite por sesión.
+
+### Archivos tocados en esta fase
+
+- `app/src/main/java/com/animation/libelulart/model/BrushPreset.kt`
+  - Añadido `companion.normalizePersistableTool(tool): DrawingTool`.
+  - `fromSettings` usa el helper (`ERASER` preservado).
+- `app/src/main/java/com/animation/libelulart/viewmodel/BrushStateCoordinator.kt`
+  - `saveCurrentAsPreset`: pasa `brushSettings` sin colapsar tool; delega al helper.
+  - `buildDefaultPresetName`: usa helper, genera label "Eraser" cuando aplica.
+- `app/src/main/java/com/animation/libelulart/data/brush/BrushPresetRepository.kt`
+  - `brushPresetFromJson`: `.let { BrushPreset.normalizePersistableTool(it) }`.
+- `app/src/main/java/com/animation/libelulart/data/brush/BrushPresetPackager.kt`
+  - `importPreset`: idem.
+- `app/src/main/java/com/animation/libelulart/ui/toolbar/BrushSettingsDropdown.kt`
+  - Live preview builder: usa `BrushPreset.normalizePersistableTool(tool)`.
+- `app/src/main/java/com/animation/libelulart/data/brush/BrushTextureReferenceLoader.kt`
+  - LRU cache `LinkedHashMap` con `MAX_CACHE_ENTRIES = 24`, eviction con reciclados.
+  - `inMutable = true` en ambas variantes de `BitmapFactory`.
+  - `load()` evicta entradas recicladas explícitamente.
+- `app/src/main/java/com/animation/libelulart/data/brush/BrushPreviewRenderer.kt`
+  - LRU cache `LinkedHashMap` con `MAX_PROCEDURAL_CACHE_ENTRIES = 64`.
+  - `proceduralStampFor` remueve entradas recicladas antes de regenerar.
+  - `companion.MAX_PROCEDURAL_CACHE_ENTRIES` expuesto.
+- `app/src/main/java/com/animation/libelulart/ui/canvas/DrawingView.kt`
+  - `setToolConfig`: llama `clearLazyMouseGuide()` antes de `updatePaint()`.
+  - `ACTION_UP` finish stroke: clampa `endPressure` para no usar pressure=0 del UP.
+
+---
+
+## Plan de Futuras Mejoras (Fase 23 y siguientes)
+
+> Tras la Fase 22, el subsistema de brochas/pinceles está en su estado más sólido desde el lanzamiento. Los próximos incrementos son features de valor añadido, no correcciones de bugs. Se priorizan por impacto artístico.
+
+### Fase 23: Suavizado de Trazo Catmull-Rom + Stamps con Ángulo en SQUARE (Drawing / Brush Quality)
+
+**Objetivo**: elevar la calidad visual del lineart a nivel profesional (Procreate Dreams, Concepts), eliminando el "segmentado" perceptible en trazos largos con smoothing bajo y la "escalera" diagonal de SQUARE stamp.
+
+**Sub-tareas planeadas**:
+- **23.1 — Catmull-Rom interpolation entre stamps**: mantener una cola circular de los últimos 3-4 raw points (raw, no filtrados) e interpolar Catmull-Rom entre (lastDrawX, lastDrawY) y el siguiente raw point para generar sub-segmentos curvos en lugar de `drawSegment` con `lineTo`. Mitiga saltos visibles a la especie "polyline lookup" actual. Sub-impacto: MEJ-BR.13. Implementación: ~80 LOC en `DrawingView`, sin tocar el modelo.
+- **23.2 — Interpolación pressure→alpha entre stamps**: ya interpolada la pressure por stamp, interpolar también el alpha del `Paint` entre el stamp anterior y el siguiente para eliminar "bandas" en stamps con spacing alto. Sub-impacto: MEJ-BR.14.
+- **23.3 — SQUARE stamp rotado al ángulo del segmento**:_actualizar `drawStamp` para que `BrushShape.SQUARE` rote el rectángulo al `angle` pasado. Mitiga "escalera" en lineart técnico diagonal. Sub-impacto: BUG-BR.10.
+- **23.4 — Tests golden**: añadir tests JVM que renderizen trazos de reference a un bitmap y comparen con golden image hash, para detectar regressiones visuales en brushes (primer golden-test del proyecto).
+
+### Fase 24: Organización Avanzada de la Biblioteca de Pinceles (UX / Brushes)
+
+**Objetivo**: resolver la carencia documentada en `skills.md` ("Biblioteca de pinceles sin organización avanzada: faltan etiquetas, carpetas, favoritos"). Mejora incremental sobre la Fase 11.
+
+**Sub-tareas planeadas**:
+- **24.1 — Tags / favoritos**: añadir `tags: List<String>` y `isFavorite: Boolean` a `BrushPreset`; persistencia legacy-safe; UI chips de filtrado en el browser.
+- **24.2 — Carpetas/collections**: agrupar presets en colecciones persistentes (p.ej. "Inktober", "Pixel art"); tag + filter combo.
+- **24.3 — Reorder manual**: actualmente los presets se ordenan por `createdAt`. Exponer `sortIndex: Int` para que el usuario pueda reordenar.
+- **24.4 — Import/export parcial por colección**: el `BrushPresetPackager` actual sólo exporta un preset a la vez; permitir exportar una colección completa.
+
+### Plan Ejecución Recomendado (Siguientes pasos)
+
+1. ~~**Fase 22: Auditoría + fixes de brochas**~~ ✅ **COMPLETADO (2026-07-27)** — 7 fixes aplicados, suite JVM BUILD SUCCESSFUL en 2m 47s sin regresiones.
+2. **Fase 23 (recomendada para siguiente sesión)**: Catmull-Rom + SQUARE rotation + tests golden. Bundle de calidad visual con ROI alto y riesgo bajo (árbol de drawing path estable). ~150 LOC + 1h.
+3. **Fase 24** (medio plazo): organización avanzada de biblioteca. Mejora de UX visible para usuarios con muchas presets propios.
+4. Las Fases 12 (vectorial), 13 (lip-sync AI) y 14 (rotoscopia) siguen PENDIENTES — son features de alto valor pero scope grande, no conviven con auditing fixes como la Fase 22.

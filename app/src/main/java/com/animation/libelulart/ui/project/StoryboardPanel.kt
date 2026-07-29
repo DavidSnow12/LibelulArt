@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -40,7 +41,6 @@ import com.animation.libelulart.ui.UiTestTags
 import com.animation.libelulart.ui.theme.*
 import com.animation.libelulart.viewmodel.AnimationViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -56,12 +56,19 @@ fun StoryboardPanel(
     val currentSceneId = viewModel.currentSceneId
     val timelineVersion = viewModel.timelineVersion
     val frameVersion = viewModel.frameVersion
+    // U-22: contentVersion invalidates thumbnails after draws / layer edits.
+    val contentVersion = viewModel.contentVersion
 
     val gridState = rememberLazyGridState()
 
     // Drag and drop state
     var draggedIndex by remember { mutableIntStateOf(-1) }
     var dragOffset by remember { mutableStateOf(OffsetZero) }
+
+    // U-21: multi-select batch + swipe delete
+    var multiSelectMode by remember { mutableStateOf(false) }
+    var selectedSceneIds by remember { mutableStateOf(setOf<Long>()) }
+    var pendingSwipeDeleteId by remember { mutableStateOf<Long?>(null) }
 
     // Rename dialog state
     var renameSceneId by remember { mutableStateOf<Long?>(null) }
@@ -98,10 +105,47 @@ fun StoryboardPanel(
                             letterSpacing = 0.5.sp
                         )
                         Text(
-                            text = "Mantén pulsado y arrastra para reordenar las escenas.",
+                            text = if (multiSelectMode) {
+                                "Toca para marcar · desliza para borrar"
+                            } else {
+                                "Mantén pulsado y arrastra para reordenar · desliza para borrar"
+                            },
                             color = TextSecondary,
                             fontSize = 12.sp
                         )
+                    }
+
+                    TextButton(
+                        onClick = {
+                            multiSelectMode = !multiSelectMode
+                            if (!multiSelectMode) selectedSceneIds = emptySet()
+                        },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = if (multiSelectMode) AccentPink else TextPrimary
+                        )
+                    ) {
+                        Text(
+                            if (multiSelectMode) "✓ ${selectedSceneIds.size}" else "☰",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    if (multiSelectMode && selectedSceneIds.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                selectedSceneIds.toList().forEach { id ->
+                                    if (scenes.size > 1 || selectedSceneIds.size < scenes.size) {
+                                        viewModel.deleteScene(id)
+                                    }
+                                }
+                                selectedSceneIds = emptySet()
+                                multiSelectMode = false
+                            },
+                            colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFFF8A80))
+                        ) {
+                            Text("Borrar", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
 
                     // Add scene button
@@ -145,7 +189,8 @@ fun StoryboardPanel(
                     items = scenes,
                     key = { _, scene -> scene.id }
                 ) { index, scene ->
-                    val isSelected = scene.id == currentSceneId
+                    val isActiveScene = scene.id == currentSceneId
+                    val isMultiSelected = scene.id in selectedSceneIds
                     val isBeingDragged = draggedIndex == index
 
                     val scale by animateFloatAsState(
@@ -154,6 +199,7 @@ fun StoryboardPanel(
                     )
 
                     val elevation = if (isBeingDragged) 8.dp else 2.dp
+                    var swipeOffsetX by remember(scene.id) { mutableStateOf(0f) }
 
                     Box(
                         modifier = Modifier
@@ -165,20 +211,21 @@ fun StoryboardPanel(
                                 if (isBeingDragged) {
                                     IntOffset(dragOffset.x.roundToInt(), dragOffset.y.roundToInt())
                                 } else {
-                                    IntOffset.Zero
+                                    IntOffset(swipeOffsetX.roundToInt(), 0)
                                 }
                             }
-                            .pointerInput(index, scenes.size) {
+                            .pointerInput(index, scenes.size, multiSelectMode) {
+                                if (multiSelectMode) return@pointerInput
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
                                         draggedIndex = index
                                         dragOffset = OffsetZero
+                                        swipeOffsetX = 0f
                                     },
                                     onDrag = { change, dragAmount ->
                                         change.consume()
                                         dragOffset += Offset(dragAmount.x, dragAmount.y)
 
-                                        // Simple target detection based on current grid items positions
                                         val layoutInfo = gridState.layoutInfo
                                         val draggedItemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == draggedIndex }
                                         if (draggedItemInfo != null) {
@@ -198,12 +245,9 @@ fun StoryboardPanel(
                                             if (targetItem != null) {
                                                 val targetIndex = targetItem.index
                                                 viewModel.moveScene(draggedIndex, targetIndex)
-                                                
-                                                // Adjust the offset to keep the dragged item under the pointer
                                                 val diffX = draggedItemInfo.offset.x - targetItem.offset.x
                                                 val diffY = draggedItemInfo.offset.y - targetItem.offset.y
                                                 dragOffset += Offset(diffX.toFloat(), diffY.toFloat())
-                                                
                                                 draggedIndex = targetIndex
                                             }
                                         }
@@ -218,13 +262,57 @@ fun StoryboardPanel(
                                     }
                                 )
                             }
+                            // U-21: horizontal swipe-to-delete (when not multi-select reordering)
+                            .pointerInput(scene.id, multiSelectMode, scenes.size) {
+                                if (multiSelectMode) return@pointerInput
+                                var accumulated = 0f
+                                detectHorizontalDragGestures(
+                                    onDragEnd = {
+                                        if (accumulated < -120f && scenes.size > 1) {
+                                            pendingSwipeDeleteId = scene.id
+                                        }
+                                        accumulated = 0f
+                                        swipeOffsetX = 0f
+                                    },
+                                    onDragCancel = {
+                                        accumulated = 0f
+                                        swipeOffsetX = 0f
+                                    },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        accumulated = (accumulated + dragAmount).coerceIn(-220f, 0f)
+                                        swipeOffsetX = accumulated
+                                    }
+                                )
+                            }
                     ) {
+                        // Swipe-delete background
+                        if (swipeOffsetX < -8f) {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xFFB71C1C)),
+                                contentAlignment = Alignment.CenterEnd
+                            ) {
+                                Text(
+                                    "Borrar",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(end = 16.dp)
+                                )
+                            }
+                        }
                         SceneCard(
                             scene = scene,
                             index = index,
-                            isSelected = isSelected,
+                            isSelected = isActiveScene || isMultiSelected,
+                            multiSelected = isMultiSelected,
+                            multiSelectMode = multiSelectMode,
                             frameVersion = frameVersion,
                             timelineVersion = timelineVersion,
+                            contentVersion = contentVersion,
                             viewModel = viewModel,
                             onRename = {
                                 renameSceneId = scene.id
@@ -237,7 +325,15 @@ fun StoryboardPanel(
                                 viewModel.deleteScene(scene.id)
                             },
                             onClick = {
-                                viewModel.selectScene(scene.id)
+                                if (multiSelectMode) {
+                                    selectedSceneIds = if (scene.id in selectedSceneIds) {
+                                        selectedSceneIds - scene.id
+                                    } else {
+                                        selectedSceneIds + scene.id
+                                    }
+                                } else {
+                                    viewModel.selectScene(scene.id)
+                                }
                             }
                         )
                     }
@@ -278,6 +374,35 @@ fun StoryboardPanel(
                     }
                 }
             }
+        }
+
+        // U-21: confirm swipe-delete
+        if (pendingSwipeDeleteId != null) {
+            val id = pendingSwipeDeleteId!!
+            val name = scenes.firstOrNull { it.id == id }?.name ?: "escena"
+            AlertDialog(
+                onDismissRequest = { pendingSwipeDeleteId = null },
+                title = { Text("Borrar escena", color = TextPrimary) },
+                text = { Text("¿Eliminar «$name»?", color = TextSecondary) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            viewModel.deleteScene(id)
+                            selectedSceneIds = selectedSceneIds - id
+                            pendingSwipeDeleteId = null
+                        }
+                    ) {
+                        Text("Borrar", color = Color(0xFFFF8A80))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingSwipeDeleteId = null }) {
+                        Text("Cancelar", color = TextSecondary)
+                    }
+                },
+                containerColor = DarkSurface,
+                shape = RoundedCornerShape(16.dp)
+            )
         }
 
         // Rename dialog overlay
@@ -331,24 +456,27 @@ private fun SceneCard(
     scene: Scene,
     index: Int,
     isSelected: Boolean,
+    multiSelected: Boolean = false,
+    multiSelectMode: Boolean = false,
     frameVersion: Int,
     timelineVersion: Int,
+    contentVersion: Int,
     viewModel: AnimationViewModel,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onClick: () -> Unit
 ) {
-    val thumbKey = "scene_thumb_grid_${scene.id}_${timelineVersion}_$frameVersion"
-    var thumbnail by remember { mutableStateOf<ImageBitmap?>(null) }
+    // U-22: include contentVersion so draws/layer edits refresh previews.
+    val thumbKey = "scene_thumb_grid_${scene.id}_${timelineVersion}_${frameVersion}_$contentVersion"
+    var thumbnail by remember(thumbKey) { mutableStateOf<ImageBitmap?>(null) }
 
     LaunchedEffect(thumbKey) {
-        withContext(Dispatchers.Default) {
-            val bitmap = viewModel.loadSceneThumbnail(scene.id, 320, 180)
-            if (bitmap != null) {
-                thumbnail = bitmap.asImageBitmap()
-            }
+        thumbnail = null
+        val bitmap = withContext(Dispatchers.Default) {
+            viewModel.loadSceneThumbnail(scene.id, 320, 180)
         }
+        thumbnail = bitmap?.asImageBitmap()
     }
 
     Column(
@@ -357,8 +485,8 @@ private fun SceneCard(
             .clip(RoundedCornerShape(16.dp))
             .background(DarkSurfaceVariant.copy(alpha = 0.4f))
             .border(
-                width = if (isSelected) 2.dp else 1.dp,
-                color = if (isSelected) AccentPink else DividerColor.copy(alpha = 0.35f),
+                width = if (isSelected || multiSelected) 2.dp else 1.dp,
+                color = if (isSelected || multiSelected) AccentPink else DividerColor.copy(alpha = 0.35f),
                 shape = RoundedCornerShape(16.dp)
             )
             .clickable(onClick = onClick)
@@ -414,14 +542,14 @@ private fun SceneCard(
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = "#${index + 1}",
+                        text = if (multiSelectMode && multiSelected) "✓" else "#${index + 1}",
                         color = TextPrimary,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
 
-                if (isSelected) {
+                if (isSelected && !multiSelectMode) {
                     Box(
                         modifier = Modifier
                             .background(AccentPink, RoundedCornerShape(4.dp))

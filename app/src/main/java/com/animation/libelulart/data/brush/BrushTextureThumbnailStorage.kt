@@ -72,7 +72,9 @@ class BrushTextureThumbnailStorage(context: Context) {
 
     companion object {
         const val THUMBNAIL_DIRECTORY_NAME = "brush_texture_thumbnails"
-        private const val THUMBNAIL_WIDTH_PX = 360
-        private const val THUMBNAIL_HEIGHT_PX = 176
+        // v2: matched with BrushPresetThumbnailStorage (720x352) so swatches
+        // stay crisp at ~58dp display height on xxxhdpi screens.
+        private const val THUMBNAIL_WIDTH_PX = 720
+        private const val THUMBNAIL_HEIGHT_PX = 352
     }
 }

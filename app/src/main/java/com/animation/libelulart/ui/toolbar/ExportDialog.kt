@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -43,8 +44,11 @@ import androidx.compose.ui.unit.sp
 import com.animation.libelulart.R
 import com.animation.libelulart.export.AlphaVideoCapability
 import com.animation.libelulart.export.ExportBackgroundMode
+import com.animation.libelulart.export.ExportBitrateMode
+import com.animation.libelulart.export.ExportColorSpace
 import com.animation.libelulart.export.ExportFormat
 import com.animation.libelulart.export.ExportQualityPreset
+import com.animation.libelulart.export.ExportQuickPreset
 import com.animation.libelulart.export.ExportSceneScope
 import com.animation.libelulart.export.ExportSettingsResolver
 import com.animation.libelulart.export.PendingExportRequest
@@ -83,6 +87,12 @@ fun ExportDialog(
     var manualBitrateEnabled by remember { mutableStateOf(false) }
     var bitrateSliderValue by remember { mutableStateOf(6f) } // Mbps
     var selectedResolutionPreset by remember { mutableStateOf("Original") }
+    var lockFrameSize by remember { mutableStateOf(false) }
+    var spriteColumnsText by remember { mutableStateOf("0") }
+    var colorSpace by remember { mutableStateOf(ExportColorSpace.SRGB) }
+    var bitrateMode by remember { mutableStateOf(ExportBitrateMode.VBR) }
+    var metaAuthor by remember { mutableStateOf(viewModel.project.metadata.author) }
+    var metaLicense by remember { mutableStateOf(viewModel.project.metadata.license) }
     val supportsTransparentBackground = ExportSettingsResolver.supportsTransparentBackground(selectedFormat)
     val alphaVideoCapability = viewModel.alphaVideoCapability
 
@@ -172,6 +182,48 @@ fun ExportDialog(
                         localError = null
                     }
                 }
+                // Sprint3 E-13 / E-14 / E-10
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExportChoiceChip(
+                        label = stringResource(R.string.export_format_webp),
+                        selected = selectedFormat == ExportFormat.WEBP_ANIMATED,
+                        testTag = UiTestTags.exportDialogFormat("webp"),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        selectedFormat = ExportFormat.WEBP_ANIMATED
+                        localError = null
+                    }
+                    ExportChoiceChip(
+                        label = stringResource(R.string.export_format_sprite),
+                        selected = selectedFormat == ExportFormat.SPRITE_SHEET,
+                        testTag = UiTestTags.exportDialogFormat("sprite"),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        selectedFormat = ExportFormat.SPRITE_SHEET
+                        localError = null
+                    }
+                    ExportChoiceChip(
+                        label = stringResource(R.string.export_format_bundle),
+                        selected = selectedFormat == ExportFormat.EXPORT_BUNDLE,
+                        testTag = UiTestTags.exportDialogFormat("bundle"),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        selectedFormat = ExportFormat.EXPORT_BUNDLE
+                        localError = null
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExportChoiceChip(
+                        label = stringResource(R.string.export_format_lottie),
+                        selected = selectedFormat == ExportFormat.LOTTIE_JSON,
+                        testTag = UiTestTags.exportDialogFormat("lottie"),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        selectedFormat = ExportFormat.LOTTIE_JSON
+                        localError = null
+                    }
+                    Spacer(modifier = Modifier.weight(2f))
+                }
 
                 when (alphaVideoCapability) {
                     AlphaVideoCapability.Checking -> Text(
@@ -196,13 +248,45 @@ fun ExportDialog(
                     AlphaVideoCapability.Unknown -> Unit
                 }
 
-                if (selectedFormat == ExportFormat.MP4_H264) {
-                    Text(
+                when (selectedFormat) {
+                    ExportFormat.MP4_H264 -> Text(
                         text = stringResource(R.string.export_mp4_compatible_note),
                         color = TextSecondary,
                         fontSize = 11.sp
                     )
-                } else if (selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL &&
+                    ExportFormat.WEBP_ANIMATED -> Text(
+                        text = stringResource(R.string.export_webp_note),
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    ExportFormat.SPRITE_SHEET -> Text(
+                        text = stringResource(R.string.export_sprite_note),
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    ExportFormat.EXPORT_BUNDLE -> Text(
+                        text = stringResource(R.string.export_bundle_note),
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    ExportFormat.LOTTIE_JSON -> Text(
+                        text = stringResource(R.string.export_lottie_note),
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    else -> Unit
+                }
+                // Sprint3 E-23: cloud/Drive hint for SAF folder picker
+                if (selectedFormat == ExportFormat.PNG_SEQUENCE ||
+                    selectedFormat == ExportFormat.EXPORT_BUNDLE
+                ) {
+                    Text(
+                        text = stringResource(R.string.export_cloud_hint),
+                        color = TextSecondary,
+                        fontSize = 10.sp
+                    )
+                }
+                if (selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL &&
                     alphaVideoCapability is AlphaVideoCapability.Supported
                 ) {
                     Text(
@@ -436,6 +520,9 @@ fun ExportDialog(
                             selectedSceneScope == ExportSceneScope.ALL_SCENES -> {
                             stringResource(R.string.export_png_sequence_folder_note)
                         }
+                        selectedFormat == ExportFormat.EXPORT_BUNDLE -> {
+                            stringResource(R.string.export_bundle_note)
+                        }
                         selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL &&
                             selectedSceneScope == ExportSceneScope.ALL_SCENES -> {
                             stringResource(R.string.export_alpha_all_scenes_note)
@@ -456,6 +543,12 @@ fun ExportDialog(
                         }
                         selectedFormat == ExportFormat.MP4_H264 -> {
                             stringResource(R.string.export_mp4_current_scene_note)
+                        }
+                        selectedFormat == ExportFormat.WEBP_ANIMATED -> {
+                            stringResource(R.string.export_webp_note)
+                        }
+                        selectedFormat == ExportFormat.SPRITE_SHEET -> {
+                            stringResource(R.string.export_sprite_note)
                         }
                         else -> {
                             stringResource(R.string.export_gif_file_picker_note)
@@ -489,8 +582,8 @@ fun ExportDialog(
 
                 AnimatedVisibility(visible = showAdvanced) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        // GIF Loop Count
-                        if (selectedFormat == ExportFormat.GIF) {
+                        // GIF / WebP loop count
+                        if (selectedFormat == ExportFormat.GIF || selectedFormat == ExportFormat.WEBP_ANIMATED) {
                             ExportSectionTitle(stringResource(R.string.export_gif_loop_section))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 val infiniteLabel = stringResource(R.string.export_gif_loop_infinite)
@@ -505,6 +598,80 @@ fun ExportDialog(
                                 }
                             }
                         }
+                        // Sprint3 E-14: sprite columns (0 = auto)
+                        if (selectedFormat == ExportFormat.SPRITE_SHEET) {
+                            ExportSectionTitle("Columnas sprite (0 = auto)")
+                            OutlinedTextField(
+                                value = spriteColumnsText,
+                                onValueChange = { spriteColumnsText = it.filter { ch -> ch.isDigit() }.take(3) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        // Sprint3 E-19: lock frame size
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { lockFrameSize = !lockFrameSize }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.export_lock_frame_size),
+                                color = TextSecondary,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                text = if (lockFrameSize) "ON" else "OFF",
+                                color = if (lockFrameSize) AccentPink else TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        // Sprint3 E-17 / E-18: color space + bitrate mode (MP4 family)
+                        if (selectedFormat == ExportFormat.MP4_H264 ||
+                            selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL
+                        ) {
+                            ExportSectionTitle(stringResource(R.string.export_color_space_section))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ExportColorSpace.entries.forEach { space ->
+                                    ExportChoiceChip(
+                                        label = space.label,
+                                        selected = colorSpace == space,
+                                        testTag = "export_color_${space.name}",
+                                        modifier = Modifier.weight(1f)
+                                    ) { colorSpace = space }
+                                }
+                            }
+                            ExportSectionTitle(stringResource(R.string.export_bitrate_mode_section))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ExportBitrateMode.entries.forEach { mode ->
+                                    ExportChoiceChip(
+                                        label = mode.label,
+                                        selected = bitrateMode == mode,
+                                        testTag = "export_bitrate_mode_${mode.name}",
+                                        modifier = Modifier.weight(1f)
+                                    ) { bitrateMode = mode }
+                                }
+                            }
+                        }
+                        // Sprint3 E-24: export metadata
+                        ExportSectionTitle(stringResource(R.string.export_metadata_section))
+                        OutlinedTextField(
+                            value = metaAuthor,
+                            onValueChange = { metaAuthor = it },
+                            label = { Text(stringResource(R.string.export_metadata_author)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = metaLicense,
+                            onValueChange = { metaLicense = it },
+                            label = { Text(stringResource(R.string.export_metadata_license)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
 
                         // Bitrate (for MP4 and Alpha Video)
                         if (selectedFormat == ExportFormat.MP4_H264 || selectedFormat == ExportFormat.VIDEO_ALPHA_EXPERIMENTAL) {
@@ -540,11 +707,22 @@ fun ExportDialog(
                             }
                         }
 
-                        // Output Resolution
+                        // Output Resolution / Sprint3 E-7 quick presets
                         ExportSectionTitle(stringResource(R.string.export_output_resolution_section))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             val resPresets = listOf("Original", "720p", "1080p", "4K")
                             resPresets.forEach { preset ->
+                                ExportChoiceChip(
+                                    label = preset,
+                                    selected = selectedResolutionPreset == preset,
+                                    testTag = "export_res_$preset",
+                                    modifier = Modifier.weight(1f)
+                                ) { selectedResolutionPreset = preset }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("IG 1080²", "YT 4K60", "GIF 480", "Proxy").forEach { preset ->
                                 ExportChoiceChip(
                                     label = preset,
                                     selected = selectedResolutionPreset == preset,
@@ -601,15 +779,24 @@ fun ExportDialog(
                         parsed - 1
                     }
 
-                    // Resolve output resolution from preset
+                    // Resolve output resolution from preset (Sprint3 E-7)
                     val canvasW = viewModel.project.canvasWidth
                     val canvasH = viewModel.project.canvasHeight
-                    val (outW, outH) = when (selectedResolutionPreset) {
-                        "720p" -> 1280 to 720
-                        "1080p" -> 1920 to 1080
-                        "4K" -> 3840 to 2160
-                        else -> null to null // Original
+                    val quick = when (selectedResolutionPreset) {
+                        "720p" -> ExportQuickPreset.HD_720
+                        "1080p" -> ExportQuickPreset.FULL_HD
+                        "4K" -> ExportQuickPreset.UHD_4K
+                        "IG 1080²" -> ExportQuickPreset.INSTAGRAM_SQUARE
+                        "YT 4K60" -> ExportQuickPreset.YOUTUBE_4K60
+                        "GIF 480" -> ExportQuickPreset.GIF_COMPACT
+                        "Proxy" -> ExportQuickPreset.MP4_PROXY
+                        else -> ExportQuickPreset.ORIGINAL
                     }
+                    val resolved = ExportSettingsResolver.applyQuickPreset(quick, canvasW, canvasH)
+                    val outW = resolved.outputWidth
+                    val outH = resolved.outputHeight
+                    val exportFps = resolved.fpsOverride ?: fps
+                    val exportQuality = if (quick != ExportQuickPreset.ORIGINAL) resolved.quality else selectedQuality
 
                     onConfirm(
                         PendingExportRequest(
@@ -618,17 +805,35 @@ fun ExportDialog(
                             sceneScope = selectedSceneScope,
                             backgroundMode = selectedBackgroundMode,
                             backgroundColor = selectedBackgroundColor,
-                            fps = fps,
+                            fps = exportFps,
                             width = canvasW,
                             height = canvasH,
-                            quality = selectedQuality,
+                            quality = exportQuality,
                             exportAllFrames = selectedSceneScope == ExportSceneScope.ALL_SCENES || exportAllFrames,
                             rangeStart = start,
                             rangeEnd = end,
-                            gifLoopCount = if (selectedFormat == ExportFormat.GIF) gifLoopCount else 0,
+                            spriteColumns = spriteColumnsText.toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                            lockFrameSize = lockFrameSize,
+                            colorSpace = colorSpace,
+                            bitrateMode = bitrateMode,
+                            metadataAuthor = metaAuthor.trim(),
+                            metadataLicense = metaLicense.trim(),
+                            metadataTitle = viewModel.project.metadata.title.ifBlank {
+                                viewModel.project.name
+                            },
+                            gifLoopCount = if (
+                                selectedFormat == ExportFormat.GIF ||
+                                selectedFormat == ExportFormat.WEBP_ANIMATED
+                            ) gifLoopCount else 0,
                             manualBitrate = if (manualBitrateEnabled) (bitrateSliderValue.toInt() * 1_000_000) else null,
                             outputWidth = outW,
-                            outputHeight = outH
+                            outputHeight = outH,
+                            // Sprint3 E-4: mandatory project id for audio resolution
+                            audioProjectIdHint = viewModel.currentProjectId.ifBlank {
+                                viewModel.project.id.toString()
+                            },
+                            quickPreset = quick,
+                            sourceFps = viewModel.project.fps
                         )
                     )
                 },

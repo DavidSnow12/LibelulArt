@@ -75,6 +75,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.zIndex
+import com.animation.libelulart.ui.dnd.DroppedFileKind
+import com.animation.libelulart.ui.dnd.FileDropHoverBanner
+import com.animation.libelulart.ui.dnd.fileDropTarget
 
 @Composable
 fun HomeScreen(
@@ -87,6 +91,7 @@ fun HomeScreen(
     var showCreateSheet by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<ProjectSummary?>(null) }
     var deleteTarget by remember { mutableStateOf<ProjectSummary?>(null) }
+    var isFileDropHover by remember { mutableStateOf(false) }
 
     var exportProjectId by remember { mutableStateOf<String?>(null) }
 
@@ -130,11 +135,44 @@ fun HomeScreen(
         }
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(DarkBackground)
             .testTag(UiTestTags.HOME_ROOT)
+            .fileDropTarget(
+                acceptedKinds = setOf(DroppedFileKind.PROJECT_PACKAGE),
+                onHoverChange = { isFileDropHover = it },
+                onDrop = { files ->
+                    val project = files.firstOrNull { it.kind == DroppedFileKind.PROJECT_PACKAGE }
+                        ?: return@fileDropTarget false
+                    coroutineScope.launch {
+                        val resolver = context.contentResolver
+                        val success = resolver.openInputStream(project.uri)?.use { input ->
+                            viewModel.importProject(input)
+                        } ?: false
+                        if (success) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.home_import_success),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            viewModel.refreshProjectList()
+                        } else {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.home_import_error),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    true
+                }
+            )
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 18.dp)
     ) {
         Row(
@@ -245,6 +283,16 @@ fun HomeScreen(
             }
         }
     }
+
+    FileDropHoverBanner(
+        visible = isFileDropHover,
+        label = "Suelta el proyecto (.libelulart / .zip)",
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(10f)
+            .testTag(UiTestTags.HOME_FILE_DROP_BANNER)
+    )
+    } // Box root (U-15 drop target)
 
     if (showCreateSheet) {
         val defaultProjectName = stringResource(R.string.home_new_project_default)

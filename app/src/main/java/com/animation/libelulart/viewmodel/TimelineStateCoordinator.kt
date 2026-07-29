@@ -13,6 +13,7 @@ import com.animation.libelulart.timeline.TimelineActiveInteraction
 import com.animation.libelulart.timeline.TimelineBlockPlacement
 import com.animation.libelulart.timeline.TimelineBlockRelativeOffset
 import com.animation.libelulart.timeline.TimelineBoxSelection
+import com.animation.libelulart.timeline.TimelineBoxSelectionMode
 import com.animation.libelulart.timeline.TimelineDetailMode
 import com.animation.libelulart.timeline.TimelineDragSession
 import com.animation.libelulart.timeline.TimelineLayoutEngine
@@ -22,6 +23,7 @@ import com.animation.libelulart.timeline.TimelineResizeBlockState
 import com.animation.libelulart.timeline.TimelineResizeSession
 import com.animation.libelulart.timeline.TimelineSceneIndex
 import com.animation.libelulart.timeline.TimelineScrubSession
+import com.animation.libelulart.timeline.TimelineSnapEngine
 import com.animation.libelulart.timeline.TimelineViewportState
 import kotlin.math.abs
 import kotlin.math.max
@@ -65,6 +67,9 @@ internal class TimelineStateCoordinator(
         internal set
     var isTimelineRippleMode by mutableStateOf(true)
         internal set
+    /** Sprint2 T-11: marquee hit test — intersect (touched) vs contain (enclosed). */
+    var boxSelectionMode by mutableStateOf(TimelineBoxSelectionMode.INTERSECT)
+        internal set
     var selectedBlockIds by mutableStateOf(setOf<Long>())
         internal set
     var rangeStartSlot by mutableStateOf<Int?>(null)
@@ -98,12 +103,12 @@ internal class TimelineStateCoordinator(
     }
 
     fun updateTimelineOverviewScaleX(scale: Float) {
-        // Dreams-like range: zoom out deep + zoom in past base.
-        timelineOverviewScaleX = scale.coerceIn(0.15f, 2.5f)
+        // Pro zoom: deep zoom-out + extreme zoom-in (Callipeg / Dreams 2).
+        timelineOverviewScaleX = scale.coerceIn(0.05f, 6.0f)
     }
 
     fun updateTimelineOverviewScaleY(scale: Float) {
-        timelineOverviewScaleY = scale.coerceIn(0.28f, 2.0f)
+        timelineOverviewScaleY = scale.coerceIn(0.25f, 4.0f)
     }
 
     fun invalidateTimelineStructure() {
@@ -196,10 +201,43 @@ internal class TimelineStateCoordinator(
     fun updateBlockDrag(pointerTimeSlot: Float, pointerLane: Float, hoveredTargetBlockId: Long? = null) {
         val session = timelineDragSession ?: return
         val visualSlot = pointerTimeSlot.coerceAtLeast(0f)
-        val visualLane = pointerLane.coerceAtLeast(0f)
-        // Snap target with slight hysteresis so layout doesn't thrash at .5 boundaries.
-        val targetTimeIndex = visualSlot.roundToInt().coerceAtLeast(0)
-        val targetLaneIndex = visualLane.roundToInt().coerceAtLeast(0)
+        // Cap how far a block can run down the lane stack in one drag.
+        // Without this, edge auto-scroll + unbounded lane growth shoots the
+        // frame off-screen and the surface height can't keep up for scroll-back.
+        val committedLanes = getTimelineSceneIndex().laneCount.coerceAtLeast(1)
+        val maxDragLane = max(
+            committedLanes + MAX_DRAG_EXTRA_LANES - 1,
+            session.originLaneIndex + MAX_DRAG_LANE_JUMP
+        )
+        val visualLane = pointerLane.coerceIn(0f, maxDragLane.toFloat())
+        // Sprint2 T-2: magnetic snap for block drag (markers/keys/edges/playhead/range).
+        val scene = getCurrentScene()
+        val snapCandidates = if (scene != null) {
+            val blockEdges = getBlocks()
+                .asSequence()
+                .filter { it.id !in session.draggedBlockIds }
+                .flatMap { block ->
+                    val dur = block.frame.durationMultiplier.toInt().coerceAtLeast(1)
+                    sequenceOf(block.timeIndex, block.timeIndex + dur)
+                }
+            TimelineSnapEngine.buildCandidates(
+                blockEdges = blockEdges.asIterable(),
+                markerSlots = scene.markers.map { it.timeSlot },
+                cameraSlots = scene.cameraKeyframes.map { it.timeSlot },
+                playheadSlot = getCurrentFrameIndex(),
+                rangeSlots = listOfNotNull(rangeStartSlot, rangeEndSlot)
+            )
+        } else {
+            emptyList()
+        }
+        val snap = TimelineSnapEngine.snapSlot(
+            rawSlot = visualSlot,
+            candidates = snapCandidates,
+            thresholdSlots = 0.4f,
+            minSlot = 0
+        )
+        val targetTimeIndex = snap.slot.coerceAtLeast(0)
+        val targetLaneIndex = visualLane.roundToInt().coerceIn(0, maxDragLane)
         val snapUnchanged =
             targetTimeIndex == session.previewTimeIndex &&
                 targetLaneIndex == session.previewLaneIndex &&
@@ -376,6 +414,9 @@ internal class TimelineStateCoordinator(
     }
 
     fun updateTimelineViewport(scrollX: Float, scrollY: Float, zoom: Float) {
+        // Only enforce non-negative here. Upper clamp needs content size and
+        // is applied by TimelineSurface / navigation via clampViewport so the
+        // user can always scroll to the bottom of the current grid.
         val next = TimelineViewportState(
             scrollX = max(0f, scrollX),
             scrollY = max(0f, scrollY),
@@ -527,10 +568,16 @@ internal class TimelineStateCoordinator(
             block.frame.durationMultiplier = state.durationUnits.toFloat()
         }
 
+        // Sprint2 T-1: multi-block trim applies the same absolute duration delta
+        // to every selected block (NLE multi-trim), then cascade positions via
+        // reconcileGroupedResizeLanes / pushForwardFollowingBlocksInLane.
+        // Ripple mode only controls whether followers are pushed; it does not
+        // redistribute a single group-length delta across unequal holds.
         session.resizedBlockIds.forEach { blockId ->
             val block = scene.blocks.firstOrNull { it.id == blockId } ?: return@forEach
             val initialState = initialStatesById[blockId] ?: return@forEach
-            block.frame.durationMultiplier = (initialState.durationUnits + deltaUnits).coerceAtLeast(1).toFloat()
+            block.frame.durationMultiplier =
+                (initialState.durationUnits + deltaUnits).coerceAtLeast(1).toFloat()
         }
         if (session.resizedBlockIds.size > 1) {
             reconcileGroupedResizeLanes(
@@ -821,6 +868,36 @@ internal class TimelineStateCoordinator(
         timelineVersion++
     }
 
+    fun toggleBoxSelectionMode() {
+        boxSelectionMode = when (boxSelectionMode) {
+            TimelineBoxSelectionMode.INTERSECT -> TimelineBoxSelectionMode.CONTAIN
+            TimelineBoxSelectionMode.CONTAIN -> TimelineBoxSelectionMode.INTERSECT
+        }
+        timelineVersion++
+    }
+
+    fun setBoxSelectionMode(mode: TimelineBoxSelectionMode) {
+        if (boxSelectionMode == mode) return
+        boxSelectionMode = mode
+        timelineVersion++
+    }
+
+    fun previewBoxSelectionIds(
+        slotStart: Float,
+        slotEnd: Float,
+        laneStart: Float,
+        laneEnd: Float
+    ): Set<Long> {
+        return TimelineBoxSelection.selectBlockIds(
+            blocks = getBlocks(),
+            slotStart = slotStart,
+            slotEnd = slotEnd,
+            laneStart = laneStart,
+            laneEnd = laneEnd,
+            mode = boxSelectionMode
+        )
+    }
+
     fun addBlocksFromBoxSelection(
         slotStart: Float,
         slotEnd: Float,
@@ -828,12 +905,13 @@ internal class TimelineStateCoordinator(
         laneEnd: Float
     ) {
         if (!isTimelineSelectionMode) return
-        val intersecting = TimelineBoxSelection.selectIntersectingBlockIds(
+        val intersecting = TimelineBoxSelection.selectBlockIds(
             blocks = getBlocks(),
             slotStart = slotStart,
             slotEnd = slotEnd,
             laneStart = laneStart,
-            laneEnd = laneEnd
+            laneEnd = laneEnd,
+            mode = boxSelectionMode
         )
         if (intersecting.isEmpty()) return
         val previousSelection = selectedBlockIds
@@ -904,5 +982,12 @@ internal class TimelineStateCoordinator(
         selectedBlockIds = emptySet()
         isTimelineSelectionMode = false
         isTimelineRangeMode = false
+    }
+
+    private companion object {
+        /** Extra empty lanes allowed beyond the committed grid while dragging. */
+        const val MAX_DRAG_EXTRA_LANES = 4
+        /** Hard cap on how many lanes a single drag gesture can jump from origin. */
+        const val MAX_DRAG_LANE_JUMP = 8
     }
 }

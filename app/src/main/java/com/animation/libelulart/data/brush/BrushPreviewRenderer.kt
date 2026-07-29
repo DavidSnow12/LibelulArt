@@ -45,6 +45,16 @@ enum class BrushTexturePreviewSubtype {
     GENERIC
 }
 
+/**
+ * Specification of a brush thumbnail render.
+ *
+ * v2:携带 el [color] real del preset y la curva de presión del usuario
+ * ([pressureCurveX], [pressureCurveY], [pressureSizeEnabled],
+ * [pressureOpacityEnabled]) para que la miniatura y el stroke simulado
+ * coincidan con lo que el artista verá al pintar. Antes se aplicaba un
+ * color fijo por familia (azul/violeta/naranja), lo que hacía que dos
+ * presets con distintos colores se vieran idénticos.
+ */
 data class BrushPreviewSpec(
     val stableId: String,
     val previewKind: BrushPreviewKind,
@@ -57,9 +67,21 @@ data class BrushPreviewSpec(
     val textureReference: String?,
     val textureSubtype: BrushTexturePreviewSubtype = BrushTexturePreviewSubtype.NONE,
     val isTextureEntry: Boolean = false,
-    val source: BrushTextureSource? = null
+    val source: BrushTextureSource? = null,
+    val color: Int = DEFAULT_PREVIEW_COLOR,
+    val pressureCurveX: Float = 0.5f,
+    val pressureCurveY: Float = 0.5f,
+    val pressureSizeEnabled: Boolean = true,
+    val pressureOpacityEnabled: Boolean = true
 ) {
     companion object {
+        /**
+         * Color por defecto para miniaturas de texturas (que no tienen un
+         * color de preset asociado). Es un blanco hueso cálido para que se
+         * distinga bien sobre el fondo oscuro.
+         */
+        const val DEFAULT_PREVIEW_COLOR: Int = 0xFFF5F1E6.toInt()
+
         fun fromPreset(
             preset: BrushPreset,
             previewKind: BrushPreviewKind
@@ -73,7 +95,12 @@ data class BrushPreviewSpec(
                 size = preset.size,
                 opacity = preset.opacity,
                 spacing = preset.spacing,
-                textureReference = preset.customTexturePath
+                textureReference = preset.customTexturePath,
+                color = preset.color,
+                pressureCurveX = preset.pressureCurveX,
+                pressureCurveY = preset.pressureCurveY,
+                pressureSizeEnabled = preset.pressureSizeEnabled,
+                pressureOpacityEnabled = preset.pressureOpacityEnabled
             )
         }
 
@@ -122,7 +149,8 @@ data class BrushPreviewSpec(
                 textureReference = entry.reference,
                 textureSubtype = subtype,
                 isTextureEntry = true,
-                source = entry.source
+                source = entry.source,
+                color = DEFAULT_PREVIEW_COLOR
             )
         }
     }
@@ -132,7 +160,29 @@ class BrushPreviewRenderer(context: Context) {
 
     private val appContext = context.applicationContext
     private val textureLoader = BrushTextureReferenceLoader(appContext)
-    private val proceduralStampCache = mutableMapOf<String, Bitmap>()
+    /** U-10: fraction of the hero stroke drawn (1f = full). Set by [render]. */
+    private var strokeProgress: Float = 1f
+
+    // BUG-BR.6: bounded LRU cache of procedurally drawn stamp bitmaps. The
+    // key is `shape|family|textureSubtype|size`. With 6 shapes × 7 families
+    // × 7 subtypes × ~5 distinct sizes the upper bound under the previous
+    // unbounded map reached ~1,400 entries × ~20KB ≈ 28MB RAM after a long
+    // library browsing session. Each distinct preset the user creates adds
+    // a new entry (because size is part of the key), and the cache was
+    // never cleared between sessions — previews rendered for the toolbar
+    // icon (small) and the library card (large) both kept their own
+    // variants. Switch to an access-ordered LRU with a hard cap of 64
+    // entries (~1.3MB worst-case), big enough to hold the live working set
+    // of a single preview kind sweep while protecting against unbounded
+    // growth. Recycled bitmaps are evicted on lookup so a renderer that
+    // recycled a procedural stamp doesn't poison the cache with an entry
+    // that throws IllegalStateException on next draw.
+    private val proceduralStampCache: MutableMap<String, Bitmap> = object :
+        LinkedHashMap<String, Bitmap>(MAX_PROCEDURAL_CACHE_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, Bitmap>): Boolean {
+            return size > MAX_PROCEDURAL_CACHE_ENTRIES || eldest.value.isRecycled
+        }
+    }
 
     fun renderPresetBitmap(
         preset: BrushPreset,
@@ -148,10 +198,15 @@ class BrushPreviewRenderer(context: Context) {
         heightPx: Int
     ): Bitmap = render(BrushPreviewSpec.fromTextureEntry(entry, previewKind), widthPx, heightPx)
 
+    /**
+     * U-10: [strokeProgress] 0..1 draws a partial stroke (animated live preview).
+     * Library thumbs and icons always pass 1f (full stroke).
+     */
     fun render(
         spec: BrushPreviewSpec,
         widthPx: Int,
-        heightPx: Int
+        heightPx: Int,
+        strokeProgress: Float = 1f
     ): Bitmap {
         val safeWidth = widthPx.coerceAtLeast(24)
         val safeHeight = heightPx.coerceAtLeast(24)
@@ -164,27 +219,43 @@ class BrushPreviewRenderer(context: Context) {
             safeHeight * 0.14f
         }
 
+        this.strokeProgress = strokeProgress.coerceIn(0f, 1f)
+
         drawBackground(canvas, bounds, corner)
         if (spec.isTextureEntry) {
             drawTextureEntryPreview(canvas, spec, bounds)
         } else {
             drawBrushPreview(canvas, spec, bounds)
         }
+        // Tip cursor while the stroke is mid-draw (live preview only).
+        if (spec.previewKind == BrushPreviewKind.LIVE_PREVIEW &&
+            this.strokeProgress > 0.02f &&
+            this.strokeProgress < 0.98f
+        ) {
+            drawStrokeTipCursor(canvas, spec, bounds)
+        }
         drawFrame(canvas, spec, bounds, corner)
         return bitmap
     }
 
     fun signatureFor(spec: BrushPreviewSpec): String {
+        // v7: color + pressure curve + higher precision size/opacity/spacing so
+        // fine slider tweaks and real preset color invalidate the disk cache.
         return listOf(
-            "stroke-hero-v6",
+            "stroke-hero-v7",
             spec.previewKind.name,
             spec.family.name,
             spec.tool.name,
             spec.shape.name,
             spec.textureSubtype.name,
-            spec.size.roundToInt().toString(),
-            (spec.opacity * 100f).roundToInt().toString(),
-            (spec.spacing * 100f).roundToInt().toString(),
+            ((spec.size * 10f).roundToInt()).toString(),
+            (spec.opacity * 1000f).roundToInt().toString(),
+            (spec.spacing * 1000f).roundToInt().toString(),
+            Integer.toHexString(spec.color),
+            (spec.pressureCurveX * 100f).roundToInt().toString(),
+            (spec.pressureCurveY * 100f).roundToInt().toString(),
+            if (spec.pressureSizeEnabled) "1" else "0",
+            if (spec.pressureOpacityEnabled) "1" else "0",
             spec.textureReference ?: "procedural",
             spec.stableId
         ).joinToString("|").hashCode().toUInt().toString(16)
@@ -332,7 +403,10 @@ class BrushPreviewRenderer(context: Context) {
         )
         val tilePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             alpha = 226
-            colorFilter = android.graphics.PorterDuffColorFilter(accentFor(spec.family), android.graphics.PorterDuff.Mode.SRC_IN)
+            colorFilter = android.graphics.PorterDuffColorFilter(
+                spec.color,
+                android.graphics.PorterDuff.Mode.SRC_ATOP
+            )
         }
         val tileSize = max(bounds.width() * 0.44f, bounds.height() * 0.22f)
         var top = bounds.top + bounds.height() * 0.14f
@@ -362,8 +436,9 @@ class BrushPreviewRenderer(context: Context) {
         bounds: RectF,
         texture: Bitmap?
     ) {
+        if (strokeProgress <= 0.001f) return
         val variant = previewVariant(spec)
-        val shadowPath = heroPath(bounds, variant, 0.72f, 0.34f, 0.68f, 0.38f)
+        val shadowPath = partialPath(heroPath(bounds, variant, 0.72f, 0.34f, 0.68f, 0.38f))
         canvas.drawPath(
             shadowPath,
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -389,7 +464,9 @@ class BrushPreviewRenderer(context: Context) {
             roughness = 0.18f
         )
         repeat(18) { index ->
-            val point = pointOnHeroPath(bounds, variant, 0.12f + index / 20f * 0.72f)
+            val grainT = 0.12f + index / 20f * 0.72f
+            if (grainT > strokeProgress) return@repeat
+            val point = pointOnHeroPath(bounds, variant, grainT)
             canvas.drawCircle(
                 point.x,
                 point.y + (previewNoise(index + spec.stableId.hashCode()) - 0.5f) * bounds.height() * 0.16f,
@@ -408,8 +485,9 @@ class BrushPreviewRenderer(context: Context) {
         bounds: RectF,
         texture: Bitmap?
     ) {
+        if (strokeProgress <= 0.001f) return
         val variant = previewVariant(spec)
-        val mainPath = heroPath(bounds, variant, 0.58f, 0.42f, 0.56f, 0.44f)
+        val mainPath = partialPath(heroPath(bounds, variant, 0.58f, 0.42f, 0.56f, 0.44f))
         canvas.drawPath(
             mainPath,
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -423,8 +501,8 @@ class BrushPreviewRenderer(context: Context) {
             canvas.drawPath(
                 mainPath,
                 Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    val accent = accentFor(spec.family)
-                    color = withAlpha(accent, 0.92f * spec.opacity.coerceIn(0.35f, 1f))
+                    // v2: stroke body uses the preset's real color.
+                    color = withAlpha(spec.color, 0.92f * spec.opacity.coerceIn(0.35f, 1f))
                     style = Paint.Style.STROKE
                     strokeCap = Paint.Cap.ROUND
                     strokeJoin = Paint.Join.ROUND
@@ -447,15 +525,17 @@ class BrushPreviewRenderer(context: Context) {
                 roughness = 0.04f
             )
         }
-        canvas.drawPath(
-            heroPath(bounds, variant, 0.64f, 0.56f, 0.62f, 0.52f),
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(34, 255, 255, 255)
-                style = Paint.Style.STROKE
-                strokeCap = Paint.Cap.ROUND
-                strokeWidth = bounds.height() * 0.035f
-            }
-        )
+        if (strokeProgress > 0.55f) {
+            canvas.drawPath(
+                partialPath(heroPath(bounds, variant, 0.64f, 0.56f, 0.62f, 0.52f)),
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(34, 255, 255, 255)
+                    style = Paint.Style.STROKE
+                    strokeCap = Paint.Cap.ROUND
+                    strokeWidth = bounds.height() * 0.035f
+                }
+            )
+        }
     }
 
     private fun drawCalligraphyStroke(
@@ -464,13 +544,17 @@ class BrushPreviewRenderer(context: Context) {
         bounds: RectF,
         texture: Bitmap?
     ) {
+        if (strokeProgress <= 0.001f) return
         val variant = previewVariant(spec)
+        // Ribbons are filled polygons — horizontal clip approximates progressive draw.
+        canvas.save()
+        applyStrokeProgressClip(canvas, bounds)
         val band = heroRibbonPath(bounds, variant, 0.58f, 0.18f)
         canvas.drawPath(
             band,
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                val accent = accentFor(spec.family)
-                color = withAlpha(accent, 0.35f)
+                // v2: calligraphy ribbon uses the preset's real color.
+                color = withAlpha(spec.color, 0.35f)
                 style = Paint.Style.FILL
             }
         )
@@ -490,7 +574,7 @@ class BrushPreviewRenderer(context: Context) {
             roughness = 0.03f
         )
         canvas.drawPath(
-            heroPath(bounds, variant, 0.62f, 0.26f, 0.74f, 0.34f),
+            partialPath(heroPath(bounds, variant, 0.62f, 0.26f, 0.74f, 0.34f)),
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(28, 255, 255, 255)
                 style = Paint.Style.STROKE
@@ -498,6 +582,7 @@ class BrushPreviewRenderer(context: Context) {
                 strokeWidth = bounds.height() * 0.03f
             }
         )
+        canvas.restore()
     }
 
     private fun drawMarkerStroke(
@@ -506,13 +591,16 @@ class BrushPreviewRenderer(context: Context) {
         bounds: RectF,
         texture: Bitmap?
     ) {
+        if (strokeProgress <= 0.001f) return
         val variant = previewVariant(spec)
+        canvas.save()
+        applyStrokeProgressClip(canvas, bounds)
         val band = heroRibbonPath(bounds, variant, 0.62f, 0.24f)
         canvas.drawPath(
             band,
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                val accent = accentFor(spec.family)
-                color = withAlpha(accent, 0.42f * spec.opacity.coerceIn(0.45f, 1f))
+                // v2: marker ribbon uses the preset's real color.
+                color = withAlpha(spec.color, 0.42f * spec.opacity.coerceIn(0.45f, 1f))
                 style = Paint.Style.FILL
             }
         )
@@ -531,22 +619,25 @@ class BrushPreviewRenderer(context: Context) {
             elongation = 1.34f,
             roughness = if (texture != null) 0.06f else 0.02f
         )
-        repeat(12) { index ->
-            val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                val accent = accentFor(spec.family)
-                color = withAlpha(accent, (14f + previewNoise(index + spec.stableId.hashCode()) * 24f) / 255f)
-                style = Paint.Style.STROKE
-                strokeWidth = 1.6f
+        if (strokeProgress > 0.4f) {
+            repeat(12) { index ->
+                val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    val accent = accentFor(spec.family)
+                    color = withAlpha(accent, (14f + previewNoise(index + spec.stableId.hashCode()) * 24f) / 255f)
+                    style = Paint.Style.STROKE
+                    strokeWidth = 1.6f
+                }
+                val startX = bounds.left + bounds.width() * (0.16f + index * 0.048f)
+                canvas.drawLine(
+                    startX,
+                    bounds.top + bounds.height() * 0.3f,
+                    startX + bounds.width() * 0.34f,
+                    bounds.top + bounds.height() * 0.72f,
+                    linePaint
+                )
             }
-            val startX = bounds.left + bounds.width() * (0.16f + index * 0.048f)
-            canvas.drawLine(
-                startX,
-                bounds.top + bounds.height() * 0.3f,
-                startX + bounds.width() * 0.34f,
-                bounds.top + bounds.height() * 0.72f,
-                linePaint
-            )
         }
+        canvas.restore()
     }
 
     private fun stampStroke(
@@ -563,6 +654,7 @@ class BrushPreviewRenderer(context: Context) {
         elongation: Float,
         roughness: Float
     ) {
+        if (strokeProgress <= 0.001f) return
         val variant = previewVariant(spec)
         val spacingFactor = when (spec.previewKind) {
             BrushPreviewKind.TOOLBAR_ICON -> 0.2f + spec.spacing.coerceIn(0f, 0.5f) * 0.35f
@@ -574,16 +666,25 @@ class BrushPreviewRenderer(context: Context) {
         val steps = (estimatedLength / stepPx).roundToInt().coerceIn(18, if (spec.previewKind == BrushPreviewKind.TOOLBAR_ICON) 34 else 72)
         val matrix = Matrix()
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            val accent = accentFor(spec.family)
-            colorFilter = android.graphics.PorterDuffColorFilter(accent, android.graphics.PorterDuff.Mode.SRC_IN)
+            // v2: tint the stamp with the preset's actual color. SRC_ATOP
+            // paints the opaque pixels of the texture with [color], preserving
+            // alpha — the texture's grain pattern still shows through.
+            // Previously this used SRC_IN with the family accent, which made
+            // every preset of a family look the same color regardless of the
+            // user's chosen brush color.
+            colorFilter = android.graphics.PorterDuffColorFilter(
+                spec.color,
+                android.graphics.PorterDuff.Mode.SRC_ATOP
+            )
         }
-        repeat(steps) { index ->
+        val maxIndex = ((steps - 1) * strokeProgress).roundToInt().coerceIn(0, steps - 1)
+        for (index in 0..maxIndex) {
             val localT = index / (steps - 1f).coerceAtLeast(1f)
             val t = tStart + (tEnd - tStart) * localT
             val point = pointOnHeroPath(bounds, variant, t)
             val nextPoint = pointOnHeroPath(bounds, variant, (t + 0.015f).coerceAtMost(1f))
             val angle = Math.toDegrees(atan2((nextPoint.y - point.y).toDouble(), (nextPoint.x - point.x).toDouble())).toFloat()
-            val widthProfile = widthProfile(localT, taper)
+            val widthProfile = widthProfile(spec, localT, taper)
             val stampWidth = (baseWidth * widthProfile * widthFactor(spec)).coerceAtLeast(bounds.height() * 0.05f)
             val stampHeight = (stampWidth / elongation).coerceAtLeast(bounds.height() * 0.04f)
             val jitterX = (previewNoise(index + spec.stableId.hashCode()) - 0.5f) * jitter * 0.4f
@@ -599,11 +700,74 @@ class BrushPreviewRenderer(context: Context) {
         }
     }
 
+    /** U-10: clip filled ribbons to the current stroke progress (L→R hero path). */
+    private fun applyStrokeProgressClip(canvas: Canvas, bounds: RectF) {
+        if (strokeProgress >= 0.999f) return
+        val minX = bounds.left + bounds.width() * 0.08f
+        val maxX = bounds.left + bounds.width() * 0.96f
+        val cutX = minX + (maxX - minX) * strokeProgress
+        canvas.clipRect(bounds.left - 2f, bounds.top - 2f, cutX, bounds.bottom + 2f)
+    }
+
+    /** U-10: extract a prefix of [source] matching [strokeProgress]. */
+    private fun partialPath(source: Path): Path {
+        if (strokeProgress >= 0.999f) return source
+        if (strokeProgress <= 0.001f) return Path()
+        val measure = PathMeasure(source, false)
+        val length = measure.length
+        if (length <= 0.5f) return source
+        val out = Path()
+        measure.getSegment(0f, length * strokeProgress, out, true)
+        return out
+    }
+
+    /** U-10: soft cursor at the tip of the in-progress hero stroke. */
+    private fun drawStrokeTipCursor(
+        canvas: Canvas,
+        spec: BrushPreviewSpec,
+        bounds: RectF
+    ) {
+        val tip = pointOnHeroPath(bounds, previewVariant(spec), strokeProgress.coerceIn(0.06f, 0.96f))
+        val radius = (bounds.height() * 0.045f).coerceIn(4f, 14f)
+        canvas.drawCircle(
+            tip.x,
+            tip.y,
+            radius * 1.6f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = withAlpha(spec.color, 0.22f)
+                style = Paint.Style.FILL
+            }
+        )
+        canvas.drawCircle(
+            tip.x,
+            tip.y,
+            radius,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = withAlpha(spec.color, 0.92f)
+                style = Paint.Style.FILL
+            }
+        )
+        canvas.drawCircle(
+            tip.x,
+            tip.y,
+            radius,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(200, 255, 255, 255)
+                style = Paint.Style.STROKE
+                strokeWidth = 1.6f
+            }
+        )
+    }
+
     private fun proceduralStampFor(spec: BrushPreviewSpec, targetSize: Int): Bitmap {
-        val size = targetSize.coerceIn(18, 92)
+        // v2: allow larger procedural stamps for the 720px-wide library thumbs.
+        val size = targetSize.coerceIn(24, 160)
         val key = "${spec.shape.name}|${spec.family.name}|${spec.textureSubtype.name}|$size"
+        // BUG-BR.6: drop recycled entries on lookup, then re-insert the
+        // freshly generated bitmap to update LRU access order.
         proceduralStampCache[key]?.let { cached ->
             if (!cached.isRecycled) return cached
+            proceduralStampCache.remove(key)
         }
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -696,22 +860,62 @@ class BrushPreviewRenderer(context: Context) {
         }
     }
 
+    /**
+     * Angle bias for the stamp shape relative to the path direction. The
+     * stamp's local axis is rotated by this many degrees so the nib's
+     * long edge tilts at a calligraphic / marker angle relative to the
+     * stroke. The path's actual direction ([stampStroke]'s `angle`)
+     * already rotates the stamp so it follows the cursor — this bias
+     * tilts the nib itself within the stroke direction.
+     */
     private fun angleBias(spec: BrushPreviewSpec): Float {
         return when (spec.shape) {
-            BrushShape.CALLIGRAPHY -> -16f
-            BrushShape.MARKER -> -6f
+            BrushShape.CALLIGRAPHY -> -22f
+            BrushShape.MARKER -> -12f
+            BrushShape.PENCIL -> 4f
             else -> 0f
         }
     }
 
+    /**
+     * Simulated stroke width as a function of progress [t] (0=start,
+     * 1=end). v2: ahora usa la curva de presión del preset
+     * ([BrushPreviewSpec.pressureCurveX], [pressureCurveY],
+     * [pressureSizeEnabled]) en vez de una envolvente genérica
+     * `sin(t·PI)^0.75`, para que la miniatura refleje cómo el artista
+     * configuró la sensibilidad del pincel.
+     *
+     * Sin la presión dinámica, el ancho es constante a lo largo del
+     * stroke (igual a `bodyBaseline`). Con ella, modula a lo largo del
+     * path según una curva bezier cúbica desde (0,0) vía (pcx,pcy)
+     * * 2 puntos de control hasta (1,1), multiplicada por una envolvente
+     * `sin(πt)^0.6` que simula el gesto natural de entrar y salir.
+     */
     private fun widthProfile(
+        spec: BrushPreviewSpec,
         t: Float,
         taper: Float
     ): Float {
         val head = (t / taper.coerceAtLeast(0.02f)).coerceIn(0f, 1f)
         val tail = ((1f - t) / taper.coerceAtLeast(0.02f)).coerceIn(0f, 1f)
-        val body = 0.72f + (sin(t * PI).toFloat()).pow(0.75f) * 0.32f
-        return body * minOf(head, tail, 1f).coerceAtLeast(0.28f)
+        val body: Float = if (!spec.pressureSizeEnabled) {
+            // Sin sensibilidad → ancho uniforme.
+            1.0f
+        } else {
+            // Curva de presión del usuario como bezier cúbica con dos
+            // puntos de control idénticos en (pcx, pcy). Devuelve
+            // presión en [0,1]; la envolvente `sin(πt)^0.6` introduce la
+            // típica subida-bajada del gesto, centrada en t=0.5.
+            val pcx = spec.pressureCurveX.coerceIn(0f, 1f)
+            val pcy = spec.pressureCurveY.coerceIn(0f, 1f)
+            val u = 1f - t
+            val bezierY = 3f * u * u * t * pcy +
+                3f * u * t * t * pcy +
+                t * t * t
+            val envelope = (sin(t * PI).toFloat()).pow(0.6f).coerceAtLeast(0f)
+            bezierY * 0.7f + envelope * 0.3f + 0.18f
+        }
+        return (body * minOf(head, tail, 1f)).coerceAtLeast(0.28f)
     }
 
     private fun heroPath(
@@ -808,6 +1012,9 @@ class BrushPreviewRenderer(context: Context) {
     }
 
     companion object {
+        // BUG-BR.6: hard cap on the procedural stamp LRU.
+        internal const val MAX_PROCEDURAL_CACHE_ENTRIES = 64
+
         fun accentFor(category: BrushBrowserCategory): Int {
             return when (category) {
                 BrushBrowserCategory.SKETCHING -> Color.rgb(192, 170, 118)

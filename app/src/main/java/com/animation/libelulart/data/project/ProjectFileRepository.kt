@@ -13,8 +13,10 @@ import com.animation.libelulart.model.BrushSettings
 import com.animation.libelulart.model.BrushShape
 import com.animation.libelulart.model.DEFAULT_CANVAS_COLOR
 import com.animation.libelulart.model.DrawingTool
+import com.animation.libelulart.model.FillStyle
 import com.animation.libelulart.model.Frame
 import com.animation.libelulart.model.Layer
+import com.animation.libelulart.model.SelectionCombineMode
 import com.animation.libelulart.model.LayerBitmapSource
 import com.animation.libelulart.model.LayerBlendMode
 import com.animation.libelulart.model.LayerSourceRef
@@ -29,6 +31,7 @@ import com.animation.libelulart.model.TextLayerContent
 import com.animation.libelulart.model.TextAlignMode
 import com.animation.libelulart.model.BubbleShape
 import com.animation.libelulart.model.BubbleTailAnchor
+import com.animation.libelulart.model.CameraInterpolation
 import com.animation.libelulart.model.CameraKeyframe
 import com.animation.libelulart.model.LayerFilter
 import com.animation.libelulart.model.LayerFilterType
@@ -276,6 +279,7 @@ class ProjectFileRepository(private val context: Context) {
                     put("penToolSettings", brushSettingsToJson(project.penToolSettings))
                     put("brushToolSettings", brushSettingsToJson(project.brushToolSettings))
                     put("eraserToolSettings", brushSettingsToJson(project.eraserToolSettings))
+                    put("metadata", projectMetadataToJson(project.metadata))
                     put("scenes", JSONArray().apply {
                         project.scenes.forEachIndexed { sceneIndex, scene ->
                             put(sceneToJson(scene, sceneIndex, framesDir, project))
@@ -348,7 +352,8 @@ class ProjectFileRepository(private val context: Context) {
                     brushSettings = legacyBrushSettings,
                     penToolSettings = penToolSettings,
                     brushToolSettings = brushToolSettings,
-                    eraserToolSettings = eraserToolSettings
+                    eraserToolSettings = eraserToolSettings,
+                    metadata = projectMetadataFromJson(obj.optJSONObject("metadata"))
                 )
             }.getOrNull()
         }
@@ -459,6 +464,8 @@ class ProjectFileRepository(private val context: Context) {
                         put("muted", clip.muted)
                         put("loop", clip.loop)
                         put("durationMs", clip.durationMs)
+                        if (clip.fadeInMs > 0L) put("fadeInMs", clip.fadeInMs)
+                        if (clip.fadeOutMs > 0L) put("fadeOutMs", clip.fadeOutMs)
                     })
                 }
             })
@@ -468,7 +475,43 @@ class ProjectFileRepository(private val context: Context) {
                     put(cameraKeyframeToJson(kf))
                 }
             })
+            // Sprint2 T-5: per-scene onion skin
+            put("onionSkinSettings", onionSkinSettingsToJson(scene.onionSkinSettings))
         }
+    }
+
+    private fun onionSkinSettingsToJson(settings: com.animation.libelulart.model.OnionSkinSettings): JSONObject {
+        return JSONObject().apply {
+            put("enabled", settings.enabled)
+            put("previousFrames", settings.previousFrames)
+            put("nextFrames", settings.nextFrames)
+            put("previousOpacity", settings.previousOpacity.toDouble())
+            put("nextOpacity", settings.nextOpacity.toDouble())
+            put("previousColor", settings.previousColor)
+            put("nextColor", settings.nextColor)
+            put("showCameraSilhouette", settings.showCameraSilhouette)
+            put("alwaysOnTop", settings.alwaysOnTop)
+            put("colorMatchLine", settings.colorMatchLine)
+            put("keyframesOnly", settings.keyframesOnly)
+        }
+    }
+
+    private fun onionSkinSettingsFromJson(obj: JSONObject?): com.animation.libelulart.model.OnionSkinSettings {
+        val fallback = com.animation.libelulart.model.OnionSkinSettings()
+        if (obj == null) return fallback
+        return com.animation.libelulart.model.OnionSkinSettings(
+            enabled = obj.optBoolean("enabled", fallback.enabled),
+            previousFrames = obj.optInt("previousFrames", fallback.previousFrames).coerceIn(0, 20),
+            nextFrames = obj.optInt("nextFrames", fallback.nextFrames).coerceIn(0, 20),
+            previousOpacity = obj.optDouble("previousOpacity", fallback.previousOpacity.toDouble()).toFloat().coerceIn(0f, 1f),
+            nextOpacity = obj.optDouble("nextOpacity", fallback.nextOpacity.toDouble()).toFloat().coerceIn(0f, 1f),
+            previousColor = obj.optInt("previousColor", fallback.previousColor),
+            nextColor = obj.optInt("nextColor", fallback.nextColor),
+            showCameraSilhouette = obj.optBoolean("showCameraSilhouette", fallback.showCameraSilhouette),
+            alwaysOnTop = obj.optBoolean("alwaysOnTop", fallback.alwaysOnTop),
+            colorMatchLine = obj.optBoolean("colorMatchLine", fallback.colorMatchLine),
+            keyframesOnly = obj.optBoolean("keyframesOnly", fallback.keyframesOnly)
+        )
     }
 
     private fun cameraKeyframeToJson(kf: CameraKeyframe): JSONObject =
@@ -479,6 +522,14 @@ class ProjectFileRepository(private val context: Context) {
             put("panY", kf.panY.toDouble())
             put("zoom", kf.zoom.toDouble())
             put("rotationDeg", kf.rotationDeg.toDouble())
+            put("interpolation", kf.interpolation.name)
+            // T-6: cubic-bezier handles + optional per-axis overrides.
+            put("easeX1", kf.easeX1.toDouble())
+            put("easeY1", kf.easeY1.toDouble())
+            put("easeX2", kf.easeX2.toDouble())
+            put("easeY2", kf.easeY2.toDouble())
+            kf.zoomInterpolation?.let { put("zoomInterpolation", it.name) }
+            kf.rotationInterpolation?.let { put("rotationInterpolation", it.name) }
         }
 
     private fun cameraKeyframeFromJson(obj: JSONObject): CameraKeyframe =
@@ -488,7 +539,24 @@ class ProjectFileRepository(private val context: Context) {
             panX = obj.optDouble("panX", 0.0).toFloat(),
             panY = obj.optDouble("panY", 0.0).toFloat(),
             zoom = obj.optDouble("zoom", 1.0).toFloat().coerceAtLeast(0.01f),
-            rotationDeg = obj.optDouble("rotationDeg", 0.0).toFloat()
+            rotationDeg = obj.optDouble("rotationDeg", 0.0).toFloat(),
+            interpolation = CameraInterpolation.fromStorage(
+                obj.optString("interpolation", "SMOOTH")
+            ),
+            easeX1 = obj.optDouble("easeX1", 0.42).toFloat(),
+            easeY1 = obj.optDouble("easeY1", 0.0).toFloat(),
+            easeX2 = obj.optDouble("easeX2", 0.58).toFloat(),
+            easeY2 = obj.optDouble("easeY2", 1.0).toFloat(),
+            zoomInterpolation = if (obj.has("zoomInterpolation") && !obj.isNull("zoomInterpolation")) {
+                CameraInterpolation.fromStorage(obj.optString("zoomInterpolation"))
+            } else {
+                null
+            },
+            rotationInterpolation = if (obj.has("rotationInterpolation") && !obj.isNull("rotationInterpolation")) {
+                CameraInterpolation.fromStorage(obj.optString("rotationInterpolation"))
+            } else {
+                null
+            }
         )
 
     private fun blockToJson(
@@ -507,6 +575,10 @@ class ProjectFileRepository(private val context: Context) {
             put("frame", frameToJson(block.frame, sceneIndex, blockIndex, framesDir, project))
             put("isAudio", block.isAudio)
             block.audioClipId?.let { put("audioClipId", it) }
+            // Sprint2 T-10: optional color label (omit 0 for compact legacy-friendly saves)
+            if (block.labelColor != 0) {
+                put("labelColor", block.labelColor)
+            }
         }
     }
 
@@ -557,7 +629,18 @@ class ProjectFileRepository(private val context: Context) {
             put("opacity", layer.opacity)
             put("isVisible", layer.isVisible)
             put("isLocked", layer.isLocked)
+            put("isAlphaLocked", layer.isAlphaLocked)
             put("blendMode", layer.blendMode.name)
+            // Sprint4 U-5 / Fase 3: layer groups (legacy-safe optional fields)
+            if (layer.parentGroupId != null) {
+                put("parentGroupId", layer.parentGroupId)
+            }
+            if (layer.isGroupFolder) {
+                put("isGroupFolder", true)
+            }
+            if (!layer.isGroupExpanded) {
+                put("isGroupExpanded", false)
+            }
             if (layer.filter.isActive || layer.filter.type != LayerFilterType.NONE) {
                 put("filter", JSONObject().apply {
                     put("type", layer.filter.type.name)
@@ -709,7 +792,9 @@ class ProjectFileRepository(private val context: Context) {
                         volume = clipObj.optDouble("volume", 1.0).toFloat(),
                         muted = clipObj.optBoolean("muted", false),
                         loop = clipObj.optBoolean("loop", false),
-                        durationMs = clipObj.optLong("durationMs", 0L)
+                        durationMs = clipObj.optLong("durationMs", 0L),
+                        fadeInMs = clipObj.optLong("fadeInMs", 0L),
+                        fadeOutMs = clipObj.optLong("fadeOutMs", 0L)
                     )
                 )
             }
@@ -722,11 +807,17 @@ class ProjectFileRepository(private val context: Context) {
                 cameraKeyframes.add(cameraKeyframeFromJson(cameraArray.getJSONObject(i)))
             }
         }
+        val onionSkinSettings = onionSkinSettingsFromJson(obj.optJSONObject("onionSkinSettings"))
 
         val legacyLayersArray = obj.optJSONArray("layers")
         if (legacyLayersArray != null && legacyLayersArray.length() > 0) {
             return legacySceneFromJson(obj, legacyLayersArray, projectDir, geometry)
-                .copy(markers = markers, audioClips = audioClips, cameraKeyframes = cameraKeyframes)
+                .copy(
+                    markers = markers,
+                    audioClips = audioClips,
+                    cameraKeyframes = cameraKeyframes,
+                    onionSkinSettings = onionSkinSettings
+                )
         }
 
         val blocksArray = obj.optJSONArray("blocks")
@@ -741,7 +832,8 @@ class ProjectFileRepository(private val context: Context) {
                 blocks = if (blocks.isEmpty()) mutableListOf(TimelineBlock()) else blocks,
                 markers = markers,
                 audioClips = audioClips,
-                cameraKeyframes = cameraKeyframes
+                cameraKeyframes = cameraKeyframes,
+                onionSkinSettings = onionSkinSettings
             )
         }
 
@@ -757,7 +849,8 @@ class ProjectFileRepository(private val context: Context) {
                 blocks = if (blocks.isEmpty()) mutableListOf(TimelineBlock()) else blocks,
                 markers = markers,
                 audioClips = audioClips,
-                cameraKeyframes = cameraKeyframes
+                cameraKeyframes = cameraKeyframes,
+                onionSkinSettings = onionSkinSettings
             )
         }
 
@@ -780,7 +873,8 @@ class ProjectFileRepository(private val context: Context) {
             blocks = if (blocks.isEmpty()) mutableListOf(TimelineBlock()) else blocks,
             markers = markers,
             audioClips = audioClips,
-            cameraKeyframes = cameraKeyframes
+            cameraKeyframes = cameraKeyframes,
+            onionSkinSettings = onionSkinSettings
         )
     }
 
@@ -793,7 +887,8 @@ class ProjectFileRepository(private val context: Context) {
             zOrder = obj.optInt("zOrder", obj.optInt("laneIndex", 0)),
             frame = frameFromJson(obj.optJSONObject("frame") ?: JSONObject(), projectDir, geometry),
             isAudio = obj.optBoolean("isAudio", false),
-            audioClipId = if (obj.has("audioClipId")) obj.getLong("audioClipId") else null
+            audioClipId = if (obj.has("audioClipId")) obj.getLong("audioClipId") else null,
+            labelColor = obj.optInt("labelColor", 0)
         )
     }
 
@@ -997,16 +1092,25 @@ class ProjectFileRepository(private val context: Context) {
             LayerFilter.NONE
         }
 
+        val parentGroupId = if (obj.has("parentGroupId") && !obj.isNull("parentGroupId")) {
+            obj.optLong("parentGroupId")
+        } else {
+            null
+        }
         return Layer(
             id = obj.optLong("id", System.nanoTime()),
             name = obj.optString("name", "Drawing"),
             opacity = obj.optDouble("opacity", 1.0).toFloat().coerceIn(0f, 1f),
             isVisible = obj.optBoolean("isVisible", true),
             isLocked = obj.optBoolean("isLocked", false),
+            isAlphaLocked = obj.optBoolean("isAlphaLocked", false),
             sourceRef = sourceRef,
             blendMode = blendMode,
             textContent = textContentFromJson(obj),
-            filter = filter
+            filter = filter,
+            parentGroupId = parentGroupId,
+            isGroupFolder = obj.optBoolean("isGroupFolder", false),
+            isGroupExpanded = obj.optBoolean("isGroupExpanded", true)
         )
     }
 
@@ -1060,6 +1164,39 @@ class ProjectFileRepository(private val context: Context) {
             put("customTexturePath", settings.customTexturePath)
             put("pressureCurveX", settings.pressureCurveX)
             put("pressureCurveY", settings.pressureCurveY)
+            put("sizeCurveX", settings.sizeCurveX)
+            put("sizeCurveY", settings.sizeCurveY)
+            put("opacityCurveX", settings.opacityCurveX)
+            put("opacityCurveY", settings.opacityCurveY)
+            put("flowCurveX", settings.flowCurveX)
+            put("flowCurveY", settings.flowCurveY)
+            put("scatterCurveX", settings.scatterCurveX)
+            put("scatterCurveY", settings.scatterCurveY)
+            put("rotationCurveX", settings.rotationCurveX)
+            put("rotationCurveY", settings.rotationCurveY)
+            put("velocitySizeAmount", settings.velocitySizeAmount.toDouble())
+            put("tiltSizeAmount", settings.tiltSizeAmount.toDouble())
+            put("scatterAmount", settings.scatterAmount.toDouble())
+            put("sizeJitter", settings.sizeJitter.toDouble())
+            put("rotationJitter", settings.rotationJitter.toDouble())
+            put("stampCount", settings.stampCount)
+            put("hueJitter", settings.hueJitter.toDouble())
+            put("satJitter", settings.satJitter.toDouble())
+            put("lumJitter", settings.lumJitter.toDouble())
+            put("dualBrushAmount", settings.dualBrushAmount.toDouble())
+            put("wetEdge", settings.wetEdge.toDouble())
+            put("bezierPenMode", settings.bezierPenMode)
+            put("pathSmoothAmount", settings.pathSmoothAmount.toDouble())
+            put("strokeBlendMode", settings.strokeBlendMode.name)
+            put("smudgeStrength", settings.smudgeStrength.toDouble())
+            put("fillTolerance", settings.fillTolerance)
+            put("fillSampleMerged", settings.fillSampleMerged)
+            put("fillEightConnected", settings.fillEightConnected)
+            put("eraserHardness", settings.eraserHardness.toDouble())
+            put("lassoShape", settings.lassoShape.name)
+            put("selectionCombineMode", settings.selectionCombineMode.name)
+            put("fillStyle", settings.fillStyle.name)
+            put("gradientColorEnd", settings.gradientColorEnd)
         }
     }
 
@@ -1072,6 +1209,11 @@ class ProjectFileRepository(private val context: Context) {
             .getOrDefault(fallback.tool)
         val shape = runCatching { BrushShape.valueOf(obj.optString("shape", BrushShape.ROUND.name)) }
             .getOrDefault(fallback.shape)
+        val lassoShape = runCatching {
+            com.animation.libelulart.model.LassoShape.valueOf(
+                obj.optString("lassoShape", fallback.lassoShape.name)
+            )
+        }.getOrDefault(fallback.lassoShape)
         return BrushSettings(
             color = obj.optInt("color", fallback.color),
             size = obj.optDouble("size", fallback.size.toDouble()).toFloat(),
@@ -1085,7 +1227,62 @@ class ProjectFileRepository(private val context: Context) {
             spacing = obj.optDouble("spacing", fallback.spacing.toDouble()).toFloat(),
             customTexturePath = obj.optString("customTexturePath").takeIf { it.isNotBlank() } ?: fallback.customTexturePath,
             pressureCurveX = obj.optDouble("pressureCurveX", fallback.pressureCurveX.toDouble()).toFloat(),
-            pressureCurveY = obj.optDouble("pressureCurveY", fallback.pressureCurveY.toDouble()).toFloat()
+            pressureCurveY = obj.optDouble("pressureCurveY", fallback.pressureCurveY.toDouble()).toFloat(),
+            sizeCurveX = obj.optDouble(
+                "sizeCurveX",
+                obj.optDouble("pressureCurveX", fallback.sizeCurveX.toDouble())
+            ).toFloat(),
+            sizeCurveY = obj.optDouble(
+                "sizeCurveY",
+                obj.optDouble("pressureCurveY", fallback.sizeCurveY.toDouble())
+            ).toFloat(),
+            opacityCurveX = obj.optDouble(
+                "opacityCurveX",
+                obj.optDouble("pressureCurveX", fallback.opacityCurveX.toDouble())
+            ).toFloat(),
+            opacityCurveY = obj.optDouble(
+                "opacityCurveY",
+                obj.optDouble("pressureCurveY", fallback.opacityCurveY.toDouble())
+            ).toFloat(),
+            flowCurveX = obj.optDouble("flowCurveX", fallback.flowCurveX.toDouble()).toFloat(),
+            flowCurveY = obj.optDouble("flowCurveY", fallback.flowCurveY.toDouble()).toFloat(),
+            scatterCurveX = obj.optDouble("scatterCurveX", fallback.scatterCurveX.toDouble()).toFloat(),
+            scatterCurveY = obj.optDouble("scatterCurveY", fallback.scatterCurveY.toDouble()).toFloat(),
+            rotationCurveX = obj.optDouble("rotationCurveX", fallback.rotationCurveX.toDouble()).toFloat(),
+            rotationCurveY = obj.optDouble("rotationCurveY", fallback.rotationCurveY.toDouble()).toFloat(),
+            velocitySizeAmount = obj.optDouble("velocitySizeAmount", fallback.velocitySizeAmount.toDouble()).toFloat(),
+            tiltSizeAmount = obj.optDouble("tiltSizeAmount", fallback.tiltSizeAmount.toDouble()).toFloat(),
+            scatterAmount = obj.optDouble("scatterAmount", fallback.scatterAmount.toDouble()).toFloat(),
+            sizeJitter = obj.optDouble("sizeJitter", fallback.sizeJitter.toDouble()).toFloat(),
+            rotationJitter = obj.optDouble("rotationJitter", fallback.rotationJitter.toDouble()).toFloat(),
+            stampCount = obj.optInt("stampCount", fallback.stampCount).coerceIn(1, 8),
+            hueJitter = obj.optDouble("hueJitter", fallback.hueJitter.toDouble()).toFloat(),
+            satJitter = obj.optDouble("satJitter", fallback.satJitter.toDouble()).toFloat(),
+            lumJitter = obj.optDouble("lumJitter", fallback.lumJitter.toDouble()).toFloat(),
+            dualBrushAmount = obj.optDouble("dualBrushAmount", fallback.dualBrushAmount.toDouble()).toFloat(),
+            wetEdge = obj.optDouble("wetEdge", fallback.wetEdge.toDouble()).toFloat(),
+            bezierPenMode = obj.optBoolean("bezierPenMode", fallback.bezierPenMode),
+            pathSmoothAmount = obj.optDouble("pathSmoothAmount", fallback.pathSmoothAmount.toDouble()).toFloat(),
+            strokeBlendMode = runCatching {
+                LayerBlendMode.valueOf(obj.optString("strokeBlendMode", fallback.strokeBlendMode.name))
+            }.getOrDefault(fallback.strokeBlendMode),
+            smudgeStrength = obj.optDouble("smudgeStrength", fallback.smudgeStrength.toDouble()).toFloat(),
+            fillTolerance = obj.optInt("fillTolerance", fallback.fillTolerance).coerceIn(0, 255),
+            fillSampleMerged = obj.optBoolean("fillSampleMerged", fallback.fillSampleMerged),
+            fillEightConnected = obj.optBoolean("fillEightConnected", fallback.fillEightConnected),
+            eraserHardness = obj.optDouble("eraserHardness", fallback.eraserHardness.toDouble())
+                .toFloat()
+                .coerceIn(0f, 1f),
+            lassoShape = lassoShape,
+            selectionCombineMode = runCatching {
+                SelectionCombineMode.valueOf(
+                    obj.optString("selectionCombineMode", fallback.selectionCombineMode.name)
+                )
+            }.getOrDefault(fallback.selectionCombineMode),
+            fillStyle = runCatching {
+                FillStyle.valueOf(obj.optString("fillStyle", fallback.fillStyle.name))
+            }.getOrDefault(fallback.fillStyle),
+            gradientColorEnd = obj.optInt("gradientColorEnd", fallback.gradientColorEnd)
         )
     }
 
@@ -1163,7 +1360,9 @@ class ProjectFileRepository(private val context: Context) {
 
     fun hasAutosaveBackup(projectId: String): Boolean {
         val projectDir = File(projectsRoot, projectId)
-        return File(projectDir, "project_autosave.json").exists()
+        if (File(projectDir, "project_autosave.json").exists()) return true
+        // Sprint3 E-22: any history slot counts as recovery available.
+        return listAutosaveHistory(projectId).isNotEmpty()
     }
 
     fun deleteAutosaveBackup(projectId: String) {
@@ -1172,7 +1371,66 @@ class ProjectFileRepository(private val context: Context) {
                 val projectDir = File(projectsRoot, projectId)
                 File(projectDir, "project_autosave.json").delete()
                 File(projectDir, "autosave_frames").deleteRecursively()
+                File(projectDir, AUTOSAVE_HISTORY_DIR).deleteRecursively()
             }
+        }
+    }
+
+    /**
+     * Sprint3 E-22: snapshot metadata for rotated autosave history.
+     */
+    data class AutosaveHistoryEntry(
+        val slot: Int,
+        val savedAtMs: Long,
+        val label: String
+    )
+
+    /**
+     * Sprint3 E-22: list autosave history slots (newest first).
+     * Also surfaces the legacy single `project_autosave.json` as slot -1.
+     */
+    fun listAutosaveHistory(projectId: String): List<AutosaveHistoryEntry> {
+        val projectDir = File(projectsRoot, projectId)
+        val entries = mutableListOf<AutosaveHistoryEntry>()
+        val legacy = File(projectDir, "project_autosave.json")
+        if (legacy.exists()) {
+            entries += AutosaveHistoryEntry(
+                slot = -1,
+                savedAtMs = legacy.lastModified(),
+                label = "Último autosave"
+            )
+        }
+        val historyRoot = File(projectDir, AUTOSAVE_HISTORY_DIR)
+        if (historyRoot.isDirectory) {
+            historyRoot.listFiles { f -> f.isDirectory && f.name.startsWith("slot_") }?.forEach { dir ->
+                val slot = dir.name.removePrefix("slot_").toIntOrNull() ?: return@forEach
+                val json = File(dir, "project_autosave.json")
+                if (json.exists()) {
+                    entries += AutosaveHistoryEntry(
+                        slot = slot,
+                        savedAtMs = json.lastModified(),
+                        label = "Snapshot $slot"
+                    )
+                }
+            }
+        }
+        return entries.sortedByDescending { it.savedAtMs }
+    }
+
+    /**
+     * Sprint3 E-22: restore a specific history slot (-1 = legacy latest).
+     */
+    fun loadAutosaveHistorySlot(projectId: String, slot: Int): AnimationProject? {
+        if (slot < 0) return loadProjectAutosave(projectId)
+        return withProjectIoLock {
+            runCatching {
+                val slotDir = File(File(projectsRoot, projectId), "$AUTOSAVE_HISTORY_DIR/slot_$slot")
+                val jsonFile = File(slotDir, "project_autosave.json")
+                if (!jsonFile.exists()) return@withProjectIoLock null
+                // Temporarily read from slot directory as projectDir so relative
+                // frame paths under autosave_frames resolve.
+                loadProjectFromJsonFile(jsonFile, slotDir)
+            }.getOrNull()
         }
     }
 
@@ -1180,6 +1438,8 @@ class ProjectFileRepository(private val context: Context) {
         return withProjectIoLock {
             runCatching {
                 val projectDir = File(projectsRoot, projectId)
+                // Sprint3 E-22: rotate into history before overwriting latest.
+                rotateAutosaveHistory(projectDir)
                 val autosaveFramesDir = File(projectDir, "autosave_frames")
                 autosaveFramesDir.mkdirs()
 
@@ -1200,6 +1460,7 @@ class ProjectFileRepository(private val context: Context) {
                     put("penToolSettings", brushSettingsToJson(project.penToolSettings))
                     put("brushToolSettings", brushSettingsToJson(project.brushToolSettings))
                     put("eraserToolSettings", brushSettingsToJson(project.eraserToolSettings))
+                    put("metadata", projectMetadataToJson(project.metadata))
                     put("scenes", JSONArray().apply {
                         project.scenes.forEachIndexed { sceneIndex, scene ->
                             put(sceneToJson(scene, sceneIndex, autosaveFramesDir, project))
@@ -1220,58 +1481,128 @@ class ProjectFileRepository(private val context: Context) {
                 val projectDir = File(projectsRoot, projectId)
                 val jsonFile = File(projectDir, "project_autosave.json")
                 if (!jsonFile.exists()) return@withProjectIoLock null
-
-                val obj = JSONObject(jsonFile.readText())
-                val geometry = geometryFromJson(obj)
-                val scenesArray = obj.optJSONArray("scenes") ?: JSONArray()
-                val scenes = mutableListOf<Scene>()
-                for (i in 0 until scenesArray.length()) {
-                    val sceneObj = scenesArray.getJSONObject(i)
-                    scenes.add(sceneFromJson(sceneObj, projectDir, geometry))
-                }
-
-                val fps = obj.optInt("fps", 8).coerceAtLeast(1)
-                scenes.forEach { migrateLegacyAudioBlocks(it, fps) }
-
-                val legacyBrushSettings = brushSettingsFromJson(obj.optJSONObject("brushSettings"))
-                val penToolSettings = brushSettingsFromJson(
-                    obj = obj.optJSONObject("penToolSettings"),
-                    fallback = legacyBrushSettings.copy(tool = DrawingTool.PEN)
-                )
-                val brushToolSettings = brushSettingsFromJson(
-                    obj = obj.optJSONObject("brushToolSettings"),
-                    fallback = legacyBrushSettings.copy(tool = DrawingTool.BRUSH)
-                )
-                val eraserToolSettings = brushSettingsFromJson(
-                    obj = obj.optJSONObject("eraserToolSettings"),
-                    fallback = legacyBrushSettings.copy(tool = DrawingTool.ERASER)
-                )
-
-                AnimationProject(
-                    id = obj.optLong("id", System.nanoTime()),
-                    name = obj.optString("name", "Proyecto"),
-                    scenes = if (scenes.isEmpty()) mutableListOf(Scene()) else scenes,
-                    activeSceneId = obj.optLong("activeSceneId").takeIf { it != 0L },
-                    fps = obj.optInt("fps", 8),
-                    canvasColor = obj.optInt("canvasColor", DEFAULT_CANVAS_COLOR),
-                    canvasWidth = geometry.canvasWidth,
-                    canvasHeight = geometry.canvasHeight,
-                    workspaceWidth = geometry.workspaceWidth,
-                    workspaceHeight = geometry.workspaceHeight,
-                    stageLeft = geometry.stageLeft,
-                    stageTop = geometry.stageTop,
-                    brushSettings = legacyBrushSettings,
-                    penToolSettings = penToolSettings,
-                    brushToolSettings = brushToolSettings,
-                    eraserToolSettings = eraserToolSettings
-                )
+                loadProjectFromJsonFile(jsonFile, projectDir)
             }.getOrNull()
+        }
+    }
+
+    /**
+     * Shared project JSON → model path used by normal autosave and history slots.
+     * [assetRoot] is the directory that owns relative frame paths.
+     */
+    private fun loadProjectFromJsonFile(jsonFile: File, assetRoot: File): AnimationProject? {
+        val obj = JSONObject(jsonFile.readText())
+        val geometry = geometryFromJson(obj)
+        val scenesArray = obj.optJSONArray("scenes") ?: JSONArray()
+        val scenes = mutableListOf<Scene>()
+        for (i in 0 until scenesArray.length()) {
+            val sceneObj = scenesArray.getJSONObject(i)
+            scenes.add(sceneFromJson(sceneObj, assetRoot, geometry))
+        }
+
+        val fps = obj.optInt("fps", 8).coerceAtLeast(1)
+        scenes.forEach { migrateLegacyAudioBlocks(it, fps) }
+
+        val legacyBrushSettings = brushSettingsFromJson(obj.optJSONObject("brushSettings"))
+        val penToolSettings = brushSettingsFromJson(
+            obj = obj.optJSONObject("penToolSettings"),
+            fallback = legacyBrushSettings.copy(tool = DrawingTool.PEN)
+        )
+        val brushToolSettings = brushSettingsFromJson(
+            obj = obj.optJSONObject("brushToolSettings"),
+            fallback = legacyBrushSettings.copy(tool = DrawingTool.BRUSH)
+        )
+        val eraserToolSettings = brushSettingsFromJson(
+            obj = obj.optJSONObject("eraserToolSettings"),
+            fallback = legacyBrushSettings.copy(tool = DrawingTool.ERASER)
+        )
+
+        return AnimationProject(
+            id = obj.optLong("id", System.nanoTime()),
+            name = obj.optString("name", "Proyecto"),
+            scenes = if (scenes.isEmpty()) mutableListOf(Scene()) else scenes,
+            activeSceneId = obj.optLong("activeSceneId").takeIf { it != 0L },
+            fps = obj.optInt("fps", 8),
+            canvasColor = obj.optInt("canvasColor", DEFAULT_CANVAS_COLOR),
+            canvasWidth = geometry.canvasWidth,
+            canvasHeight = geometry.canvasHeight,
+            workspaceWidth = geometry.workspaceWidth,
+            workspaceHeight = geometry.workspaceHeight,
+            stageLeft = geometry.stageLeft,
+            stageTop = geometry.stageTop,
+            brushSettings = legacyBrushSettings,
+            penToolSettings = penToolSettings,
+            brushToolSettings = brushToolSettings,
+            eraserToolSettings = eraserToolSettings,
+            metadata = projectMetadataFromJson(obj.optJSONObject("metadata"))
+        )
+    }
+
+    private fun projectMetadataToJson(meta: com.animation.libelulart.model.ProjectMetadata): JSONObject {
+        return JSONObject().apply {
+            put("title", meta.title)
+            put("author", meta.author)
+            put("license", meta.license)
+            put("description", meta.description)
+            put("copyright", meta.copyright)
+            put("software", meta.software)
+        }
+    }
+
+    private fun projectMetadataFromJson(obj: JSONObject?): com.animation.libelulart.model.ProjectMetadata {
+        val fallback = com.animation.libelulart.model.ProjectMetadata()
+        if (obj == null) return fallback
+        return com.animation.libelulart.model.ProjectMetadata(
+            title = obj.optString("title", fallback.title),
+            author = obj.optString("author", fallback.author),
+            license = obj.optString("license", fallback.license),
+            description = obj.optString("description", fallback.description),
+            copyright = obj.optString("copyright", fallback.copyright),
+            software = obj.optString("software", fallback.software)
+        )
+    }
+
+    /**
+     * Sprint3 E-22: keep last [AUTOSAVE_HISTORY_SLOTS] full snapshots under
+     * `autosave_history/slot_N/` before overwriting the latest autosave.
+     */
+    private fun rotateAutosaveHistory(projectDir: File) {
+        val legacyJson = File(projectDir, "project_autosave.json")
+        if (!legacyJson.exists()) return
+        val historyRoot = File(projectDir, AUTOSAVE_HISTORY_DIR)
+        historyRoot.mkdirs()
+        // Find next free slot id (monotonic) and prune oldest.
+        val existing = historyRoot.listFiles { f -> f.isDirectory && f.name.startsWith("slot_") }
+            ?.mapNotNull { it.name.removePrefix("slot_").toIntOrNull() }
+            ?.sorted()
+            .orEmpty()
+        val nextSlot = (existing.maxOrNull() ?: -1) + 1
+        val dest = File(historyRoot, "slot_$nextSlot")
+        dest.mkdirs()
+        runCatching {
+            legacyJson.copyTo(File(dest, "project_autosave.json"), overwrite = true)
+            val frames = File(projectDir, "autosave_frames")
+            if (frames.exists()) {
+                val destFrames = File(dest, "autosave_frames")
+                destFrames.mkdirs()
+                frames.copyRecursively(destFrames, overwrite = true)
+            }
+        }
+        // Prune to max slots (keep newest).
+        val allSlots = historyRoot.listFiles { f -> f.isDirectory && f.name.startsWith("slot_") }
+            ?.sortedByDescending { it.name.removePrefix("slot_").toIntOrNull() ?: 0 }
+            .orEmpty()
+        allSlots.drop(AUTOSAVE_HISTORY_SLOTS).forEach { old ->
+            runCatching { old.deleteRecursively() }
         }
     }
 
     private companion object {
         const val KEY_LAST_PROJECT_ID = "last_project_id"
         const val PROJECT_JSON = "project.json"
+        const val AUTOSAVE_HISTORY_DIR = "autosave_history"
+        /** Sprint3 E-22: keep N rotated full snapshots beyond the live autosave. */
+        const val AUTOSAVE_HISTORY_SLOTS = 5
         const val PROJECT_JSON_BAK = "project.json.bak"
         const val PROJECT_JSON_TMP = "project.json.tmp"
         const val CURRENT_SCHEMA_VERSION = 1

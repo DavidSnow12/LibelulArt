@@ -33,3 +33,19 @@ data class CanvasSelectionClipboard(
     val originLeft: Float,
     val originTop: Float
 )
+
+/**
+ * Sprint5 D-23: numeric readout of the floating selection transform
+ * (bitmap / workspace space).
+ */
+data class SelectionNumericTransform(
+    /** Top-left of the axis-aligned bounds after transform. */
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    /** Uniform-ish scale vs original local width (1 = 100%). */
+    val scalePercent: Float,
+    /** Rotation in degrees (from selection matrix). */
+    val rotationDeg: Float
+)

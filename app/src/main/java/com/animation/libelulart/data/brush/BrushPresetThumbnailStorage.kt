@@ -72,7 +72,12 @@ class BrushPresetThumbnailStorage(context: Context) {
 
     companion object {
         const val THUMBNAIL_DIRECTORY_NAME = "brush_preset_thumbnails"
-        private const val THUMBNAIL_WIDTH_PX = 360
-        private const val THUMBNAIL_HEIGHT_PX = 176
+        // v2: doubled base resolution for crispness on xxxhdpi screens. The
+        // library card displays this at up to 58dp tall × ~290dp wide; on a
+        // 4x density device that's 232×1160px — well above the old 176px
+        // tall cache. 720×352 keeps a ~2x retina margin at max density and
+        // still fits ~50 thumbnails in <25MB of disk PNG cache.
+        private const val THUMBNAIL_WIDTH_PX = 720
+        private const val THUMBNAIL_HEIGHT_PX = 352
     }
 }

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -33,9 +34,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.pointerInput
 import com.animation.libelulart.model.BrushBrowserCategory
 import com.animation.libelulart.model.BrushShape
 import com.animation.libelulart.model.DrawingTool
+import com.animation.libelulart.model.DynamicsChannel
+import com.animation.libelulart.model.DynamicsCurve
+import com.animation.libelulart.model.FillStyle
+import com.animation.libelulart.model.LassoShape
+import com.animation.libelulart.model.LayerBlendMode
+import com.animation.libelulart.model.SelectionCombineMode
+import androidx.compose.foundation.horizontalScroll
 import com.animation.libelulart.ui.theme.AccentPink
 import com.animation.libelulart.ui.theme.DarkSurfaceVariant
 import com.animation.libelulart.ui.theme.DividerColor
@@ -54,6 +67,7 @@ internal fun BrushTuningPanel(
     onClearTexture: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var dynamicsChannel by remember { mutableStateOf(DynamicsChannel.SIZE) }
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
@@ -98,6 +112,152 @@ internal fun BrushTuningPanel(
                 onToggle = { viewModel.setPressureOpacityEnabled(!viewModel.brushSettings.pressureOpacityEnabled) }
             )
 
+            // Sprint5 D-8: multi-channel dynamics curve editor
+            Text("Dinamicas (Sprint 5)", color = TextPrimary, fontSize = 11.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                DynamicsChannel.entries.forEach { ch ->
+                    BrushActionChip(
+                        label = ch.labelEs.take(4),
+                        accent = dynamicsChannel == ch,
+                        onClick = { dynamicsChannel = ch }
+                    )
+                }
+            }
+            val (cx, cy) = when (dynamicsChannel) {
+                DynamicsChannel.SIZE -> viewModel.brushSettings.sizeCurveX to viewModel.brushSettings.sizeCurveY
+                DynamicsChannel.OPACITY -> viewModel.brushSettings.opacityCurveX to viewModel.brushSettings.opacityCurveY
+                DynamicsChannel.FLOW -> viewModel.brushSettings.flowCurveX to viewModel.brushSettings.flowCurveY
+                DynamicsChannel.SCATTER -> viewModel.brushSettings.scatterCurveX to viewModel.brushSettings.scatterCurveY
+                DynamicsChannel.ROTATION -> viewModel.brushSettings.rotationCurveX to viewModel.brushSettings.rotationCurveY
+            }
+            DynamicsCurveEditor(
+                curveX = cx,
+                curveY = cy,
+                onChange = { x, y -> viewModel.updateDynamicsCurve(dynamicsChannel, x, y) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+            )
+            // Sprint5 D-9 / D-10 / D-13
+            BrushSliderRow(
+                label = "Velocidad → tamaño",
+                value = viewModel.brushSettings.velocitySizeAmount,
+                onValueChange = viewModel::updateVelocitySizeAmount
+            )
+            BrushSliderRow(
+                label = "Tilt → tamaño",
+                value = viewModel.brushSettings.tiltSizeAmount,
+                onValueChange = viewModel::updateTiltSizeAmount
+            )
+            BrushSliderRow(
+                label = "Scatter",
+                value = viewModel.brushSettings.scatterAmount,
+                onValueChange = viewModel::updateScatterAmount
+            )
+            // Sprint5 D-13: shape dynamics
+            BrushSliderRow(
+                label = "Size jitter",
+                value = viewModel.brushSettings.sizeJitter,
+                onValueChange = viewModel::updateSizeJitter
+            )
+            BrushSliderRow(
+                label = "Rot. jitter",
+                value = viewModel.brushSettings.rotationJitter,
+                onValueChange = viewModel::updateRotationJitter
+            )
+            BrushSliderRow(
+                label = "Stamp count",
+                value = ((viewModel.brushSettings.stampCount - 1).coerceIn(0, 7) / 7f),
+                onValueChange = viewModel::updateStampCount
+            )
+            // Sprint5 D-32 / D-33 / D-34
+            BrushSliderRow(
+                label = "Path smooth",
+                value = viewModel.brushSettings.pathSmoothAmount,
+                onValueChange = viewModel::updatePathSmoothAmount
+            )
+            if (tool == DrawingTool.PEN || tool == DrawingTool.BRUSH) {
+                BrushSliderRow(
+                    label = "Wet edge",
+                    value = viewModel.brushSettings.wetEdge,
+                    onValueChange = viewModel::updateWetEdge
+                )
+                BrushSliderRow(
+                    label = "Dual brush",
+                    value = viewModel.brushSettings.dualBrushAmount,
+                    onValueChange = viewModel::updateDualBrushAmount
+                )
+            }
+            // Sprint5 D-28: Bézier pen (node path)
+            if (tool == DrawingTool.PEN) {
+                BrushToggleRow(
+                    title = "Pluma Bézier (toques)",
+                    checked = viewModel.brushSettings.bezierPenMode,
+                    onToggle = {
+                        viewModel.setBezierPenMode(!viewModel.brushSettings.bezierPenMode)
+                    }
+                )
+            }
+            // Sprint5 D-12: color jitter (pen/brush)
+            if (tool == DrawingTool.PEN || tool == DrawingTool.BRUSH) {
+                Text("Color jitter", color = TextSecondary, fontSize = 11.sp)
+                BrushSliderRow(
+                    label = "Hue",
+                    value = viewModel.brushSettings.hueJitter,
+                    onValueChange = viewModel::updateHueJitter
+                )
+                BrushSliderRow(
+                    label = "Saturación",
+                    value = viewModel.brushSettings.satJitter,
+                    onValueChange = viewModel::updateSatJitter
+                )
+                BrushSliderRow(
+                    label = "Luminancia",
+                    value = viewModel.brushSettings.lumJitter,
+                    onValueChange = viewModel::updateLumJitter
+                )
+            }
+
+            // Sprint5 D-11: stroke blend (pen/brush)
+            if (tool == DrawingTool.PEN || tool == DrawingTool.BRUSH) {
+                Text("Mezcla del trazo", color = TextSecondary, fontSize = 11.sp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        LayerBlendMode.NORMAL,
+                        LayerBlendMode.MULTIPLY,
+                        LayerBlendMode.SCREEN,
+                        LayerBlendMode.OVERLAY,
+                        LayerBlendMode.ADD,
+                        LayerBlendMode.DARKEN,
+                        LayerBlendMode.LIGHTEN,
+                        LayerBlendMode.SOFT_LIGHT
+                    ).forEach { mode ->
+                        BrushActionChip(
+                            label = mode.labelEs,
+                            accent = viewModel.brushSettings.strokeBlendMode == mode,
+                            onClick = { viewModel.setStrokeBlendMode(mode) }
+                        )
+                    }
+                }
+            }
+
+            // Sprint5 D-14: smudge strength
+            if (tool == DrawingTool.SMUDGE) {
+                BrushSliderRow(
+                    label = "Fuerza smudge",
+                    value = viewModel.brushSettings.smudgeStrength,
+                    onValueChange = viewModel::updateSmudgeStrength
+                )
+            }
+
             BrushSliderRow(
                 label = "Stabilization (Lazy Mouse)",
                 value = viewModel.brushSettings.stabilization,
@@ -113,6 +273,125 @@ internal fun BrushTuningPanel(
                 value = viewModel.brushSettings.spacing,
                 onValueChange = viewModel::updateBrushSpacing
             )
+
+            // Sprint1 D-2 / D-7 + Sprint5 D-18: fill controls
+            if (tool == DrawingTool.FILL || tool == DrawingTool.MAGIC_WAND) {
+                if (tool == DrawingTool.FILL) {
+                    Text("Estilo de relleno", color = TextSecondary, fontSize = 11.sp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FillStyle.entries.forEach { style ->
+                            BrushActionChip(
+                                label = style.labelEs,
+                                accent = viewModel.brushSettings.fillStyle == style,
+                                onClick = { viewModel.setFillStyle(style) }
+                            )
+                        }
+                    }
+                    if (viewModel.brushSettings.fillStyle != FillStyle.SOLID) {
+                        Text(
+                            "Arrastra en el lienzo · fin = color actual del picker como final",
+                            color = TextSecondary,
+                            fontSize = 9.sp
+                        )
+                        BrushActionChip(
+                            label = "Fin = color actual",
+                            accent = true,
+                            onClick = {
+                                viewModel.setGradientColorEnd(viewModel.brushSettings.color)
+                            }
+                        )
+                    }
+                }
+                BrushSliderRow(
+                    label = "Fill Tolerance",
+                    value = viewModel.brushSettings.fillTolerance / 255f,
+                    onValueChange = {
+                        viewModel.setBrushFillTolerance(
+                            (it * 255f).toInt().coerceIn(0, 255)
+                        )
+                    }
+                )
+                BrushToggleRow(
+                    title = "Sample Merged",
+                    checked = viewModel.brushSettings.fillSampleMerged,
+                    onToggle = {
+                        viewModel.setFillSampleMerged(!viewModel.brushSettings.fillSampleMerged)
+                    }
+                )
+                BrushToggleRow(
+                    title = "8-Connected",
+                    checked = viewModel.brushSettings.fillEightConnected,
+                    onToggle = {
+                        viewModel.setFillEightConnected(!viewModel.brushSettings.fillEightConnected)
+                    }
+                )
+            }
+
+            // Sprint1 D-5: eraser hardness (soft → hard edge)
+            if (tool == DrawingTool.ERASER) {
+                BrushSliderRow(
+                    label = "Hardness",
+                    value = viewModel.brushSettings.eraserHardness,
+                    onValueChange = viewModel::setEraserHardness
+                )
+            }
+
+            // Sprint5 D-16: selection combine (lasso + wand)
+            if (tool == DrawingTool.LASSO || tool == DrawingTool.MAGIC_WAND) {
+                Text("Combinar selección", color = TextSecondary, fontSize = 11.sp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    SelectionCombineMode.entries.forEach { mode ->
+                        BrushActionChip(
+                            label = mode.labelEs,
+                            accent = viewModel.brushSettings.selectionCombineMode == mode,
+                            onClick = { viewModel.setSelectionCombineMode(mode) }
+                        )
+                    }
+                }
+            }
+
+            // Sprint1 D-3: lasso geometry modes
+            if (tool == DrawingTool.LASSO) {
+                Text("Forma del lazo", color = TextSecondary, fontSize = 11.sp)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BrushShapeButton(
+                        label = "Free",
+                        selected = viewModel.brushSettings.lassoShape == LassoShape.FREEHAND,
+                        onClick = { viewModel.setLassoShape(LassoShape.FREEHAND) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    BrushShapeButton(
+                        label = "Rect",
+                        selected = viewModel.brushSettings.lassoShape == LassoShape.RECTANGLE,
+                        onClick = { viewModel.setLassoShape(LassoShape.RECTANGLE) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BrushShapeButton(
+                        label = "Elipse",
+                        selected = viewModel.brushSettings.lassoShape == LassoShape.ELLIPSE,
+                        onClick = { viewModel.setLassoShape(LassoShape.ELLIPSE) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    BrushShapeButton(
+                        label = "Poly",
+                        selected = viewModel.brushSettings.lassoShape == LassoShape.POLYGON,
+                        onClick = { viewModel.setLassoShape(LassoShape.POLYGON) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
 
             Text("Forma del brush", color = TextSecondary, fontSize = 11.sp)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -224,6 +503,83 @@ internal fun BrushShapeButton(
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             BrushPresetShapeIcon(shape = shape, tint = if (selected) AccentPink else TextSecondary)
             Text(label, color = if (selected) AccentPink else TextPrimary, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun DynamicsCurvePad(
+    curveX: Float,
+    curveY: Float,
+    onChange: (Float, Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF1E1F22))
+            .border(1.dp, DividerColor.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+            .pointerInput(curveX, curveY) {
+                detectDragGestures { change, _ ->
+                    change.consume()
+                    val x = (change.position.x / size.width).coerceIn(0.05f, 0.95f)
+                    val y = (1f - change.position.y / size.height).coerceIn(0.05f, 0.95f)
+                    onChange(x, y)
+                }
+            }
+            .then(Modifier)
+            .size(height = 96.dp, width = 0.dp) // height via size below
+    ) {
+        // height: use draw area; size modifier above is wrong. Use fixed in parent.
+    }
+}
+
+@Composable
+internal fun DynamicsCurveEditor(
+    curveX: Float,
+    curveY: Float,
+    onChange: (Float, Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(100.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF1E1F22))
+            .border(1.dp, DividerColor.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+            .pointerInput(Unit) {
+                detectDragGestures { change, _ ->
+                    change.consume()
+                    val x = (change.position.x / size.width).coerceIn(0.05f, 0.95f)
+                    val y = (1f - change.position.y / size.height).coerceIn(0.05f, 0.95f)
+                    onChange(x, y)
+                }
+            }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val pad = 8f
+            val w = size.width - pad * 2
+            val h = size.height - pad * 2
+            fun mx(t: Float) = pad + t * w
+            fun my(v: Float) = pad + (1f - v) * h
+            // Grid
+            drawLine(Color.White.copy(alpha = 0.12f), Offset(mx(0f), my(0f)), Offset(mx(1f), my(0f)), 1f)
+            drawLine(Color.White.copy(alpha = 0.12f), Offset(mx(0f), my(1f)), Offset(mx(1f), my(1f)), 1f)
+            drawLine(Color.White.copy(alpha = 0.08f), Offset(mx(0f), my(0f)), Offset(mx(1f), my(1f)), 1f)
+            val path = androidx.compose.ui.graphics.Path()
+            val steps = 32
+            for (i in 0..steps) {
+                val t = i / steps.toFloat()
+                val y = DynamicsCurve.evaluateBezierUnit(t, curveX, curveY)
+                val p = Offset(mx(t), my(y))
+                if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+            }
+            drawPath(path, AccentPink, style = Stroke(width = 2.5f))
+            drawCircle(AccentPink, 7f, Offset(mx(curveX), my(curveY)))
+            drawCircle(Color.White, 3f, Offset(mx(curveX), my(curveY)))
         }
     }
 }

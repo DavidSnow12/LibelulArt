@@ -64,14 +64,22 @@ class LayerDeepCopyTest {
             opacity = 0.5f,
             isVisible = false,
             isLocked = true,
-            blendMode = LayerBlendMode.MULTIPLY
+            isAlphaLocked = true,
+            blendMode = LayerBlendMode.MULTIPLY,
+            parentGroupId = 42L,
+            isGroupFolder = false,
+            isGroupExpanded = true
         )
         val copy = original.deepCopy()
         assertEquals("Brush", copy.name)
         assertEquals(0.5f, copy.opacity, 0.001f)
         assertFalse(copy.isVisible)
         assertTrue(copy.isLocked)
+        assertTrue(copy.isAlphaLocked)
         assertEquals(LayerBlendMode.MULTIPLY, copy.blendMode)
+        assertEquals(42L, copy.parentGroupId)
+        assertFalse(copy.isGroupFolder)
+        assertTrue(copy.isGroupExpanded)
     }
 
     @Test

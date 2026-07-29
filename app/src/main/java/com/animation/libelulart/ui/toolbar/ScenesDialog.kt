@@ -86,6 +86,8 @@ fun ScenesDialog(
     val scenes = viewModel.getScenes()
     val currentSceneId = viewModel.currentSceneId
     val frameVersion = viewModel.frameVersion
+    // U-22: contentVersion forces scene thumbs to reload after canvas edits.
+    val contentVersion = viewModel.contentVersion
 
     var isGridView by remember { mutableStateOf(initialGridView) }
 
@@ -213,6 +215,7 @@ fun ScenesDialog(
                                 currentSceneId = currentSceneId,
                                 frameVersion = frameVersion,
                                 sceneUiVersion = sceneUiVersion,
+                                contentVersion = contentVersion,
                                 onSelectScene = { id, name ->
                                     selectedSceneId = id
                                     draftName = name
@@ -245,6 +248,7 @@ fun ScenesDialog(
                                 currentSceneId = currentSceneId,
                                 frameVersion = frameVersion,
                                 sceneUiVersion = sceneUiVersion,
+                                contentVersion = contentVersion,
                                 onSelectScene = { id, name ->
                                     selectedSceneId = id
                                     draftName = name
@@ -299,6 +303,7 @@ private fun StoryboardList(
     currentSceneId: Long?,
     frameVersion: Int,
     sceneUiVersion: Int,
+    contentVersion: Int,
     onSelectScene: (Long, String) -> Unit
 ) {
     val scrollState = rememberScrollState()
@@ -376,6 +381,7 @@ private fun StoryboardList(
                     isDragging = isBeingDragged,
                     frameVersion = frameVersion,
                     sceneUiVersion = sceneUiVersion,
+                    contentVersion = contentVersion,
                     viewModel = viewModel,
                     onClick = {
                         onSelectScene(scene.id, scene.name)
@@ -396,11 +402,14 @@ private fun StoryboardCard(
     isDragging: Boolean,
     frameVersion: Int,
     sceneUiVersion: Int,
+    contentVersion: Int,
     viewModel: AnimationViewModel,
     onClick: () -> Unit
 ) {
-    val thumbKey = "scene_thumb_${scene.id}_${sceneUiVersion}_$frameVersion"
+    // U-22: contentVersion keeps list thumbs in sync with canvas edits.
+    val thumbKey = "scene_thumb_${scene.id}_${sceneUiVersion}_${frameVersion}_$contentVersion"
     val thumbnail by produceState<ImageBitmap?>(initialValue = null, key1 = thumbKey) {
+        value = null
         value = withContext(Dispatchers.Default) {
             val bitmap = viewModel.loadSceneThumbnail(scene.id, 240, 135)
             bitmap?.asImageBitmap()

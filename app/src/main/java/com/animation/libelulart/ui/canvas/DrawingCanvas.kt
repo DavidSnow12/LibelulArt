@@ -1,6 +1,7 @@
 ﻿package com.animation.libelulart.ui.canvas
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,11 +9,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -40,11 +47,14 @@ import com.animation.libelulart.data.brush.BrushTextureReferenceLoader
 import com.animation.libelulart.model.CanvasSelectionAction
 import com.animation.libelulart.model.CanvasSelectionHandleLayout
 import com.animation.libelulart.model.CanvasSelectionTransformMode
+import com.animation.libelulart.model.SelectionNumericTransform
 import com.animation.libelulart.timeline.TimelineActiveInteraction
 import com.animation.libelulart.model.DrawingTool
+import com.animation.libelulart.model.LassoShape
 import com.animation.libelulart.model.LayerBlendMode
 import com.animation.libelulart.model.LayerFilter
 import com.animation.libelulart.ui.UiTestTags
+import com.animation.libelulart.ui.theme.AccentPink
 import com.animation.libelulart.ui.theme.CanvasBorder
 import com.animation.libelulart.ui.theme.DarkBackground
 import com.animation.libelulart.ui.theme.DarkSurface
@@ -56,6 +66,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.math.roundToInt
 
 /**
  * Jetpack Compose wrapper for the native DrawingView.
@@ -72,9 +84,44 @@ fun DrawingCanvas(
     val onionMaskLeaseHolder = remember { OnionSkinMaskLeaseHolder() }
     val brushTextureLoader = remember { BrushTextureReferenceLoader(context) }
     var brushTextureBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var referenceBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var lastRasterContextKey by remember { mutableStateOf<String?>(null) }
+    // U-12: radial quick menu (two-finger hold or toolbar).
+    var quickRadialVisible by remember { mutableStateOf(false) }
+    var quickRadialCenter by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    // D-23: live numeric readout for Transform HUD
+    var selectionNumeric by remember { mutableStateOf<SelectionNumericTransform?>(null) }
     val density = LocalDensity.current
     val isDebugBuild = (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    fun refreshSelectionNumeric() {
+        selectionNumeric = drawingView.getSelectionNumericTransform()
+    }
+
+    // D-22: undo last stamp then re-rasterize vector stroke with edits.
+    LaunchedEffect(viewModel.vectorReplayNonce) {
+        if (viewModel.vectorReplayNonce == 0) return@LaunchedEffect
+        val stroke = viewModel.lastVectorStroke ?: return@LaunchedEffect
+        val restored = viewModel.undo()
+        if (restored != null) {
+            drawingView.setCurrentLayerRaster(restored.raster, commitPendingSelection = false)
+        }
+        // Preserve pre-stroke on undo stack for a subsequent undo.
+        viewModel.pushUndoSnapshot()
+        drawingView.replayVectorStroke(stroke)
+        viewModel.commitCurrentLayerRasterChange()
+    }
+
+    // Toolbar / external open: center of the canvas when no finger position.
+    LaunchedEffect(viewModel.quickRadialMenuRequestToken) {
+        if (viewModel.quickRadialMenuRequestToken == 0) return@LaunchedEffect
+        // Wait one frame so AndroidView has a non-zero size after first open.
+        kotlinx.coroutines.delay(16)
+        val w = drawingView.width.coerceAtLeast(1)
+        val h = drawingView.height.coerceAtLeast(1)
+        quickRadialCenter = androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.45f)
+        quickRadialVisible = true
+    }
 
     DisposableEffect(Unit) {
         drawingView.onColorPicked = { color ->
@@ -83,18 +130,85 @@ fun DrawingCanvas(
         drawingView.onEyedropperFinished = {
             viewModel.eyedropperActive(false)
         }
+        drawingView.onQuickMenuRequested = { x, y ->
+            quickRadialCenter = androidx.compose.ui.geometry.Offset(x, y)
+            quickRadialVisible = true
+        }
+        drawingView.onVectorStrokeCompleted = { stroke ->
+            viewModel.onVectorStrokeCompleted(stroke)
+        }
         onDispose {
             drawingView.onColorPicked = null
             drawingView.onEyedropperFinished = null
+            drawingView.onQuickMenuRequested = null
+            drawingView.onVectorStrokeCompleted = null
             drawingView.setOnionSkinMasks(emptyList(), emptyList())
+            drawingView.setReferenceOverlay(null, enabled = false, opacity = 0f, onTop = false)
+            referenceBitmap?.takeIf { !it.isRecycled }?.recycle()
+            referenceBitmap = null
             releaseOnionSkinMaskBundle(onionMaskLeaseHolder.bundle)
             onionMaskLeaseHolder.bundle = OnionSkinMaskBundle()
             OnionSkinMaskCache.clear()
         }
     }
 
-    LaunchedEffect(viewModel.isEyedropperActive) {
+    LaunchedEffect(viewModel.isEyedropperActive, viewModel.eyedropperSampleSize) {
         drawingView.isEyedropperActive = viewModel.isEyedropperActive
+        drawingView.setEyedropperSampleSize(viewModel.eyedropperSampleSize)
+    }
+
+    // U-11: decode tracing reference only when path/canvas size change.
+    LaunchedEffect(
+        viewModel.referenceImagePath,
+        viewModel.canvasWidth,
+        viewModel.canvasHeight
+    ) {
+        val path = viewModel.referenceImagePath
+        if (path.isNullOrBlank()) {
+            val previous = referenceBitmap
+            referenceBitmap = null
+            if (previous != null && !previous.isRecycled) previous.recycle()
+            drawingView.setReferenceOverlay(
+                bitmap = null,
+                enabled = false,
+                opacity = viewModel.referenceImageOpacity,
+                onTop = viewModel.referenceImageOnTop
+            )
+            return@LaunchedEffect
+        }
+        val decoded = withContext(Dispatchers.IO) {
+            decodeReferenceBitmap(
+                path = path,
+                maxWidth = (viewModel.canvasWidth * 2).coerceAtLeast(512),
+                maxHeight = (viewModel.canvasHeight * 2).coerceAtLeast(512)
+            )
+        }
+        val previous = referenceBitmap
+        referenceBitmap = decoded
+        if (previous != null && previous !== decoded && !previous.isRecycled) {
+            previous.recycle()
+        }
+        drawingView.setReferenceOverlay(
+            bitmap = decoded,
+            enabled = viewModel.referenceImageEnabled && decoded != null,
+            opacity = viewModel.referenceImageOpacity,
+            onTop = viewModel.referenceImageOnTop
+        )
+    }
+
+    // U-11: restyle without re-decoding.
+    LaunchedEffect(
+        viewModel.referenceImageEnabled,
+        viewModel.referenceImageOpacity,
+        viewModel.referenceImageOnTop,
+        referenceBitmap
+    ) {
+        drawingView.setReferenceOverlay(
+            bitmap = referenceBitmap,
+            enabled = viewModel.referenceImageEnabled && referenceBitmap != null,
+            opacity = viewModel.referenceImageOpacity,
+            onTop = viewModel.referenceImageOnTop
+        )
     }
 
     // Update touch exclusion zone when timeline height changes
@@ -157,9 +271,13 @@ fun DrawingCanvas(
 
     // Sync visible layers + current frame when timeline/layer visibility changes.
     // Fase 9 + Dreams Camera Perform: framing overlay + stage gestures.
-    LaunchedEffect(viewModel.isCameraPerformMode) {
+    LaunchedEffect(viewModel.isCameraPerformMode, viewModel.isCameraDimOutsideEnabled) {
         drawingView.isCameraPerformMode = viewModel.isCameraPerformMode
+        drawingView.cameraDimOutsideEnabled = viewModel.isCameraDimOutsideEnabled
         if (viewModel.isCameraPerformMode) {
+            // Live preview is applied synchronously inside DrawingView
+            // (applyCameraPerformDeltaLocal) so the finger has no Compose lag;
+            // this callback only keeps ViewModel/keyframe state in sync.
             drawingView.onCameraPerformDelta = { dPanX, dPanY, zoomFactor, dRot ->
                 viewModel.applyLiveCameraDelta(
                     dPanX = dPanX,
@@ -171,24 +289,47 @@ fun DrawingCanvas(
             drawingView.onCameraPerformCommit = {
                 viewModel.commitLiveCameraToKeyframe()
             }
+            drawingView.onCameraPerformGestureActive = { active ->
+                viewModel.notifyCameraPerformGestureActive(active)
+            }
         } else {
             drawingView.onCameraPerformDelta = null
             drawingView.onCameraPerformCommit = null
+            drawingView.onCameraPerformGestureActive = null
         }
     }
 
+    // Playhead / keyframe → camera silhouette. Skip while a Perform gesture
+    // owns the live preview matrix inside DrawingView.
+    val playheadSlot = viewModel.getEffectivePlayheadSlot()
     LaunchedEffect(
         viewModel.currentFrameIndex,
+        playheadSlot,
         viewModel.timelineVersion,
         viewModel.contentVersion,
         viewModel.isCameraPerformMode,
-        viewModel.liveCameraSample
+        viewModel.isCameraPerformGestureActive,
+        viewModel.liveCameraSample,
+        viewModel.timelineScrubSession,
+        viewModel.onionSkinSettings.showCameraSilhouette,
+        viewModel.isCameraDimOutsideEnabled
     ) {
+        val silhouetteOn = viewModel.onionSkinSettings.showCameraSilhouette
+        val dimOn = silhouetteOn && viewModel.isCameraDimOutsideEnabled
+        drawingView.cameraShowPerformChrome = viewModel.isCameraPerformMode
+        drawingView.cameraDimOutsideEnabled = dimOn
+
+        if (viewModel.isCameraPerformMode && viewModel.isCameraPerformGestureActive) {
+            // Live gesture already drives setCameraPreview via DrawingView.
+            return@LaunchedEffect
+        }
         val sample = viewModel.sampleCameraAtCurrentFrame()
-        val show = viewModel.isCameraPerformMode ||
-            viewModel.getCameraKeyframesForCurrentScene().isNotEmpty()
+        val hasKeys = viewModel.getCameraKeyframesForCurrentScene().isNotEmpty()
+        // Show silhouette whenever keys exist (scrub/play) or while performing.
+        // Silhouette toggle hides dim; perform still keeps thin edge/grips.
+        val showOverlay = viewModel.isCameraPerformMode || (silhouetteOn && hasKeys)
         drawingView.setCameraPreview(
-            enabled = show,
+            enabled = showOverlay,
             panX = sample.panX,
             panY = sample.panY,
             zoom = sample.zoom,
@@ -228,9 +369,11 @@ fun DrawingCanvas(
         )
         drawingView.setLayerLocked(
             (viewModel.getCurrentLayer()?.isLocked == true) ||
+                (viewModel.getCurrentLayer()?.isGroupFolder == true) ||
                 (viewModel.getCurrentLayer()?.isVisible == false) ||
                 (currentBlock == null)
         )
+        drawingView.setLayerAlphaLocked(viewModel.getCurrentLayer()?.isAlphaLocked == true)
 
         if (currentBlock == null) {
             drawingView.setVisibleLayerRasters(
@@ -406,7 +549,9 @@ fun DrawingCanvas(
             previousOpacities = viewModel.getOnionSkinPreviousFrames().map { (_, opacity) -> opacity },
             nextOpacities = viewModel.getOnionSkinNextFrames().map { (_, opacity) -> opacity },
             previousColor = viewModel.onionSkinSettings.previousColor,
-            nextColor = viewModel.onionSkinSettings.nextColor
+            nextColor = viewModel.onionSkinSettings.nextColor,
+            alwaysOnTop = viewModel.onionSkinSettings.alwaysOnTop,
+            colorMatchLine = viewModel.onionSkinSettings.colorMatchLine
         )
     }
 
@@ -451,7 +596,41 @@ fun DrawingCanvas(
             spacing = viewModel.brushSettings.spacing,
             textureBitmap = brushTextureBitmap,
             pressureCurveX = viewModel.brushSettings.pressureCurveX,
-            pressureCurveY = viewModel.brushSettings.pressureCurveY
+            pressureCurveY = viewModel.brushSettings.pressureCurveY,
+            sizeCurveX = viewModel.brushSettings.sizeCurveX,
+            sizeCurveY = viewModel.brushSettings.sizeCurveY,
+            opacityCurveX = viewModel.brushSettings.opacityCurveX,
+            opacityCurveY = viewModel.brushSettings.opacityCurveY,
+            flowCurveX = viewModel.brushSettings.flowCurveX,
+            flowCurveY = viewModel.brushSettings.flowCurveY,
+            scatterCurveX = viewModel.brushSettings.scatterCurveX,
+            scatterCurveY = viewModel.brushSettings.scatterCurveY,
+            rotationCurveX = viewModel.brushSettings.rotationCurveX,
+            rotationCurveY = viewModel.brushSettings.rotationCurveY,
+            velocitySizeAmount = viewModel.brushSettings.velocitySizeAmount,
+            tiltSizeAmount = viewModel.brushSettings.tiltSizeAmount,
+            scatterAmount = viewModel.brushSettings.scatterAmount,
+            sizeJitter = viewModel.brushSettings.sizeJitter,
+            rotationJitter = viewModel.brushSettings.rotationJitter,
+            stampCount = viewModel.brushSettings.stampCount,
+            hueJitter = viewModel.brushSettings.hueJitter,
+            satJitter = viewModel.brushSettings.satJitter,
+            lumJitter = viewModel.brushSettings.lumJitter,
+            dualBrushAmount = viewModel.brushSettings.dualBrushAmount,
+            wetEdge = viewModel.brushSettings.wetEdge,
+            bezierPenMode = viewModel.brushSettings.bezierPenMode,
+            pathSmoothAmount = viewModel.brushSettings.pathSmoothAmount,
+            strokeBlendMode = viewModel.brushSettings.strokeBlendMode,
+            smudgeStrength = viewModel.brushSettings.smudgeStrength,
+            // Sprint1 D-2/D-3/D-5/D-7: forward fill/lasso/eraser knobs.
+            fillTolerance = viewModel.brushSettings.fillTolerance,
+            fillSampleMerged = viewModel.brushSettings.fillSampleMerged,
+            fillEightConnected = viewModel.brushSettings.fillEightConnected,
+            eraserHardness = viewModel.brushSettings.eraserHardness,
+            lassoShape = viewModel.brushSettings.lassoShape,
+            selectionCombineMode = viewModel.brushSettings.selectionCombineMode,
+            fillStyle = viewModel.brushSettings.fillStyle,
+            gradientColorEnd = viewModel.brushSettings.gradientColorEnd
         )
     }
 
@@ -539,6 +718,10 @@ fun DrawingCanvas(
         }
         drawingView.onSelectionStateChanged = { active ->
             viewModel.setCanvasSelectionActive(active)
+            refreshSelectionNumeric()
+        }
+        drawingView.onSelectionBoundsChanged = {
+            refreshSelectionNumeric()
         }
         onDispose {
             strokeLayerId = null
@@ -547,7 +730,12 @@ fun DrawingCanvas(
             drawingView.onUndoRequested = null
             drawingView.onRedoRequested = null
             drawingView.onSelectionStateChanged = null
+            drawingView.onSelectionBoundsChanged = null
         }
+    }
+
+    LaunchedEffect(viewModel.hasCanvasSelection, viewModel.currentTool) {
+        refreshSelectionNumeric()
     }
 
     Box(
@@ -570,6 +758,7 @@ fun DrawingCanvas(
                 hasSelection = viewModel.hasCanvasSelection,
                 isPasteEnabled = viewModel.canPasteCanvasSelection,
                 selectedHandleLayout = viewModel.canvasSelectionHandleLayout,
+                numeric = selectionNumeric,
                 onSelectFourHandles = { viewModel.updateCanvasSelectionHandleLayout(CanvasSelectionHandleLayout.FOUR) },
                 onSelectEightHandles = { viewModel.updateCanvasSelectionHandleLayout(CanvasSelectionHandleLayout.EIGHT) },
                 onRotateCcw = { viewModel.requestCanvasSelectionAction(CanvasSelectionAction.ROTATE_CCW_90) },
@@ -578,7 +767,101 @@ fun DrawingCanvas(
                 onFlipVertical = { viewModel.requestCanvasSelectionAction(CanvasSelectionAction.FLIP_VERTICAL) },
                 onCopy = viewModel::copyCanvasSelection,
                 onPaste = viewModel::requestPasteCanvasSelection,
-                onCancel = { viewModel.requestCanvasSelectionAction(CanvasSelectionAction.CANCEL) }
+                onCancel = { viewModel.requestCanvasSelectionAction(CanvasSelectionAction.CANCEL) },
+                onNudgeX = { dx ->
+                    drawingView.translateSelectionBy(dx, 0f)
+                    refreshSelectionNumeric()
+                },
+                onNudgeY = { dy ->
+                    drawingView.translateSelectionBy(0f, dy)
+                    refreshSelectionNumeric()
+                },
+                onNudgeRotation = { deg ->
+                    drawingView.rotateSelectionBy(deg)
+                    refreshSelectionNumeric()
+                },
+                onNudgeScalePercent = { delta ->
+                    val current = drawingView.getSelectionNumericTransform()?.scalePercent ?: 100f
+                    drawingView.setSelectionScalePercent(current + delta)
+                    refreshSelectionNumeric()
+                },
+                onApplyX = { x ->
+                    val cur = drawingView.getSelectionNumericTransform() ?: return@TransformHud
+                    drawingView.setSelectionTopLeft(x, cur.y)
+                    refreshSelectionNumeric()
+                },
+                onApplyY = { y ->
+                    val cur = drawingView.getSelectionNumericTransform() ?: return@TransformHud
+                    drawingView.setSelectionTopLeft(cur.x, y)
+                    refreshSelectionNumeric()
+                },
+                onApplyRotation = { deg ->
+                    drawingView.setSelectionRotationDeg(deg)
+                    refreshSelectionNumeric()
+                },
+                onApplyScalePercent = { pct ->
+                    drawingView.setSelectionScalePercent(pct)
+                    refreshSelectionNumeric()
+                },
+                onExpandMask = { px ->
+                    drawingView.expandSelectionMask(px)
+                    refreshSelectionNumeric()
+                },
+                onContractMask = { px ->
+                    drawingView.contractSelectionMask(px)
+                    refreshSelectionNumeric()
+                },
+                onFitSelection = {
+                    drawingView.fitSelectionInView()
+                    refreshSelectionNumeric()
+                },
+                onResetViewport = {
+                    drawingView.positionCanvasAtHome()
+                    refreshSelectionNumeric()
+                }
+            )
+        }
+
+        if (quickRadialVisible) {
+            QuickRadialMenu(
+                centerPx = quickRadialCenter,
+                currentTool = viewModel.currentTool,
+                onSelect = { action ->
+                    quickRadialVisible = false
+                    when (action) {
+                        QuickRadialAction.PEN,
+                        QuickRadialAction.BRUSH,
+                        QuickRadialAction.ERASER,
+                        QuickRadialAction.SMUDGE,
+                        QuickRadialAction.FILL,
+                        QuickRadialAction.LASSO -> {
+                            action.toDrawingToolOrNull()?.let { viewModel.selectTool(it) }
+                            viewModel.eyedropperActive(false)
+                        }
+                        QuickRadialAction.EYEDROPPER -> {
+                            viewModel.eyedropperActive(true)
+                        }
+                        QuickRadialAction.UNDO -> {
+                            val restored = viewModel.undo()
+                            if (restored != null) {
+                                drawingView.setCurrentLayerRaster(
+                                    restored.raster,
+                                    commitPendingSelection = false
+                                )
+                            }
+                        }
+                        QuickRadialAction.REDO -> {
+                            val restored = viewModel.redo()
+                            if (restored != null) {
+                                drawingView.setCurrentLayerRaster(
+                                    restored.raster,
+                                    commitPendingSelection = false
+                                )
+                            }
+                        }
+                    }
+                },
+                onDismiss = { quickRadialVisible = false }
             )
         }
 
@@ -603,7 +886,7 @@ fun DrawingCanvas(
                 } else {
                     append("empty")
                 }
-                if (mismatch) append("  âš  mismatch")
+                if (mismatch) append("  \u26A0 mismatch")
             }
 
             Text(
@@ -627,6 +910,7 @@ private fun BoxScope.TransformHud(
     hasSelection: Boolean,
     isPasteEnabled: Boolean,
     selectedHandleLayout: CanvasSelectionHandleLayout,
+    numeric: SelectionNumericTransform?,
     onSelectFourHandles: () -> Unit,
     onSelectEightHandles: () -> Unit,
     onRotateCcw: () -> Unit,
@@ -635,12 +919,25 @@ private fun BoxScope.TransformHud(
     onFlipVertical: () -> Unit,
     onCopy: () -> Unit,
     onPaste: () -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onNudgeX: (Float) -> Unit,
+    onNudgeY: (Float) -> Unit,
+    onNudgeRotation: (Float) -> Unit,
+    onNudgeScalePercent: (Float) -> Unit,
+    onApplyX: (Float) -> Unit,
+    onApplyY: (Float) -> Unit,
+    onApplyRotation: (Float) -> Unit,
+    onApplyScalePercent: (Float) -> Unit,
+    onExpandMask: (Int) -> Unit,
+    onContractMask: (Int) -> Unit,
+    onFitSelection: () -> Unit,
+    onResetViewport: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .align(Alignment.TopStart)
             .padding(start = 12.dp, top = 12.dp)
+            .width(288.dp)
             .testTag(UiTestTags.TRANSFORM_HUD)
             .semantics { contentDescription = "Transform HUD" }
             .clip(RoundedCornerShape(14.dp))
@@ -649,12 +946,13 @@ private fun BoxScope.TransformHud(
             .clickable(
                 indication = null,
                 interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-            ) {},
+            ) {}
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (!hasSelection) {
             Text(
-                text = "Haz una selecciÃ³n con Lazo",
+                text = "Haz una selección con Lazo",
                 color = TextSecondary,
                 fontSize = 11.sp,
                 modifier = Modifier.padding(start = 12.dp, top = 10.dp, end = 12.dp)
@@ -680,64 +978,317 @@ private fun BoxScope.TransformHud(
             )
         }
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = if (hasSelection) 10.dp else 0.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = if (hasSelection) 6.dp else 0.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             CanvasSelectionActionChip(
                 label = "Girar -90",
-                icon = "â†º",
+                icon = "\u21BA",
                 testTag = UiTestTags.TRANSFORM_HUD_ROTATE_CCW,
                 enabled = hasSelection,
                 onClick = onRotateCcw
             )
             CanvasSelectionActionChip(
                 label = "Girar +90",
-                icon = "â†»",
+                icon = "\u21BB",
                 testTag = UiTestTags.TRANSFORM_HUD_ROTATE_CW,
                 enabled = hasSelection,
                 onClick = onRotateCw
             )
             CanvasSelectionActionChip(
                 label = "Voltear H",
-                icon = "â‡‹",
+                icon = "\u21C4",
                 testTag = UiTestTags.TRANSFORM_HUD_FLIP_HORIZONTAL,
                 enabled = hasSelection,
                 onClick = onFlipHorizontal
             )
         }
         Row(
-            modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+            modifier = Modifier.padding(horizontal = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             CanvasSelectionActionChip(
                 label = "Voltear V",
-                icon = "â‡…",
+                icon = "\u21C5",
                 testTag = UiTestTags.TRANSFORM_HUD_FLIP_VERTICAL,
                 enabled = hasSelection,
                 onClick = onFlipVertical
             )
             CanvasSelectionActionChip(
                 label = "Copiar",
-                icon = "â§‰",
+                icon = "\u2398",
                 testTag = UiTestTags.TRANSFORM_HUD_COPY,
                 enabled = hasSelection,
                 onClick = onCopy
             )
             CanvasSelectionActionChip(
                 label = "Pegar",
-                icon = "âŽ˜",
+                icon = "\u2399",
                 testTag = UiTestTags.TRANSFORM_HUD_PASTE,
                 enabled = isPasteEnabled,
                 onClick = onPaste
             )
             CanvasSelectionActionChip(
                 label = "Volver",
-                icon = "âœ•",
+                icon = "\u2715",
                 testTag = UiTestTags.TRANSFORM_HUD_CANCEL,
                 enabled = true,
                 onClick = onCancel
             )
         }
+
+        if (hasSelection && numeric != null) {
+            NumericTransformPanel(
+                numeric = numeric,
+                onNudgeX = onNudgeX,
+                onNudgeY = onNudgeY,
+                onNudgeRotation = onNudgeRotation,
+                onNudgeScalePercent = onNudgeScalePercent,
+                onApplyX = onApplyX,
+                onApplyY = onApplyY,
+                onApplyRotation = onApplyRotation,
+                onApplyScalePercent = onApplyScalePercent,
+                onExpandMask = onExpandMask,
+                onContractMask = onContractMask,
+                onFitSelection = onFitSelection,
+                onResetViewport = onResetViewport
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun NumericTransformPanel(
+    numeric: SelectionNumericTransform,
+    onNudgeX: (Float) -> Unit,
+    onNudgeY: (Float) -> Unit,
+    onNudgeRotation: (Float) -> Unit,
+    onNudgeScalePercent: (Float) -> Unit,
+    onApplyX: (Float) -> Unit,
+    onApplyY: (Float) -> Unit,
+    onApplyRotation: (Float) -> Unit,
+    onApplyScalePercent: (Float) -> Unit,
+    onExpandMask: (Int) -> Unit,
+    onContractMask: (Int) -> Unit,
+    onFitSelection: () -> Unit,
+    onResetViewport: () -> Unit
+) {
+    var xText by remember(numeric.x) { mutableStateOf(numeric.x.roundToInt().toString()) }
+    var yText by remember(numeric.y) { mutableStateOf(numeric.y.roundToInt().toString()) }
+    var rotText by remember(numeric.rotationDeg) {
+        mutableStateOf(numeric.rotationDeg.roundToInt().toString())
+    }
+    var scaleText by remember(numeric.scalePercent) {
+        mutableStateOf(numeric.scalePercent.roundToInt().toString())
+    }
+    var morphPxText by remember { mutableStateOf("1") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(DarkSurface.copy(alpha = 0.55f))
+            .border(1.dp, DarkSurfaceVariant, RoundedCornerShape(10.dp))
+            .padding(8.dp)
+            .testTag(UiTestTags.TRANSFORM_HUD_NUMERIC),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            "Numérico",
+            color = TextPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            "Tam ${numeric.width.roundToInt()}×${numeric.height.roundToInt()} px",
+            color = TextSecondary,
+            fontSize = 10.sp
+        )
+        NumericAxisRow(
+            label = "X",
+            valueText = xText,
+            onValueChange = { xText = it.filter { ch -> ch.isDigit() || ch == '-' } },
+            onMinus = { onNudgeX(-1f) },
+            onPlus = { onNudgeX(1f) },
+            onMinus10 = { onNudgeX(-10f) },
+            onPlus10 = { onNudgeX(10f) },
+            onApply = { xText.toFloatOrNull()?.let(onApplyX) },
+            testTag = UiTestTags.TRANSFORM_HUD_NUMERIC_X
+        )
+        NumericAxisRow(
+            label = "Y",
+            valueText = yText,
+            onValueChange = { yText = it.filter { ch -> ch.isDigit() || ch == '-' } },
+            onMinus = { onNudgeY(-1f) },
+            onPlus = { onNudgeY(1f) },
+            onMinus10 = { onNudgeY(-10f) },
+            onPlus10 = { onNudgeY(10f) },
+            onApply = { yText.toFloatOrNull()?.let(onApplyY) },
+            testTag = UiTestTags.TRANSFORM_HUD_NUMERIC_Y
+        )
+        NumericAxisRow(
+            label = "°",
+            valueText = rotText,
+            onValueChange = { rotText = it.filter { ch -> ch.isDigit() || ch == '-' } },
+            onMinus = { onNudgeRotation(-1f) },
+            onPlus = { onNudgeRotation(1f) },
+            onMinus10 = { onNudgeRotation(-15f) },
+            onPlus10 = { onNudgeRotation(15f) },
+            onApply = { rotText.toFloatOrNull()?.let(onApplyRotation) },
+            testTag = UiTestTags.TRANSFORM_HUD_NUMERIC_ROT
+        )
+        NumericAxisRow(
+            label = "%",
+            valueText = scaleText,
+            onValueChange = { scaleText = it.filter { ch -> ch.isDigit() } },
+            onMinus = { onNudgeScalePercent(-1f) },
+            onPlus = { onNudgeScalePercent(1f) },
+            onMinus10 = { onNudgeScalePercent(-5f) },
+            onPlus10 = { onNudgeScalePercent(5f) },
+            onApply = { scaleText.toFloatOrNull()?.let(onApplyScalePercent) },
+            testTag = UiTestTags.TRANSFORM_HUD_NUMERIC_SCALE
+        )
+
+        // Sprint5 D-27: mask expand / contract
+        Text(
+            "Máscara (px)",
+            color = TextSecondary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(UiTestTags.TRANSFORM_HUD_MASK_MORPH),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            NudgeChip("−", onClick = {
+                val v = (morphPxText.toIntOrNull() ?: 1) - 1
+                morphPxText = v.coerceIn(1, 64).toString()
+            })
+            androidx.compose.foundation.text.BasicTextField(
+                value = morphPxText,
+                onValueChange = {
+                    morphPxText = it.filter { ch -> ch.isDigit() }.ifBlank { "1" }
+                },
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(DarkBackground)
+                    .border(1.dp, DarkSurfaceVariant, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                textStyle = androidx.compose.ui.text.TextStyle(
+                    color = TextPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            )
+            NudgeChip("+", onClick = {
+                val v = (morphPxText.toIntOrNull() ?: 1) + 1
+                morphPxText = v.coerceIn(1, 64).toString()
+            })
+            NudgeChip("⊖", onClick = {
+                onContractMask(morphPxText.toIntOrNull()?.coerceIn(1, 64) ?: 1)
+            })
+            NudgeChip("⊕", onClick = {
+                onExpandMask(morphPxText.toIntOrNull()?.coerceIn(1, 64) ?: 1)
+            }, accent = true)
+        }
+        Text(
+            "⊖ contrae · ⊕ expande",
+            color = TextSecondary,
+            fontSize = 9.sp
+        )
+        // T-9: fit selection / reset viewport (also clears D-29 rotation)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            NudgeChip("Ajustar", onClick = onFitSelection, accent = true)
+            NudgeChip("Home", onClick = onResetViewport)
+        }
+        Text(
+            "2 dedos: pellizca + gira el lienzo",
+            color = TextSecondary,
+            fontSize = 9.sp
+        )
+    }
+}
+
+@Composable
+private fun NumericAxisRow(
+    label: String,
+    valueText: String,
+    onValueChange: (String) -> Unit,
+    onMinus: () -> Unit,
+    onPlus: () -> Unit,
+    onMinus10: () -> Unit,
+    onPlus10: () -> Unit,
+    onApply: () -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            label,
+            color = AccentPink,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.width(16.dp)
+        )
+        NudgeChip("−10", onMinus10)
+        NudgeChip("−", onMinus)
+        androidx.compose.foundation.text.BasicTextField(
+            value = valueText,
+            onValueChange = onValueChange,
+            singleLine = true,
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(6.dp))
+                .background(DarkBackground)
+                .border(1.dp, DarkSurfaceVariant, RoundedCornerShape(6.dp))
+                .padding(horizontal = 6.dp, vertical = 5.dp),
+            textStyle = androidx.compose.ui.text.TextStyle(
+                color = TextPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium
+            )
+        )
+        NudgeChip("+", onPlus)
+        NudgeChip("+10", onPlus10)
+        NudgeChip("OK", onApply, accent = true)
+    }
+}
+
+@Composable
+private fun NudgeChip(
+    label: String,
+    onClick: () -> Unit,
+    accent: Boolean = false
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (accent) AccentPink.copy(alpha = 0.25f) else DarkSurfaceVariant.copy(alpha = 0.55f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (accent) AccentPink else TextPrimary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
 
@@ -986,5 +1537,29 @@ private fun acquireOnionSkinMaskLease(
 private fun releaseOnionSkinMaskBundle(bundle: OnionSkinMaskBundle) {
     bundle.previous.forEach(OnionSkinMaskCache::release)
     bundle.next.forEach(OnionSkinMaskCache::release)
+}
+
+/** U-11: decode a project reference image, subsampled to fit [maxWidth]×[maxHeight]. */
+private fun decodeReferenceBitmap(
+    path: String,
+    maxWidth: Int,
+    maxHeight: Int
+): Bitmap? {
+    val file = File(path)
+    if (!file.isFile || file.length() <= 0L) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    val reqW = maxWidth.coerceAtLeast(1)
+    val reqH = maxHeight.coerceAtLeast(1)
+    while (bounds.outWidth / sample > reqW * 2 || bounds.outHeight / sample > reqH * 2) {
+        sample *= 2
+    }
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    return runCatching { BitmapFactory.decodeFile(path, opts) }.getOrNull()
 }
 

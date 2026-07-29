@@ -295,7 +295,9 @@ class SceneCoordinator(
             blocks = blocks,
             markers = source.markers.map { it.copy(id = System.nanoTime()) }.toMutableList(),
             audioClips = source.audioClips.map { it.copy(id = System.nanoTime()) }.toMutableList(),
-            cameraKeyframes = source.cameraKeyframes.map { it.copy(id = System.nanoTime()) }.toMutableList()
+            cameraKeyframes = source.cameraKeyframes.map { it.copy(id = System.nanoTime()) }.toMutableList(),
+            // Sprint2 T-5: duplicate per-scene onion settings
+            onionSkinSettings = source.onionSkinSettings.copy()
         ).also { scene ->
             ensureSceneBlocksInitialized(scene)
             normalizeSceneBlocks(scene)
