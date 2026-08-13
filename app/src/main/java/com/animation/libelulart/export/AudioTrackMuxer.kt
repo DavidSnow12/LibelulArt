@@ -17,11 +17,11 @@ import kotlin.math.max
  * 1. Decodes each clip to raw PCM 16-bit via [MediaExtractor] + [MediaCodec]
  *    (mixing happens in PCM space because summing encoded AAC packets is
  *    not a valid operation).
- * 2. Sums all decoded PCM samples into a single timeline-padded buffer,
- *    aligning each clip at `(startSlot * 1000 / fps) + startOffsetMs`
- *    microseconds. When [loop] is set the clip's PCM is tiled across the
- *    whole export; otherwise silence is appended past its duration.
- * 3. Re-encodes the summed PCM buffer to AAC using [MediaCodec] in
+ * 2. Keeps each decoded clip as a mono stem. Mixes only a small PCM
+ *    chunk at a time (no full-timeline ShortArray / DirectByteBuffer)
+ *    so a long MP4 does not allocate ~1 GB just for the mix.
+ *    Clips still align at `startSlot` and honor trim / fade / loop.
+ * 3. Re-encodes mixed PCM chunks to AAC using [MediaCodec] in
  *    `MIMETYPE_AUDIO_AAC` mode. Encoded packets produced BEFORE
  *    [muxer][MediaMuxer] is started are buffered internally and flushed
  *    via [flushPending]; packets produced AFTER are written directly.
@@ -65,7 +65,8 @@ class AudioTrackMuxer(
 
     private var aacCodec: MediaCodec? = null
     private var aacStarted = false
-    private var mixedPcm: ShortArray = ShortArray(0)
+    private var stems: List<AudioPcmMath.MixStem> = emptyList()
+    private var totalMixFrames: Int = 0
     private var aacTrackIndex = -1
     private val pendingPackets = mutableListOf<AacPacket>()
     private var inputBytesFed = 0
@@ -90,8 +91,16 @@ class AudioTrackMuxer(
     fun prepare(muxer: MediaMuxer, clips: List<AudioMixClip>?): Int {
         if (clips.isNullOrEmpty()) return -1
         return runCatching {
-            val pcm = mixToPcm(clips)
-            if (pcm.isEmpty()) {
+            stems = decodeStems(clips)
+            totalMixFrames = AudioPcmMath.mixDurationFrames(
+                durationMs = totalDurationMs,
+                sampleRate = sampleRate,
+                maxDurationMs = MAX_EXPORT_AUDIO_MS
+            )
+            if (totalDurationMs > MAX_EXPORT_AUDIO_MS) {
+                warnings.add("Audio recortado a ${MAX_EXPORT_AUDIO_MS / 60_000L} min para evitar OOM")
+            }
+            if (stems.isEmpty() || totalMixFrames <= 0) {
                 if (warnings.isEmpty()) {
                     warnings.add("Mezcla de audio vacía (clips silenciosos o ilegibles)")
                 }
@@ -117,7 +126,6 @@ class AudioTrackMuxer(
                 return -1
             }
             aacCodec = codec
-            mixedPcm = pcm
 
             // Feed a primer chunk (one input buffer's worth) to coax
             // the encoder into emitting its output format so we can
@@ -164,11 +172,12 @@ class AudioTrackMuxer(
         val codec = aacCodec ?: return -1
         if (aacTrackIndex < 0) return -1
 
+        val bytesPerFrame = channelCount * 2
+        val bytesPerSec = sampleRate * bytesPerFrame.toLong()
+        val mixChunk = ShortArray(MIX_CHUNK_FRAMES * channelCount)
         val pcmBytes = ByteBuffer
-            .allocateDirect(mixedPcm.size * 2)
+            .allocateDirect(mixChunk.size * 2)
             .order(ByteOrder.nativeOrder())
-        pcmBytes.asShortBuffer().put(mixedPcm)
-        pcmBytes.rewind()
 
         val info = MediaCodec.BufferInfo()
         var inputEosQueued = false
@@ -181,13 +190,12 @@ class AudioTrackMuxer(
                 if (inIdx >= 0) {
                     val inBuf = codec.getInputBuffer(inIdx)
                     if (inBuf == null) {
-                        codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                        inputEosQueued = true
+                        codec.queueInputBuffer(inIdx, 0, 0, 0L, 0)
                     } else {
                         inBuf.clear()
-                        val remainingBytes = pcmBytes.limit() - inputBytesFed
-                        if (remainingBytes <= 0) {
-                            val bytesPerSec = sampleRate * channelCount * 2L
+                        val framesFed = inputBytesFed / bytesPerFrame
+                        val remainingFrames = (totalMixFrames - framesFed).coerceAtLeast(0)
+                        if (remainingFrames <= 0) {
                             codec.queueInputBuffer(
                                 inIdx, 0, 0,
                                 (inputBytesFed.toLong() * 1_000_000L) / bytesPerSec,
@@ -195,16 +203,30 @@ class AudioTrackMuxer(
                             )
                             inputEosQueued = true
                         } else {
-                            val chunkBytes = minOf(inBuf.capacity(), remainingBytes)
-                            pcmBytes.position(inputBytesFed)
-                            pcmBytes.limit(inputBytesFed + chunkBytes)
+                            val maxFrames = minOf(
+                                remainingFrames,
+                                MIX_CHUNK_FRAMES,
+                                (inBuf.capacity() / bytesPerFrame).coerceAtLeast(0)
+                            )
+                            if (maxFrames <= 0) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0L, 0)
+                            } else {
+                            AudioPcmMath.mixRange(
+                                stems = stems,
+                                dest = mixChunk,
+                                destStartFrame = framesFed,
+                                frameCount = maxFrames,
+                                channelCount = channelCount
+                            )
+                            val chunkBytes = maxFrames * bytesPerFrame
+                            pcmBytes.clear()
+                            pcmBytes.asShortBuffer().put(mixChunk, 0, maxFrames * channelCount)
+                            pcmBytes.limit(chunkBytes)
                             inBuf.put(pcmBytes)
-                            // bytes per second = sampleRate * channels * sizeof(short)
-                            val bytesPerSec = sampleRate * channelCount * 2L
                             val ptsUs = (inputBytesFed.toLong() * 1_000_000L) / bytesPerSec
                             codec.queueInputBuffer(inIdx, 0, chunkBytes, ptsUs, 0)
                             inputBytesFed += chunkBytes
-                            pcmBytes.limit(pcmBytes.capacity())
+                            }
                         }
                     }
                 }
@@ -252,7 +274,8 @@ class AudioTrackMuxer(
         runCatching { codec.release() }
         aacCodec = null
         aacStarted = false
-        mixedPcm = ShortArray(0)
+        stems = emptyList()
+        totalMixFrames = 0
         pendingPackets.clear()
         inputBytesFed = 0
     }
@@ -266,24 +289,28 @@ class AudioTrackMuxer(
         if (inIdx < 0) return
         val inBuf = codec.getInputBuffer(inIdx) ?: return
         inBuf.clear()
-        // Feed up to one buffer's worth of PCM bytes. We track the
-        // position so [muxAll] can resume feeding from this offset.
-        val pcmBytesAvailable = mixedPcm.size * 2
-        val chunkBytes = minOf(inBuf.capacity(), pcmBytesAvailable)
+        val bytesPerFrame = channelCount * 2
+        val maxFrames = minOf(
+            totalMixFrames,
+            MIX_CHUNK_FRAMES,
+            (inBuf.capacity() / bytesPerFrame).coerceAtLeast(0)
+        )
+        if (maxFrames <= 0) return
+        val mixChunk = ShortArray(maxFrames * channelCount)
+        AudioPcmMath.mixRange(
+            stems = stems,
+            dest = mixChunk,
+            destStartFrame = 0,
+            frameCount = maxFrames,
+            channelCount = channelCount
+        )
+        val chunkBytes = maxFrames * bytesPerFrame
         val temp = ByteBuffer.allocate(chunkBytes).order(ByteOrder.nativeOrder())
-        val sampleCount = chunkBytes / 2
-        for (i in 0 until sampleCount) {
-            temp.putShort(mixedPcm[i])
-        }
-        temp.flip()
+        temp.asShortBuffer().put(mixChunk)
+        temp.limit(chunkBytes)
         inBuf.put(temp)
-        val bytesPerSec = sampleRate * channelCount * 2L
-        val ptsUs = 0L
-        codec.queueInputBuffer(inIdx, 0, chunkBytes, ptsUs, 0)
+        codec.queueInputBuffer(inIdx, 0, chunkBytes, 0L, 0)
         inputBytesFed = chunkBytes
-        // silence unused
-        @Suppress("UNUSED_VARIABLE")
-        val _bps = bytesPerSec
     }
 
     private fun drainUntilFormatKnown(muxer: MediaMuxer, codec: MediaCodec) {
@@ -349,79 +376,38 @@ class AudioTrackMuxer(
         pendingPackets.add(AacPacket(copy, copiedInfo))
     }
 
-    private fun mixToPcm(clips: List<AudioMixClip>): ShortArray {
-        // Interleaved stereo: [L0,R0,L1,R1,…] — totalSamplesNeeded is frames.
-        val totalFramesNeeded = ((totalDurationMs * sampleRate) / 1000L)
-            .coerceAtLeast(0L)
-            .toInt()
-        if (totalFramesNeeded <= 0) return ShortArray(0)
-        val mix = ShortArray(totalFramesNeeded * channelCount)
-        var anyContribution = false
+    private fun decodeStems(clips: List<AudioMixClip>): List<AudioPcmMath.MixStem> {
+        val out = mutableListOf<AudioPcmMath.MixStem>()
         clips.forEach { clip ->
             if (clip.muted) return@forEach
             if (!clip.file.exists()) {
                 warnings.add("Audio ausente: ${clip.file.name}")
                 return@forEach
             }
-            val pcm = decodeClipToPcm(clip) // mono samples
-            if (pcm == null) {
+            val decoded = decodeClipToPcm(clip)
+            if (decoded == null) {
                 warnings.add("No se pudo decodificar: ${clip.file.name}")
                 return@forEach
             }
+            val pcm = AudioPcmMath.trim(
+                input = decoded,
+                sampleRate = sampleRate,
+                startOffsetMs = clip.startOffsetMs,
+                durationMs = clip.durationMs
+            )
             if (pcm.isEmpty()) return@forEach
-            val clipStartMs = (clip.startSlot * 1000L) / max(1, fps) + clip.startOffsetMs
-            val startFrame = ((clipStartMs * sampleRate) / 1000L).toInt().coerceAtLeast(0)
-            val fadeInFrames = ((clip.fadeInMs.coerceAtLeast(0L) * sampleRate) / 1000L)
-                .toInt()
-                .coerceAtLeast(0)
-            val fadeOutFrames = ((clip.fadeOutMs.coerceAtLeast(0L) * sampleRate) / 1000L)
-                .toInt()
-                .coerceAtLeast(0)
-
-            fun gainAt(localFrame: Int, totalLocal: Int): Float {
-                var g = clip.volume.coerceIn(0f, 1f)
-                // Sprint3 E-16: linear fade in/out envelopes.
-                if (fadeInFrames > 0 && localFrame < fadeInFrames) {
-                    g *= (localFrame + 1).toFloat() / fadeInFrames
-                }
-                if (fadeOutFrames > 0 && localFrame >= totalLocal - fadeOutFrames) {
-                    val remain = (totalLocal - localFrame).coerceAtLeast(0)
-                    g *= remain.toFloat() / fadeOutFrames
-                }
-                return g
-            }
-
-            if (clip.loop) {
-                var pos = startFrame
-                while (pos < totalFramesNeeded) {
-                    val chunk = minOf(pcm.size, totalFramesNeeded - pos)
-                    for (i in 0 until chunk) {
-                        val g = gainAt(i, pcm.size)
-                        val sample = (pcm[i] * g).toInt()
-                        val idx = (pos + i) * channelCount
-                        val mixedL = mix[idx].toInt() + sample
-                        val mixedR = mix[idx + 1].toInt() + sample
-                        mix[idx] = mixedL.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-                        mix[idx + 1] = mixedR.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-                    }
-                    pos += pcm.size
-                    anyContribution = true
-                }
-            } else {
-                val chunk = minOf(pcm.size, totalFramesNeeded - startFrame).coerceAtLeast(0)
-                for (i in 0 until chunk) {
-                    val g = gainAt(i, pcm.size)
-                    val sample = (pcm[i] * g).toInt()
-                    val idx = (startFrame + i) * channelCount
-                    val mixedL = mix[idx].toInt() + sample
-                    val mixedR = mix[idx + 1].toInt() + sample
-                    mix[idx] = mixedL.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-                    mix[idx + 1] = mixedR.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-                }
-                if (chunk > 0) anyContribution = true
-            }
+            out.add(
+                AudioPcmMath.MixStem(
+                    pcm = pcm,
+                    startFrame = AudioPcmMath.timelineStartFrame(clip.startSlot, fps, sampleRate),
+                    volume = clip.volume,
+                    loop = clip.loop,
+                    fadeInFrames = ((clip.fadeInMs.coerceAtLeast(0L) * sampleRate) / 1000L).toInt().coerceAtLeast(0),
+                    fadeOutFrames = ((clip.fadeOutMs.coerceAtLeast(0L) * sampleRate) / 1000L).toInt().coerceAtLeast(0)
+                )
+            )
         }
-        return if (anyContribution) mix else ShortArray(0)
+        return out
     }
 
     private fun decodeClipToPcm(clip: AudioMixClip): ShortArray? {
@@ -436,6 +422,8 @@ class AudioTrackMuxer(
             extractor.selectTrack(audioTrack)
             val format = extractor.getTrackFormat(audioTrack)
             val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
+            var channels = format.intOr(MediaFormat.KEY_CHANNEL_COUNT, 1).coerceAtLeast(1)
+            var srcRate = format.intOr(MediaFormat.KEY_SAMPLE_RATE, sampleRate).coerceAtLeast(1)
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
             codec.start()
@@ -445,32 +433,50 @@ class AudioTrackMuxer(
             var totalSamples = 0
             var inputDone = false
             var outputDone = false
-            while (!outputDone) {
+            var idleIterations = 0
+            val maxShorts = MAX_DECODE_SHORTS
+            while (!outputDone && idleIterations < MAX_DECODE_IDLE) {
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(TIMEOUT_US)
                     if (inIdx >= 0) {
-                        val inBuf = codec.getInputBuffer(inIdx) ?: continue
-                        val sampleSize = extractor.readSampleData(inBuf, 0)
-                        if (sampleSize < 0) {
+                        val inBuf = codec.getInputBuffer(inIdx)
+                        if (inBuf == null) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0L, 0)
+                        } else if (totalSamples >= maxShorts) {
                             codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
+                            warnings.add("Audio recortado al decodificar ${clip.file.name}")
                         } else {
-                            codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
-                            extractor.advance()
+                            val sampleSize = extractor.readSampleData(inBuf, 0)
+                            if (sampleSize < 0) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                                extractor.advance()
+                            }
                         }
                     }
                 }
                 when (val outIdx = codec.dequeueOutputBuffer(info, TIMEOUT_US)) {
-                    MediaCodec.INFO_TRY_AGAIN_LATER -> {}
-                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {}
+                    MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        idleIterations++
+                    }
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        idleIterations = 0
+                        val outFormat = codec.outputFormat
+                        channels = outFormat.intOr(MediaFormat.KEY_CHANNEL_COUNT, channels).coerceAtLeast(1)
+                        srcRate = outFormat.intOr(MediaFormat.KEY_SAMPLE_RATE, srcRate).coerceAtLeast(1)
+                    }
                     else -> if (outIdx >= 0) {
+                        idleIterations = 0
                         val outBuf = codec.getOutputBuffer(outIdx)
                         if (outBuf != null && info.size > 0) {
                             val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                            if (!isConfig) {
+                            if (!isConfig && totalSamples < maxShorts) {
                                 outBuf.position(info.offset)
                                 outBuf.limit(info.offset + info.size)
-                                val shortCount = info.size / 2
+                                val shortCount = minOf(info.size / 2, maxShorts - totalSamples)
                                 val shortArr = ShortArray(shortCount)
                                 outBuf.asShortBuffer().get(shortArr)
                                 chunks.add(shortArr)
@@ -490,7 +496,8 @@ class AudioTrackMuxer(
                 System.arraycopy(chunk, 0, out, pos, chunk.size)
                 pos += chunk.size
             }
-            out
+            val mono = AudioPcmMath.downmixToMono(out, channels)
+            AudioPcmMath.resample(mono, srcRate, sampleRate)
         } catch (e: Exception) {
             null
         } finally {
@@ -499,7 +506,15 @@ class AudioTrackMuxer(
         }
     }
 
+    private fun MediaFormat.intOr(key: String, fallback: Int): Int {
+        return if (containsKey(key)) runCatching { getInteger(key) }.getOrDefault(fallback) else fallback
+    }
+
     private companion object {
         const val TIMEOUT_US = 10_000L
+        const val MIX_CHUNK_FRAMES = 4_096
+        const val MAX_EXPORT_AUDIO_MS = 2L * 60L * 60L * 1_000L
+        const val MAX_DECODE_SHORTS = 250_000_000
+        const val MAX_DECODE_IDLE = 400
     }
 }

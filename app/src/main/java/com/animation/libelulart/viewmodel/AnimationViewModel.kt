@@ -106,6 +106,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -224,7 +225,9 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         buildPersistenceSnapshot = { persistenceCoordinator.buildPersistenceSnapshot() },
         saveProjectNow = { @Suppress("DEPRECATION") persistenceCoordinator.saveProjectNow() },
         refreshProjectList = { persistenceCoordinator.refreshProjectList() },
-        applyLoadedProject = { projectId, project -> persistenceCoordinator.applyLoadedProject(projectId, project) }
+        applyLoadedProject = { projectId, project -> persistenceCoordinator.applyLoadedProject(projectId, project) },
+        isEditorSessionActive = { persistenceCoordinator.hasActiveEditorSession },
+        onEditorSessionClosed = { persistenceCoordinator.hasActiveEditorSession = false }
     )
 
     private val sceneCoordinator: SceneCoordinator = SceneCoordinator(
@@ -286,6 +289,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     var currentProjectId: String
         get() = persistenceCoordinator.currentProjectId
         private set(value) { persistenceCoordinator.currentProjectId = value }
+    val isOpeningProject: Boolean get() = persistenceCoordinator.isOpeningProject
 
     var availableProjects: List<ProjectSummary>
         get() = persistenceCoordinator.availableProjects
@@ -328,6 +332,14 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     var isTimelineRippleMode: Boolean
         get() = timelineCoordinator.isTimelineRippleMode
         private set(value) { timelineCoordinator.isTimelineRippleMode = value }
+
+    /** When true, a tap on an empty marker-lane slot places a chapter marker. */
+    var isMarkerPlacementMode by mutableStateOf(false)
+        private set
+
+    fun toggleMarkerPlacementMode() {
+        isMarkerPlacementMode = !isMarkerPlacementMode
+    }
 
     var selectedBlockIds: Set<Long>
         get() = timelineCoordinator.selectedBlockIds
@@ -419,7 +431,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     /**
      * U-11: tracing reference image (editor-only overlay, never exported).
-     * [referenceImagePath] points to a copy under the project dir.
+     * Stored as a single project file + virtual "Referencia" layer (not in
+     * frame.layers, so it never ships in export).
      */
     var referenceImagePath by mutableStateOf<String?>(null)
         private set
@@ -431,6 +444,35 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     var referenceImageOnTop by mutableStateOf(false)
         private set
     var referenceImageFeedback by mutableStateOf<String?>(null)
+        private set
+    /** FLOATING window vs full CANVAS placement. */
+    var referenceDisplayMode by mutableStateOf(com.animation.libelulart.model.ReferenceDisplayMode.FLOATING)
+        private set
+    /** Virtual layer selected in the layers panel. */
+    var referenceLayerSelected by mutableStateOf(false)
+        private set
+    // Floating window layout (fractions of the editor canvas area, 0..1).
+    var referenceFloatLeftFrac by mutableFloatStateOf(0.56f)
+        private set
+    var referenceFloatTopFrac by mutableFloatStateOf(0.06f)
+        private set
+    var referenceFloatWidthFrac by mutableFloatStateOf(0.40f)
+        private set
+    var referenceFloatHeightFrac by mutableFloatStateOf(0.44f)
+        private set
+    // Content pan/zoom inside the floating window.
+    var referenceFloatZoom by mutableFloatStateOf(1f)
+        private set
+    var referenceFloatPanX by mutableFloatStateOf(0f)
+        private set
+    var referenceFloatPanY by mutableFloatStateOf(0f)
+        private set
+    // Canvas-mode transform (workspace coords relative to stage origin).
+    var referenceCanvasOffsetX by mutableFloatStateOf(0f)
+        private set
+    var referenceCanvasOffsetY by mutableFloatStateOf(0f)
+        private set
+    var referenceCanvasScale by mutableFloatStateOf(1f)
         private set
 
     // 19.15: previously the only `var` in the ViewModel exposed with a
@@ -609,27 +651,13 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     val alphaVideoCapability: AlphaVideoCapability get() = exportCoordinator.alphaVideoCapability
 
     init {
-        val loaded = projectRepository.loadLastOpenedProject()
-        if (loaded != null) {
-            val projectId = loaded.first
-            currentProjectId = projectId
-            project = loaded.second
-            blockPreviewVersions.clear()
-            ensureProjectScenesInitialized()
-            canvasWidth = project.canvasWidth
-            canvasHeight = project.canvasHeight
-            brushCoordinator.syncBrushFromProject(project)
-            initializeSceneSelection()
-            contentVersion++
-            refreshReferenceImageFromProject()
-
-            // Check dirty for last opened project at startup
-            autosaveCoordinator.checkForPendingRestore(projectId, project.name, isStartupRestore = true)
-            if (pendingRestoreProjectInfo == null) {
-                autosaveCoordinator.markProjectDirty(projectId)
-            }
-        } else {
+        val lastId = projectRepository.getLastOpenedProjectId()
+        if (lastId.isNullOrBlank()) {
             createNewProject(project.name)
+        } else {
+            // Keep only the id. Full rasters load when the user opens the editor,
+            // so Home is not blocked by the last project's decode.
+            currentProjectId = lastId
         }
         refreshProjectList()
         autosaveCoordinator.startPeriodicAutosave()
@@ -652,35 +680,6 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun cloneLayer(source: Layer, nameOverride: String = source.name): Layer {
-        source.sourceRef?.let { sourceRef ->
-            return Layer(
-                name = nameOverride,
-                opacity = source.opacity,
-                isVisible = source.isVisible,
-                isLocked = source.isLocked,
-                sourceRef = sourceRef,
-                blendMode = source.blendMode,
-                textContent = source.textContent,
-                filter = source.filter,
-                parentGroupId = source.parentGroupId,
-                isGroupFolder = source.isGroupFolder,
-                isGroupExpanded = source.isGroupExpanded
-            )
-        }
-        if (source.raster == null && (source.bitmap == null || source.bitmap?.isRecycled == true)) {
-            return Layer(
-                name = nameOverride,
-                opacity = source.opacity,
-                isVisible = source.isVisible,
-                isLocked = source.isLocked,
-                blendMode = source.blendMode,
-                textContent = source.textContent,
-                filter = source.filter,
-                parentGroupId = source.parentGroupId,
-                isGroupFolder = source.isGroupFolder,
-                isGroupExpanded = source.isGroupExpanded
-            )
-        }
         WorkspaceCompositor.ensureLayerRaster(source, project)
         val clone = Layer(
             name = nameOverride,
@@ -688,6 +687,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             opacity = source.opacity,
             isVisible = source.isVisible,
             isLocked = source.isLocked,
+            isAlphaLocked = source.isAlphaLocked,
             blendMode = source.blendMode,
             textContent = source.textContent,
             filter = source.filter,
@@ -713,7 +713,6 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /** Saves current frame bitmap as an undo snapshot before a new stroke. */
     /**
      * D-22: last completed pen/brush stroke as vector samples for re-edit.
      */
@@ -852,9 +851,33 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     // ===== Drawing Tool Operations =====
 
     fun selectTool(tool: DrawingTool) {
-        brushCoordinator.selectTool(tool)
-        canvasSelectionCoordinator.selectTool(tool)
+        // Text layers are not drawable: only transform / re-edit content.
+        val onTextLayer = getCurrentLayer()?.textContent != null
+        val previousTool = currentTool
+        val resolved = if (onTextLayer) {
+            when (tool) {
+                DrawingTool.TRANSFORM, DrawingTool.LASSO -> tool
+                else -> DrawingTool.TRANSFORM
+            }
+        } else {
+            tool
+        }
+        brushCoordinator.selectTool(resolved)
+        canvasSelectionCoordinator.selectTool(resolved)
+        // Only lift when *entering* Transform on a text layer — re-clicking
+        // Transform must not re-lift (that cleared the float and jumped left).
+        // Also skip while the text editor is open (avoids dialog/menu flicker).
+        if (onTextLayer &&
+            !showTextLayerDialog &&
+            resolved == DrawingTool.TRANSFORM &&
+            previousTool != DrawingTool.TRANSFORM
+        ) {
+            textSelectionLiftNonce++
+        }
     }
+
+    /** True when the active layer is an editable text layer (no paint/erase). */
+    fun isCurrentLayerText(): Boolean = getCurrentLayer()?.textContent != null
 
     fun showCanvasSelectionPanel() = canvasSelectionCoordinator.showCanvasSelectionPanel()
 
@@ -967,7 +990,6 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         brushCoordinator.setFillStyle(style)
     fun setGradientColorEnd(color: Int) = brushCoordinator.setGradientColorEnd(color)
     fun setStrokeBlendMode(mode: LayerBlendMode) = brushCoordinator.setStrokeBlendMode(mode)
-    fun updateSmudgeStrength(value: Float) = brushCoordinator.updateSmudgeStrength(value)
     fun createPaintForCurrentTool(): Paint = brushCoordinator.createPaintForCurrentTool()
 
     // ===== Frame Operations =====
@@ -2147,43 +2169,6 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         setBlockLabelColor(blockId, palette[(idx + 1) % palette.size])
     }
 
-    /**
-     * Sprint2 T-10: clipboard for block attributes (name, label color, duration).
-     * Does not copy layer rasters — only timeline metadata.
-     */
-    data class BlockAttributeClipboard(
-        val name: String,
-        val labelColor: Int,
-        val durationMultiplier: Float
-    )
-
-    private var blockAttributeClipboard: BlockAttributeClipboard? = null
-
-    val hasBlockAttributeClipboard: Boolean
-        get() = blockAttributeClipboard != null
-
-    fun copyBlockAttributes(blockId: Long? = currentBlockId): Boolean {
-        val block = getBlocks().firstOrNull { it.id == blockId } ?: return false
-        blockAttributeClipboard = BlockAttributeClipboard(
-            name = block.name,
-            labelColor = block.labelColor,
-            durationMultiplier = block.frame.durationMultiplier
-        )
-        return true
-    }
-
-    fun pasteBlockAttributes(blockId: Long? = currentBlockId): Boolean {
-        val clip = blockAttributeClipboard ?: return false
-        val block = getBlocks().firstOrNull { it.id == blockId } ?: return false
-        block.name = clip.name
-        block.labelColor = clip.labelColor
-        block.frame.durationMultiplier = clip.durationMultiplier.coerceAtLeast(1f)
-        timelineDataVersion++
-        timelineVersion++
-        scheduleAutosave()
-        return true
-    }
-
     /** Add a chapter marker at the current playhead (or [timeSlot]). */
     fun addMarkerAtPlayhead(timeSlot: Int = currentFrameIndex, name: String = "") {
         val scene = getCurrentScene() ?: return
@@ -2191,6 +2176,19 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val existing = scene.markers.firstOrNull { it.timeSlot == slot }
         if (existing != null) return
         addMarker(timeSlot = slot, name = name.ifBlank { "Marcador ${slot + 1}" })
+    }
+
+    /**
+     * Places a marker at [timeSlot] only while [isMarkerPlacementMode] is on.
+     * Returns false when the mode is off or the slot already has a marker.
+     */
+    fun tryPlaceMarkerAtSlot(timeSlot: Int, name: String = ""): Boolean {
+        if (!isMarkerPlacementMode) return false
+        val scene = getCurrentScene() ?: return false
+        val slot = timeSlot.coerceAtLeast(0)
+        if (scene.markers.any { it.timeSlot == slot }) return false
+        addMarker(timeSlot = slot, name = name.ifBlank { "Marcador ${slot + 1}" })
+        return true
     }
 
     private fun timelineHorizontalOverscanColumns(detailMode: TimelineDetailMode): Int {
@@ -2635,7 +2633,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             sceneId = scene.id,
             blockId = block.id,
             layerId = layer.id,
-            snapshot = raster.deepCopy()
+            snapshot = raster.deepCopy(),
+            textContent = layer.textContent
         )
     }
 
@@ -2646,7 +2645,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             sceneId = target.scene.id,
             blockId = target.block.id,
             layerId = target.layer.id,
-            snapshot = raster
+            snapshot = raster,
+            textContent = target.layer.textContent
         )
     }
 
@@ -2682,6 +2682,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         // undo/redo traversals. A fresh deep-copy is now installed in
         // the active layer; the history stack keeps its private copy.
         target.layer.raster = entry.snapshot.deepCopy()
+        target.layer.textContent = entry.textContent
         target.layer.sourceRef = null
         WorkspaceCompositor.refreshLayerStageCache(target.layer, project)
         if (layerHasStoredContent(target.layer) != hadStoredContentBefore) {
@@ -2824,10 +2825,15 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     fun selectLayer(index: Int) {
         val frame = getCurrentFrame() ?: return
         if (index !in frame.layers.indices) return
+        deselectReferenceLayer()
         currentLayerIndex = index
         rememberCurrentFrameLayerSelection(frame, index)
         timelineVersion++
         frameVersion++
+        // Text layers are meant to be repositioned with transform handles.
+        if (frame.layers[index].textContent != null) {
+            requestTextSelectionLift()
+        }
     }
 
     fun selectBlock(blockId: Long) {
@@ -3792,12 +3798,36 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     var showTextLayerDialog: Boolean by mutableStateOf(false)
         private set
 
+    /**
+     * Non-zero when DrawingCanvas should lift the active text layer pixels into
+     * the floating selection (move / scale / stretch handles).
+     */
+    var textSelectionLiftNonce by mutableIntStateOf(0)
+        private set
+
     fun openTextLayerDialog() {
         showTextLayerDialog = true
     }
 
     fun dismissTextLayerDialog() {
         showTextLayerDialog = false
+        // Re-float after editor closes so handles stay available without a second tap.
+        if (getCurrentLayer()?.textContent != null) {
+            brushCoordinator.selectTool(DrawingTool.TRANSFORM)
+            canvasSelectionCoordinator.selectTool(DrawingTool.TRANSFORM)
+            textSelectionLiftNonce++
+        }
+    }
+
+    /** Ask the canvas to re-lift the current layer into a transformable selection. */
+    fun requestTextSelectionLift() {
+        if (getCurrentLayer()?.textContent == null) return
+        // Avoid stamp/re-lift churn while the editor dialog is open (prevents flicker).
+        if (showTextLayerDialog) return
+        // Set tool without re-entering this method (selectTool may bump the nonce).
+        brushCoordinator.selectTool(DrawingTool.TRANSFORM)
+        canvasSelectionCoordinator.selectTool(DrawingTool.TRANSFORM)
+        textSelectionLiftNonce++
     }
 
     /**
@@ -3806,9 +3836,10 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
      */
     fun addTextLayer(initial: TextLayerContent = TextLayerContent(text = "Texto")) {
         val frame = getCurrentFrame() ?: return
+        val safe = initial.copy(text = initial.text.ifBlank { "Texto" })
         val newLayer = createEmptyLayer(name = "Texto")
-        newLayer.textContent = initial
-        bakeTextLayer(newLayer)
+        newLayer.textContent = safe
+        bakeTextLayer(newLayer, preservePlacement = false)
         val insertIndex = (currentLayerIndex + 1).coerceIn(0, frame.layers.size)
         frame.layers.add(insertIndex, newLayer)
         currentLayerIndex = insertIndex.coerceAtMost(frame.layers.lastIndex.coerceAtLeast(0))
@@ -3818,44 +3849,216 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         frameVersion++
         contentVersion++
         scheduleAutosave()
+        // Immediately float the text so the user can drag / scale handles.
+        requestTextSelectionLift()
     }
 
     /**
-     * Replaces the active layer's [textContent] and re-bakes its raster.
-     * Safe to call on non-text layers (it converts them).
+     * Replaces the active text layer's [textContent] and re-bakes its raster.
+     * If the active layer is not a text layer, creates a new text layer instead
+     * of wiping drawing content.
      */
     fun updateCurrentTextLayerContent(content: TextLayerContent) {
-        val layer = getCurrentLayer() ?: return
-        layer.textContent = content
-        bakeTextLayer(layer)
+        val layer = getCurrentLayer()
+        val safe = content.copy(text = content.text.ifBlank { "Texto" })
+        if (layer == null || layer.textContent == null) {
+            addTextLayer(safe)
+            return
+        }
+        pushUndoSnapshot()
+        layer.textContent = safe
+        if (layer.name.isBlank() || layer.name == "Drawing") {
+            layer.name = "Texto"
+        }
+        bakeTextLayer(layer, preservePlacement = true)
         markBlockVisualChanged(currentBlockId)
         contentVersion++
         scheduleAutosave()
+        // Lift is requested when the dialog dismisses (or immediately if no dialog).
+        if (!showTextLayerDialog) {
+            requestTextSelectionLift()
+        }
     }
 
     /**
-     * Bakes the [layer]'s [textContent] into its raster bitmap using
+     * Bakes the [layer]'s [textContent] into its workspace raster using
      * [TextLayerRenderer]. No-op when [Layer.textContent] is null.
      *
-     * Uses [WorkspaceCompositor] to populate the raster so the rest of the
-     * paint/blend/export pipeline is untouched.
+     * Places the natural-sized text bitmap onto the stage without stretching
+     * it to full canvas size. When [preservePlacement] is true, re-centers on
+     * the previous opaque bounds so re-edits don't jump back to stage center.
+     * [placementCenter] overrides placement (workspace coords).
+     * [rotationDeg] rotates the bake around the placement center.
      */
-    fun bakeTextLayer(layer: Layer) {
+    fun bakeTextLayer(
+        layer: Layer,
+        preservePlacement: Boolean = true,
+        placementCenter: Pair<Float, Float>? = null,
+        rotationDeg: Float = 0f
+    ) {
         val content = layer.textContent ?: return
+        val appContext = getApplication<Application>().applicationContext
         val typeface = TextLayerRenderer.resolveTypeface(
             content = content,
-            context = getApplication<Application>().applicationContext,
+            context = appContext,
             projectDir = currentProjectDirectory()
         )
+        // Wrap long lines roughly at stage width so text stays readable.
+        val wrapWidth = project.canvasWidth.coerceIn(64, 4096)
         val bitmap = TextLayerRenderer.render(
             content = content,
             typeface = typeface,
-            projectDir = currentProjectDirectory()
+            context = appContext,
+            projectDir = currentProjectDirectory(),
+            maxCanvasWidth = wrapWidth
         )
-        layer.bitmap?.takeIf { !it.isRecycled }?.recycle()
-        layer.bitmap = bitmap
+
+        // Capture previous placement center before recycling the old raster.
+        val prevCenter = placementCenter ?: if (preservePlacement) {
+            layer.raster?.let { findOpaqueBoundsCenter(it) }
+        } else {
+            null
+        }
+
+        val raster = TiledLayerRaster(
+            width = project.workspaceWidth.coerceAtLeast(1),
+            height = project.workspaceHeight.coerceAtLeast(1)
+        )
+        val centerX: Float
+        val centerY: Float
+        if (prevCenter != null) {
+            centerX = prevCenter.first
+            centerY = prevCenter.second
+        } else {
+            centerX = project.stageLeft + project.canvasWidth * 0.5f
+            centerY = project.stageTop + project.canvasHeight * 0.5f
+        }
+        val rot = rotationDeg + content.rotationDeg
+        if (abs(rot) < 0.05f) {
+            val left = centerX - bitmap.width * 0.5f
+            val top = centerY - bitmap.height * 0.5f
+            raster.drawBitmapAt(bitmap, left, top)
+        } else {
+            val matrix = android.graphics.Matrix().apply {
+                postTranslate(-bitmap.width * 0.5f, -bitmap.height * 0.5f)
+                postRotate(rot)
+                postTranslate(centerX, centerY)
+            }
+            raster.drawBitmapTransformed(bitmap, matrix)
+        }
+        if (!bitmap.isRecycled) bitmap.recycle()
+
+        layer.raster?.recycle()
+        layer.raster = raster
         layer.sourceRef = null
+        layer.bitmap?.takeIf { !it.isRecycled }?.recycle()
+        layer.bitmap = null
         WorkspaceCompositor.refreshLayerStageCache(layer, project)
+        frameVersion++
+    }
+
+    /**
+     * Commit a floating text selection as a crisp re-bake: updates [sizeSp]
+     * and/or [TextLayerContent.scaleX]/[TextLayerContent.scaleY] from the
+     * selection scale, then places the new glyph block at [center].
+     *
+     * Uniform scale folds into [sizeSp]; non-uniform stretch accumulates into
+     * scaleX/scaleY so glyphs are re-rasterized (quality preserved).
+     *
+     * @param reLift after bake, float again for continued editing (scale/rotate).
+     *   Pure moves should pass false and stamp the bitmap matrix instead.
+     */
+    fun commitTextSelectionTransform(
+        centerX: Float,
+        centerY: Float,
+        scaleXPercent: Float,
+        scaleYPercent: Float = scaleXPercent,
+        rotationDeg: Float = 0f,
+        reLift: Boolean = true
+    ) {
+        val layer = getCurrentLayer() ?: return
+        val content = layer.textContent ?: return
+        pushUndoSnapshot()
+        val sx = (scaleXPercent / 100f).coerceIn(0.05f, 8f)
+        val sy = (scaleYPercent / 100f).coerceIn(0.05f, 8f)
+        val nearIdentity = abs(sx - 1f) < 0.03f && abs(sy - 1f) < 0.03f
+        val nearUniform = abs(sx - sy) < 0.03f
+        val nextRotation = if (abs(rotationDeg) < 0.5f) {
+            content.rotationDeg
+        } else {
+            normalizeTextRotationDeg(content.rotationDeg + rotationDeg)
+        }
+        layer.textContent = when {
+            nearIdentity -> content.copy(rotationDeg = nextRotation)
+            nearUniform -> {
+                // Uniform: fold into sizeSp and keep prior aspect stretch.
+                content.copy(
+                    sizeSp = (content.sizeSp * sx).coerceIn(8f, 200f),
+                    rotationDeg = nextRotation
+                )
+            }
+            else -> {
+                // Non-uniform deform: re-bake with accumulated stretch factors.
+                content.copy(
+                    scaleX = (content.scaleX * sx).coerceIn(0.05f, 8f),
+                    scaleY = (content.scaleY * sy).coerceIn(0.05f, 8f),
+                    rotationDeg = nextRotation
+                )
+            }
+        }
+        bakeTextLayer(
+            layer = layer,
+            preservePlacement = false,
+            placementCenter = centerX to centerY,
+            rotationDeg = 0f
+        )
+        markBlockVisualChanged(currentBlockId)
+        contentVersion++
+        scheduleAutosave()
+        if (reLift && !showTextLayerDialog) {
+            requestTextSelectionLift()
+        }
+    }
+
+    private fun normalizeTextRotationDeg(degrees: Float): Float {
+        var d = degrees % 360f
+        if (d > 180f) d -= 360f
+        if (d <= -180f) d += 360f
+        return d
+    }
+
+    /** Center of opaque pixels in workspace space, or null if empty. */
+    private fun findOpaqueBoundsCenter(raster: TiledLayerRaster): Pair<Float, Float>? {
+        var minX = Int.MAX_VALUE
+        var minY = Int.MAX_VALUE
+        var maxX = Int.MIN_VALUE
+        var maxY = Int.MIN_VALUE
+        var found = false
+        raster.forEachTile { coord, bitmap ->
+            if (bitmap.isRecycled) return@forEachTile
+            val tileLeft = coord.column * raster.tileSize
+            val tileTop = coord.row * raster.tileSize
+            val w = bitmap.width
+            val h = bitmap.height
+            val pixels = IntArray(w * h)
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            for (y in 0 until h) {
+                val row = y * w
+                for (x in 0 until w) {
+                    if (((pixels[row + x] ushr 24) and 0xFF) > 10) {
+                        found = true
+                        val gx = tileLeft + x
+                        val gy = tileTop + y
+                        if (gx < minX) minX = gx
+                        if (gy < minY) minY = gy
+                        if (gx > maxX) maxX = gx
+                        if (gy > maxY) maxY = gy
+                    }
+                }
+            }
+        }
+        if (!found) return null
+        return (minX + maxX + 1) * 0.5f to (minY + maxY + 1) * 0.5f
     }
 
     /**
@@ -3872,18 +4075,52 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         return File(dir, REFERENCE_OVERLAY_FILE_NAME)
     }
 
-    /** U-11: reload path after project open; enables only when a file exists. */
+    /** U-11: reload path + persisted overlay after project open. */
     fun refreshReferenceImageFromProject() {
         val file = referenceOverlayFile()
         if (file != null && file.isFile && file.length() > 0L) {
             referenceImagePath = file.absolutePath
-            if (!referenceImageEnabled) {
-                // Keep disabled until user turns it on; still expose path for panel.
-            }
+            applyReferenceOverlayFromProject()
         } else {
-            referenceImagePath = null
-            referenceImageEnabled = false
+            wipeReferenceImageState(deleteFile = false)
         }
+    }
+
+    private fun applyReferenceOverlayFromProject() {
+        val state = project.referenceOverlay
+        referenceImageEnabled = state.enabled
+        referenceImageOpacity = state.opacity.coerceIn(0.05f, 1f)
+        referenceImageOnTop = state.onTop
+        referenceDisplayMode = state.displayMode
+        referenceFloatLeftFrac = state.floatLeftFrac
+        referenceFloatTopFrac = state.floatTopFrac
+        referenceFloatWidthFrac = state.floatWidthFrac
+        referenceFloatHeightFrac = state.floatHeightFrac
+        referenceFloatZoom = state.floatZoom
+        referenceFloatPanX = state.floatPanX
+        referenceFloatPanY = state.floatPanY
+        referenceCanvasOffsetX = state.canvasOffsetX
+        referenceCanvasOffsetY = state.canvasOffsetY
+        referenceCanvasScale = state.canvasScale
+    }
+
+    private fun persistReferenceOverlayToProject(schedule: Boolean = true) {
+        val state = project.referenceOverlay
+        state.enabled = referenceImageEnabled
+        state.opacity = referenceImageOpacity
+        state.onTop = referenceImageOnTop
+        state.displayMode = referenceDisplayMode
+        state.floatLeftFrac = referenceFloatLeftFrac
+        state.floatTopFrac = referenceFloatTopFrac
+        state.floatWidthFrac = referenceFloatWidthFrac
+        state.floatHeightFrac = referenceFloatHeightFrac
+        state.floatZoom = referenceFloatZoom
+        state.floatPanX = referenceFloatPanX
+        state.floatPanY = referenceFloatPanY
+        state.canvasOffsetX = referenceCanvasOffsetX
+        state.canvasOffsetY = referenceCanvasOffsetY
+        state.canvasScale = referenceCanvasScale
+        if (schedule) scheduleAutosave()
     }
 
     fun importReferenceImage(uri: Uri) {
@@ -3896,6 +4133,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         val target = File(projectDir, REFERENCE_OVERLAY_FILE_NAME)
         val ok = runCatching {
             projectDir.mkdirs()
+            // Replace any previous reference file completely.
+            if (target.exists()) target.delete()
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(target).use { output -> input.copyTo(output) }
             } ?: error("No se pudo abrir la imagen")
@@ -3912,18 +4151,57 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             false
         }
         if (!ok) return
+        // Single dedicated reference "layer" — reset transforms for the new image.
         referenceImagePath = target.absolutePath
         referenceImageEnabled = true
-        referenceImageFeedback = "Referencia importada"
-        scheduleAutosave()
+        referenceLayerSelected = true
+        referenceDisplayMode = com.animation.libelulart.model.ReferenceDisplayMode.FLOATING
+        resetReferenceTransforms()
+        persistReferenceOverlayToProject()
+        referenceImageFeedback = "Capa Referencia lista"
     }
 
+    /**
+     * Removes the reference from disk, memory, UI layer entry, and both
+     * display modes. Call when the user deletes the virtual reference layer.
+     */
     fun clearReferenceImage() {
-        val file = referenceOverlayFile()
-        runCatching { file?.delete() }
+        wipeReferenceImageState(deleteFile = true)
+        referenceImageFeedback = "Referencia eliminada de todas partes"
+    }
+
+    private fun wipeReferenceImageState(deleteFile: Boolean) {
+        if (deleteFile) {
+            runCatching { referenceOverlayFile()?.delete() }
+            // Also purge common alternate names / leftovers.
+            currentProjectDirectory()?.listFiles()?.forEach { f ->
+                val n = f.name.lowercase()
+                if (n.startsWith("reference_overlay") || n == "reference.jpg" || n == "reference.png") {
+                    runCatching { f.delete() }
+                }
+            }
+        }
         referenceImagePath = null
         referenceImageEnabled = false
-        referenceImageFeedback = "Referencia eliminada"
+        referenceLayerSelected = false
+        referenceImageOnTop = false
+        referenceImageOpacity = 0.45f
+        referenceDisplayMode = com.animation.libelulart.model.ReferenceDisplayMode.FLOATING
+        resetReferenceTransforms()
+        persistReferenceOverlayToProject(schedule = deleteFile)
+    }
+
+    private fun resetReferenceTransforms() {
+        referenceFloatLeftFrac = 0.56f
+        referenceFloatTopFrac = 0.06f
+        referenceFloatWidthFrac = 0.40f
+        referenceFloatHeightFrac = 0.44f
+        referenceFloatZoom = 1f
+        referenceFloatPanX = 0f
+        referenceFloatPanY = 0f
+        referenceCanvasOffsetX = 0f
+        referenceCanvasOffsetY = 0f
+        referenceCanvasScale = 1f
     }
 
     fun updateReferenceImageEnabled(enabled: Boolean) {
@@ -3932,6 +4210,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         referenceImageEnabled = enabled
+        persistReferenceOverlayToProject()
     }
 
     fun toggleReferenceImageEnabled() {
@@ -3940,15 +4219,72 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun updateReferenceImageOpacity(opacity: Float) {
         referenceImageOpacity = opacity.coerceIn(0.05f, 1f)
+        persistReferenceOverlayToProject()
     }
 
     fun updateReferenceImageOnTop(onTop: Boolean) {
         referenceImageOnTop = onTop
+        persistReferenceOverlayToProject()
+    }
+
+    fun updateReferenceDisplayMode(mode: com.animation.libelulart.model.ReferenceDisplayMode) {
+        if (referenceImagePath.isNullOrBlank()) {
+            referenceImageFeedback = "Importa una referencia primero"
+            return
+        }
+        referenceDisplayMode = mode
+        referenceImageEnabled = true
+        if (mode == com.animation.libelulart.model.ReferenceDisplayMode.CANVAS) {
+            referenceLayerSelected = true
+        }
+        persistReferenceOverlayToProject()
+    }
+
+    fun selectReferenceLayer() {
+        if (referenceImagePath.isNullOrBlank()) return
+        referenceLayerSelected = true
+        referenceImageEnabled = true
+        // Deselect drawing-layer focus index is soft — keep last drawing layer.
+    }
+
+    fun deselectReferenceLayer() {
+        referenceLayerSelected = false
+    }
+
+    fun updateReferenceFloatLayout(
+        leftFrac: Float,
+        topFrac: Float,
+        widthFrac: Float,
+        heightFrac: Float
+    ) {
+        referenceFloatLeftFrac = leftFrac.coerceIn(0f, 0.85f)
+        referenceFloatTopFrac = topFrac.coerceIn(0f, 0.85f)
+        referenceFloatWidthFrac = widthFrac.coerceIn(0.18f, 0.92f)
+        referenceFloatHeightFrac = heightFrac.coerceIn(0.16f, 0.90f)
+        persistReferenceOverlayToProject()
+    }
+
+    fun updateReferenceFloatContent(zoom: Float, panX: Float, panY: Float) {
+        referenceFloatZoom = zoom.coerceIn(0.5f, 8f)
+        referenceFloatPanX = panX
+        referenceFloatPanY = panY
+        persistReferenceOverlayToProject()
+    }
+
+    fun updateReferenceCanvasTransform(offsetX: Float, offsetY: Float, scale: Float) {
+        referenceCanvasOffsetX = offsetX
+        referenceCanvasOffsetY = offsetY
+        referenceCanvasScale = scale.coerceIn(0.1f, 8f)
+        persistReferenceOverlayToProject()
     }
 
     fun clearReferenceImageFeedback() {
         referenceImageFeedback = null
     }
+
+    /** True when the project has a reference file (virtual layer exists). */
+    val hasReferenceLayer: Boolean
+        get() = !referenceImagePath.isNullOrBlank()
 
     /**
      * Copies a custom font (`[.ttf]`/`[.otf]`) pointed by [uri] into the
@@ -4014,21 +4350,24 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun mergeCurrentLayerDown() {
         val frame = getCurrentFrame() ?: return
-        if (frame.layers.size < 2 || currentLayerIndex <= 0) return
+        val index = currentLayerIndex
+        if (frame.layers.size < 2 || index <= 0 || index !in frame.layers.indices) return
 
-        val topLayer = frame.layers[currentLayerIndex]
-        val bottomLayer = frame.layers[currentLayerIndex - 1]
+        val topLayer = frame.layers[index]
+        val bottomLayer = frame.layers[index - 1]
         WorkspaceCompositor.ensureLayerRaster(bottomLayer, project)
         WorkspaceCompositor.ensureLayerRaster(topLayer, project)
-        if (bottomLayer.raster != null && topLayer.raster != null) {
-            mergeRasterOnto(bottomLayer.raster!!, topLayer.raster!!, topLayer.opacity)
+        val bottomRaster = bottomLayer.raster
+        val topRaster = topLayer.raster
+        if (bottomRaster != null && topRaster != null) {
+            mergeRasterOnto(bottomRaster, topRaster, topLayer.opacity)
         }
         bottomLayer.sourceRef = null
         WorkspaceCompositor.refreshLayerStageCache(bottomLayer, project)
         bottomLayer.opacity = 1f
         topLayer.bitmap?.takeIf { !it.isRecycled }?.recycle()
         topLayer.raster?.recycle()
-        frame.layers.removeAt(currentLayerIndex)
+        frame.layers.removeAt(index)
         currentLayerIndex = (currentLayerIndex - 1).coerceAtLeast(0)
         rememberCurrentFrameLayerSelection(frame, currentLayerIndex)
         markBlockVisualChanged(currentBlockId)
@@ -4047,6 +4386,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         projectHeight: Int = 1080,
         canvasColor: Int = DEFAULT_CANVAS_COLOR
     ): Unit {
+        if (isExporting) exportCoordinator.cancelExport()
         persistenceCoordinator.createNewProject(name, fps, projectWidth, projectHeight, canvasColor)
         audioCoordinator.onProjectLoaded(persistenceCoordinator.currentProjectId)
         refreshReferenceImageFromProject()
@@ -4129,6 +4469,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         autosaveCoordinator.restoreAutosaveHistorySlot(slot)
 
     fun loadProject(projectId: String): Boolean {
+        if (isExporting) exportCoordinator.cancelExport()
         val loaded = persistenceCoordinator.loadProject(projectId)
         if (loaded) {
             audioCoordinator.onProjectLoaded(projectId)
@@ -4140,12 +4481,15 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     fun loadProjectAsync(
         projectId: String,
         onCompleted: ((Boolean) -> Unit)? = null
-    ): Unit = persistenceCoordinator.loadProjectAsync(projectId) { success ->
-        if (success) {
-            audioCoordinator.onProjectLoaded(projectId)
-            refreshReferenceImageFromProject()
+    ) {
+        if (isExporting) exportCoordinator.cancelExport()
+        persistenceCoordinator.loadProjectAsync(projectId) { success ->
+            if (success) {
+                audioCoordinator.onProjectLoaded(projectId)
+                refreshReferenceImageFromProject()
+            }
+            onCompleted?.invoke(success)
         }
-        onCompleted?.invoke(success)
     }
 
     private fun applyLoadedProject(projectId: String, loadedProject: AnimationProject): Boolean =
@@ -4153,6 +4497,14 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun requestAutosave() {
         autosaveCoordinator.scheduleAutosave()
+    }
+
+    /**
+     * Flush a live editor autosave when the activity backgrounds so a
+     * process kill does not wait on the 5s debounce.
+     */
+    fun persistForBackground() {
+        autosaveCoordinator.flushAutosaveNow()
     }
 
     private fun selectFrameInternal(index: Int, scrubbing: Boolean) {
@@ -4171,16 +4523,16 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
             } ?: run {
                 currentLayerIndex = 0
             }
-            frameVersion++
-            timelineVersion++
-        } else if (scrubbing) {
-            // Same integer frame but fractional playhead moved — bump so
-            // camera preview re-samples between keyframes in real time.
-            timelineVersion++
+            if (!scrubbing) {
+                frameVersion++
+                timelineVersion++
+            }
         }
         currentSubFrameIndex = 0
         if (scrubbing) {
-            audioCoordinator.onScrubbedFrame(index)
+            audioCoordinator.onScrubbedSlot(
+                timelineScrubSession?.scrubSlot ?: index.toFloat()
+            )
         } else {
             if (isPlaying) {
                 audioCoordinator.onFrameStepped(index)
@@ -4188,6 +4540,7 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
                 audioCoordinator.pauseAllPlayers()
             }
             timelineScrubSession = null
+            frameVersion++
             timelineVersion++
         }
     }
@@ -4245,8 +4598,8 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         autosaveCoordinator.exitProjectCleanlyAsync()
     }
 
-    fun restoreProjectAutosave(projectId: String) {
-        autosaveCoordinator.restoreProjectAutosave(projectId)
+    fun restoreProjectAutosave(projectId: String, onDone: ((Boolean) -> Unit)? = null) {
+        autosaveCoordinator.restoreProjectAutosave(projectId, onDone)
     }
 
     fun discardProjectAutosave(projectId: String) {
@@ -4272,20 +4625,20 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
     fun deleteCurrentLayer() {
         val frame = getCurrentFrame() ?: return
         if (frame.layers.size <= 1) return
-        val removed = frame.layers.getOrNull(currentLayerIndex)
-        removed?.let { layer ->
-            // Sprint4 U-5: deleting a folder ungroups children (keeps them).
-            if (layer.isGroupFolder) {
-                frame.layers.forEach { child ->
-                    if (child.parentGroupId == layer.id) {
-                        child.parentGroupId = null
-                    }
+        val index = currentLayerIndex
+        if (index !in frame.layers.indices) return
+        val removed = frame.layers[index]
+        // Sprint4 U-5: deleting a folder ungroups children (keeps them).
+        if (removed.isGroupFolder) {
+            frame.layers.forEach { child ->
+                if (child.parentGroupId == removed.id) {
+                    child.parentGroupId = null
                 }
             }
-            layer.bitmap?.takeIf { !it.isRecycled }?.recycle()
-            layer.raster?.recycle()
         }
-        frame.layers.removeAt(currentLayerIndex)
+        removed.bitmap?.takeIf { !it.isRecycled }?.recycle()
+        removed.raster?.recycle()
+        frame.layers.removeAt(index)
         currentLayerIndex = currentLayerIndex.coerceAtMost((getCurrentFrame()?.layers?.lastIndex ?: 0).coerceAtLeast(0))
         rememberCurrentFrameLayerSelection(frame, currentLayerIndex)
         markBlockVisualChanged(currentBlockId)
@@ -4373,12 +4726,14 @@ class AnimationViewModel(application: Application) : AndroidViewModel(applicatio
         playbackCoordinator.stopPlayback()
         audioCoordinator.release()
         autosaveCoordinator.cancel()
+        // Home-only sessions remember lastOpened id but never hydrated
+        // rasters — persist is a no-op until create/load this process.
         exitProjectCleanly()
         canvasSelectionCoordinator.clearClipboard()
         recycleProjectBitmaps()
     }
 
-    private companion object {
+    companion object {
         const val AUTOSAVE_DELAY_MS = 1500L
         const val BRUSH_PRESET_FEEDBACK_DURATION_MS = 2400L
         const val TIMELINE_EXTRA_COLUMNS = 6

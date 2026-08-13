@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.animation.libelulart.model.AudioClip
 import com.animation.libelulart.model.Scene
+import com.animation.libelulart.model.TimelineBlock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -220,6 +221,36 @@ class AudioClipTest {
         assertEquals(3_000L, dupClip.durationMs)
         // The id must be regenerated to avoid id collisions during playback
         assertFalse(dupClip.id == 500L)
+    }
+
+    @Test
+    fun duplicateScene_remapsAudioBlockClipIds() {
+        val scene = viewModel.getCurrentScene() ?: error("Active scene missing")
+        val clip = AudioClip(
+            id = 700L,
+            name = "Linked",
+            fileName = "linked.mp3",
+            startSlot = 0,
+            durationMs = 1_000L
+        )
+        scene.audioClips.add(clip)
+        scene.blocks.add(
+            TimelineBlock(
+                name = "Audio",
+                timeIndex = 4,
+                isAudio = true,
+                audioClipId = 700L,
+                labelColor = 0xFFE53935.toInt()
+            )
+        )
+
+        viewModel.duplicateScene(scene.id)
+        val duplicate = viewModel.getScenes().last()
+        val dupClip = duplicate.audioClips.single()
+        val dupBlock = duplicate.blocks.first { it.isAudio }
+        assertTrue(dupClip.id != 700L)
+        assertEquals(dupClip.id, dupBlock.audioClipId)
+        assertEquals(0xFFE53935.toInt(), dupBlock.labelColor)
     }
 
     @Test

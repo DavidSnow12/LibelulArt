@@ -7,7 +7,8 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
 import java.io.ByteArrayOutputStream
-import java.io.OutputStream
+import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.roundToInt
@@ -25,9 +26,18 @@ class WebpExporter(
 ) {
 
     fun export(request: ExportRequest, frames: List<Bitmap>): ExportResult {
+        return export(request, bitmapListAsFrameProvider(frames), ownsFrames = false)
+    }
+
+    fun export(
+        request: ExportRequest,
+        provider: ExportFrameProvider,
+        ownsFrames: Boolean = true,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ): ExportResult {
         val destination = request.destination as? ExportDestination.Document
             ?: return ExportResult(success = false, errorMessage = "WebP requiere un archivo de destino")
-        if (frames.isEmpty()) {
+        if (provider.frameCount <= 0) {
             return ExportResult(success = false, errorMessage = "No hay frames para exportar")
         }
 
@@ -49,30 +59,42 @@ class WebpExporter(
             val delayMs = (1_000L / request.fps.coerceAtLeast(1)).coerceIn(10L, 1000L).toInt()
             val loop = request.gifLoopCount.coerceAtLeast(0)
             val useAlpha = request.backgroundMode == ExportBackgroundMode.TRANSPARENT
-
-            val framePayloads = ArrayList<ByteArray>(frames.size)
-            frames.forEach { source ->
-                val normalized = normalize(source, targetW, targetH, useAlpha, request.backgroundColor)
-                try {
-                    val webpFile = encodeStillWebp(normalized, quality, useAlpha)
-                    val payload = extractBitstreamChunk(webpFile)
-                        ?: throw IllegalStateException("No se pudo extraer bitstream WebP")
-                    framePayloads += payload
-                } finally {
-                    if (normalized !== source && !normalized.isRecycled) normalized.recycle()
-                }
-            }
-
-            documentGateway.openOutputStream(context, destination.uri).use { out ->
-                writeAnimatedWebp(
-                    out = out,
+            val tempFile = File(context.cacheDir, "webp_export_${System.nanoTime()}.webp")
+            try {
+                var encodedFrames = 0
+                writeAnimatedWebpFile(
+                    file = tempFile,
                     width = targetW,
                     height = targetH,
                     loopCount = loop,
                     delayMs = delayMs,
-                    hasAlpha = useAlpha,
-                    frames = framePayloads
-                )
+                    hasAlpha = useAlpha
+                ) { emit ->
+                    for (index in 0 until provider.frameCount) {
+                        val source = provider.createFrame(index)
+                        val normalized = normalize(source, targetW, targetH, useAlpha, request.backgroundColor)
+                        try {
+                            val webpFile = encodeStillWebp(normalized, quality, useAlpha)
+                            val payload = extractBitstreamChunk(webpFile)
+                                ?: throw IllegalStateException("No se pudo extraer bitstream WebP")
+                            emit(payload)
+                            encodedFrames++
+                        } finally {
+                            if (normalized !== source && !normalized.isRecycled) normalized.recycle()
+                            if (ownsFrames && !source.isRecycled) source.recycle()
+                        }
+                        onProgress(index + 1, provider.frameCount)
+                    }
+                }
+                if (encodedFrames <= 0) {
+                    throw IllegalStateException("El WebP no contiene fotogramas")
+                }
+                ExportDocumentPublisher.requireLocalFile(tempFile)
+                documentGateway.openOutputStream(context, destination.uri).use { dest ->
+                    tempFile.inputStream().use { input -> input.copyTo(dest) }
+                }
+            } finally {
+                tempFile.delete()
             }
 
             ExportResult(
@@ -81,6 +103,7 @@ class WebpExporter(
                 displayName = request.suggestedName
             )
         }.getOrElse {
+            if (it is ExportCancelledException) throw it
             ExportResult(success = false, errorMessage = it.message)
         }
     }
@@ -161,51 +184,53 @@ class WebpExporter(
         return best
     }
 
-    private fun writeAnimatedWebp(
-        out: OutputStream,
+    /**
+     * Writes RIFF/ANIM incrementally to [file]. [writeFrames] should call
+     * [emit] once per encoded bitstream so only one payload lives in RAM.
+     */
+    internal fun writeAnimatedWebpFile(
+        file: File,
         width: Int,
         height: Int,
         loopCount: Int,
         delayMs: Int,
         hasAlpha: Boolean,
-        frames: List<ByteArray>
+        writeFrames: (emit: (ByteArray) -> Unit) -> Unit
     ) {
-        // Build body chunks first to know total size.
-        val body = ByteArrayOutputStream()
-        // VP8X
-        val canvasW = (width - 1).coerceAtLeast(0)
-        val canvasH = (height - 1).coerceAtLeast(0)
-        val flags = (if (hasAlpha) 0x10 else 0) or 0x02 // alpha | animation
-        body.write(chunk("VP8X", byteArrayOf(
-            flags.toByte(), 0, 0, 0,
-            (canvasW and 0xFF).toByte(), ((canvasW shr 8) and 0xFF).toByte(), ((canvasW shr 16) and 0xFF).toByte(),
-            (canvasH and 0xFF).toByte(), ((canvasH shr 8) and 0xFF).toByte(), ((canvasH shr 16) and 0xFF).toByte()
-        )))
-        // ANIM: bgcolor BGRA + loop count
-        val anim = ByteBuffer.allocate(6).order(ByteOrder.LITTLE_ENDIAN)
-        anim.putInt(0) // bg transparent
-        anim.putShort((loopCount.coerceIn(0, 65535)).toShort())
-        body.write(chunk("ANIM", anim.array()))
+        RandomAccessFile(file, "rw").use { raf ->
+            raf.setLength(0)
+            raf.write("RIFF".toByteArray())
+            raf.write(le32(0))
+            raf.write("WEBP".toByteArray())
+            val canvasW = (width - 1).coerceAtLeast(0)
+            val canvasH = (height - 1).coerceAtLeast(0)
+            val flags = (if (hasAlpha) 0x10 else 0) or 0x02
+            raf.write(chunk("VP8X", byteArrayOf(
+                flags.toByte(), 0, 0, 0,
+                (canvasW and 0xFF).toByte(), ((canvasW shr 8) and 0xFF).toByte(), ((canvasW shr 16) and 0xFF).toByte(),
+                (canvasH and 0xFF).toByte(), ((canvasH shr 8) and 0xFF).toByte(), ((canvasH shr 16) and 0xFF).toByte()
+            )))
+            val anim = ByteBuffer.allocate(6).order(ByteOrder.LITTLE_ENDIAN)
+            anim.putInt(0)
+            anim.putShort((loopCount.coerceIn(0, 65535)).toShort())
+            raf.write(chunk("ANIM", anim.array()))
 
-        frames.forEach { payload ->
-            val anmf = ByteArrayOutputStream()
-            // frame x,y (0), width-1, height-1, duration, flags
-            anmf.write(le24(0))
-            anmf.write(le24(0))
-            anmf.write(le24(canvasW))
-            anmf.write(le24(canvasH))
-            anmf.write(le24(delayMs.coerceIn(1, 0xFFFFFF)))
-            anmf.write(0) // flags: no blend, dispose none
-            anmf.write(payload)
-            body.write(chunk("ANMF", anmf.toByteArray()))
+            writeFrames { payload ->
+                val anmf = ByteArrayOutputStream()
+                anmf.write(le24(0))
+                anmf.write(le24(0))
+                anmf.write(le24(canvasW))
+                anmf.write(le24(canvasH))
+                anmf.write(le24(delayMs.coerceIn(1, 0xFFFFFF)))
+                anmf.write(0)
+                anmf.write(payload)
+                raf.write(chunk("ANMF", anmf.toByteArray()))
+            }
+
+            val riffSize = (raf.filePointer - 8L).toInt()
+            raf.seek(4)
+            raf.write(le32(riffSize))
         }
-
-        val bodyBytes = body.toByteArray()
-        val riffSize = 4 + bodyBytes.size // "WEBP" + body
-        out.write("RIFF".toByteArray())
-        out.write(le32(riffSize))
-        out.write("WEBP".toByteArray())
-        out.write(bodyBytes)
     }
 
     private fun chunk(fourCc: String, data: ByteArray): ByteArray {

@@ -138,6 +138,21 @@ class PlaybackStateCoordinatorTest {
     }
 
     @Test
+    fun startAllScenesPlayback_cancelsSingleSceneLoop() {
+        coordinator.togglePlayback()
+        assertTrue(coordinator.isPlaying)
+        assertFalse(coordinator.isPlayingAllScenes)
+
+        coordinator.toggleAllScenesPlayback()
+        assertTrue(coordinator.isPlaying)
+        assertTrue(coordinator.isPlayingAllScenes)
+
+        coordinator.stopPlayback()
+        assertFalse(coordinator.isPlaying)
+        assertFalse(coordinator.isPlayingAllScenes)
+    }
+
+    @Test
     fun stopPlayback_isNotPlaying() {
         assertFalse(coordinator.isPlaying)
     }

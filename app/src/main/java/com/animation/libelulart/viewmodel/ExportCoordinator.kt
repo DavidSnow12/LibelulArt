@@ -28,8 +28,10 @@ import com.animation.libelulart.model.AnimationProject
 import com.animation.libelulart.model.Scene
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Coordinator that encapsulates all export-related logic previously in AnimationViewModel.
@@ -91,6 +93,8 @@ class ExportCoordinator(
 
     private var activeSessionId: String? = null
     private var workInfoObserver: Observer<List<WorkInfo>>? = null
+    private var inProcessExportJob: Job? = null
+    private val cancelRequested = AtomicBoolean(false)
 
     fun getExportFrameCount(sceneScope: ExportSceneScope): Int {
         val exportProject = buildExportProject(sceneScope)
@@ -169,41 +173,76 @@ class ExportCoordinator(
             rememberCloudDestination(context, destinationUri, request.destinationKind.name)
         }
 
-        val exportProject = buildExportProject(request.sceneScope)
-        val session = ExportSessionStore.put(
-            project = exportProject,
-            request = finalizedRequest,
-            displayName = request.suggestedName
-        )
-        activeSessionId = session.id
-
+        val sceneScope = request.sceneScope
+        cancelRequested.set(false)
+        inProcessExportJob?.cancel()
         isExporting = true
         exportError = null
         lastExportLabel = null
         lastExportWarnings = emptyList()
         exportProgress = 0f
-        exportStatus = "En cola…"
+        exportStatus = "Preparando…"
 
-        val workRequest = OneTimeWorkRequestBuilder<ExportWorker>()
-            .setInputData(workDataOf(ExportWorker.KEY_SESSION_ID to session.id))
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .build()
+        // Encode in-process so the SAF write grant stays valid. WorkManager
+        // can finish "successfully" after losing the session or URI access
+        // and leave an empty document.
+        inProcessExportJob = coroutineScope.launch {
+            val result = try {
+                withContext(Dispatchers.Default) {
+                    val exportProject = buildExportProject(sceneScope)
+                    animationExporter.export(
+                        project = exportProject,
+                        request = finalizedRequest,
+                        onProgress = { fraction, status ->
+                            coroutineScope.launch(Dispatchers.Main.immediate) {
+                                exportProgress = fraction.coerceIn(0f, 1f)
+                                exportStatus = status
+                            }
+                        },
+                        isCancelled = { cancelRequested.get() }
+                    )
+                }
+            } catch (_: com.animation.libelulart.export.ExportCancelledException) {
+                exportError = "Exportación cancelada"
+                isExporting = false
+                exportStatus = null
+                return@launch
+            } catch (error: Throwable) {
+                exportError = error.message ?: "Error exportando"
+                isExporting = false
+                exportStatus = null
+                return@launch
+            }
 
-        val workManager = WorkManager.getInstance(context)
-        // Replace any previous export.
-        workManager.enqueueUniqueWork(
-            ExportWorker.UNIQUE_WORK_NAME,
-            ExistingWorkPolicy.REPLACE,
-            workRequest
-        )
-        observeExportWork(workManager)
+            lastExportWarnings = result.warnings
+            if (result.success) {
+                lastExportLabel = result.displayName
+                lastExportOutputUri = result.outputUri?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+                lastExportMimeType = request.format.mimeType
+                offerShareAfterExport = lastExportOutputUri != null
+                exportProgress = 1f
+                exportStatus = "Listo"
+                if (result.warnings.isNotEmpty()) {
+                    exportError = "Exportado: ${result.warnings.take(2).joinToString("; ")}"
+                }
+            } else {
+                exportError = result.errorMessage ?: "Error exportando"
+                exportStatus = null
+            }
+            isExporting = false
+        }
     }
 
-    /** Sprint3 E-1: cancel the active WorkManager export. */
     fun cancelExport() {
-        val context = getAppContext() ?: return
+        cancelRequested.set(true)
+        inProcessExportJob?.cancel()
+        val context = getAppContext()
         activeSessionId?.let { ExportSessionStore.requestCancel(it) }
-        WorkManager.getInstance(context).cancelUniqueWork(ExportWorker.UNIQUE_WORK_NAME)
+        if (context != null) {
+            runCatching {
+                WorkManager.getInstance(context).cancelUniqueWork(ExportWorker.UNIQUE_WORK_NAME)
+            }
+        }
         exportStatus = "Cancelando…"
     }
 
@@ -404,11 +443,11 @@ class ExportCoordinator(
                     ?: resolveActiveSceneFallback(project)
                     ?: Scene()
                 project.copy(
-                    scenes = mutableListOf(scene),
+                    scenes = mutableListOf(scene.deepCopy()),
                     activeSceneId = scene.id
                 )
             }
-            ExportSceneScope.ALL_SCENES -> project
+            ExportSceneScope.ALL_SCENES -> project.deepCopyForExport()
         }
     }
 }

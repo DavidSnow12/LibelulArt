@@ -27,7 +27,9 @@ class AutosaveCoordinator(
     private val buildPersistenceSnapshot: () -> AnimationProject,
     private val saveProjectNow: () -> Boolean,
     private val refreshProjectList: () -> Unit,
-    private val applyLoadedProject: (projectId: String, project: AnimationProject) -> Boolean
+    private val applyLoadedProject: (projectId: String, project: AnimationProject) -> Boolean,
+    private val isEditorSessionActive: () -> Boolean = { true },
+    private val onEditorSessionClosed: () -> Unit = {}
 ) {
 
     // ── Public observable state ──────────────────────────────────────────
@@ -37,6 +39,7 @@ class AutosaveCoordinator(
     // ── Internal tracking ────────────────────────────────────────────────
 
     private var autoSaveJob: Job? = null
+    private var persistJob: Job? = null
     private val autoSaveMutex = Mutex()
     /**
      * BUG-18.19: atomic long for save-generation bookkeeping. Pre-stable
@@ -116,14 +119,13 @@ class AutosaveCoordinator(
     fun exitProjectCleanlyAsync() {
         val projectId = getCurrentProjectId()
         if (projectId.isBlank()) return
+        pendingRestoreProjectInfo = null
+        if (!isEditorSessionActive()) return
         coroutineScope.launch {
             withContext(Dispatchers.IO) {
-                saveProjectNowBlocking()
-                projectRepository.deleteAutosaveBackup(projectId)
-                projectRepository.setProjectDirty(projectId, false)
+                finishEditorSession(projectId)
             }
         }
-        isDirtySinceLastAutosave = false
     }
 
     /**
@@ -139,15 +141,16 @@ class AutosaveCoordinator(
     fun exitProjectCleanly() {
         val projectId = getCurrentProjectId()
         if (projectId.isBlank()) return
-        saveProjectNowBlocking()
-        projectRepository.deleteAutosaveBackup(projectId)
-        projectRepository.setProjectDirty(projectId, false)
+        pendingRestoreProjectInfo = null
+        if (!isEditorSessionActive()) return
+        finishEditorSession(projectId)
     }
 
     private fun saveProjectNowBlocking(): Boolean {
         val saveOk = saveProjectNow()
-        // After saving, clear the dirty flag eagerly for the sync path too.
-        isDirtySinceLastAutosave = false
+        if (saveOk) {
+            isDirtySinceLastAutosave = false
+        }
         return saveOk
     }
 
@@ -155,19 +158,25 @@ class AutosaveCoordinator(
      * Restores the project from the autosave backup, then saves it as the
      * primary copy and removes the backup.
      */
-    fun restoreProjectAutosave(projectId: String) {
+    fun restoreProjectAutosave(projectId: String, onDone: ((Boolean) -> Unit)? = null) {
         coroutineScope.launch {
             val restoredProject = withContext(Dispatchers.IO) {
                 projectRepository.loadProjectAutosave(projectId)
             }
-            if (restoredProject != null) {
+            val ok = if (restoredProject != null) {
                 applyLoadedProject(projectId, restoredProject)
                 withContext(Dispatchers.IO) {
-                    projectRepository.saveProject(projectId, restoredProject)
-                    projectRepository.deleteAutosaveBackup(projectId)
+                    val saved = projectRepository.saveProject(projectId, restoredProject)
+                    if (saved) {
+                        projectRepository.deleteAutosaveBackup(projectId)
+                    }
+                    saved
                 }
+            } else {
+                false
             }
             pendingRestoreProjectInfo = null
+            onDone?.invoke(ok)
         }
     }
 
@@ -185,13 +194,21 @@ class AutosaveCoordinator(
     }
 
     /**
-     * Checks whether the given project has a dirty autosave backup and
-     * sets [pendingRestoreProjectInfo] so the UI can prompt recovery.
+     * Only a leftover editor session lock plus a live autosave counts as a crash.
+     * Dirty-without-lock is a stale flag from a previous clean-but-slow exit.
      */
     fun checkForPendingRestore(projectId: String, projectName: String, isStartupRestore: Boolean = false) {
-        if (projectRepository.isProjectDirty(projectId) && projectRepository.hasAutosaveBackup(projectId)) {
+        if (projectRepository.isEditorSessionOpen(projectId) &&
+            projectRepository.hasAutosaveBackup(projectId)
+        ) {
             pendingRestoreProjectInfo = RestoreProjectInfo(projectId, projectName, isStartupRestore)
+        } else {
+            pendingRestoreProjectInfo = null
         }
+    }
+
+    fun clearPendingRestore() {
+        pendingRestoreProjectInfo = null
     }
 
     /**
@@ -253,13 +270,42 @@ class AutosaveCoordinator(
 
     // ── Internal ─────────────────────────────────────────────────────────
 
+    /**
+     * Writes an autosave immediately if the editor session is live.
+     * Used when the process is backgrounded so a 5s debounce does not
+     * lose the last strokes on a process kill.
+     */
+    fun flushAutosaveNow() {
+        triggerAutosaveNow()
+    }
+
     private fun triggerAutosaveNow() {
         val projectId = getCurrentProjectId()
-        if (projectId.isBlank()) return
-        isDirtySinceLastAutosave = false
+        if (projectId.isBlank() || !isEditorSessionActive()) return
         val snapshot = buildPersistenceSnapshot()
-        coroutineScope.launch(Dispatchers.IO) {
-            projectRepository.saveProjectAutosave(projectId, snapshot)
+        persistJob = coroutineScope.launch(Dispatchers.IO) {
+            val ok = runCatching {
+                withAutoSaveLock {
+                    projectRepository.saveProjectAutosave(projectId, snapshot)
+                }
+            }.getOrDefault(false)
+            if (ok) {
+                isDirtySinceLastAutosave = false
+            }
+        }
+    }
+
+    /**
+     * Official save first; only then drop the crash lock and delete the
+     * autosave. A failed or skipped save must leave recovery material.
+     */
+    private fun finishEditorSession(projectId: String) {
+        val saveOk = saveProjectNowBlocking()
+        if (saveOk) {
+            projectRepository.deleteAutosaveBackup(projectId)
+            projectRepository.setProjectDirty(projectId, false)
+            projectRepository.setEditorSessionOpen(projectId, false)
+            onEditorSessionClosed()
         }
     }
 

@@ -530,6 +530,7 @@ class AnimationViewModelBrushPresetTest {
 
         val reader = AnimationViewModel(application)
         assertEquals(projectId, reader.currentProjectId)
+        assertTrue(reader.loadProject(projectId))
         assertEquals(5f, reader.project.penToolSettings.size)
         assertEquals(0.92f, reader.project.penToolSettings.opacity)
         assertEquals("asset://brushes/pencil_tip.png", reader.project.penToolSettings.customTexturePath)

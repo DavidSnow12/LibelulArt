@@ -3,6 +3,7 @@ package com.animation.libelulart.data.project
 import android.content.Context
 import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
+import com.animation.libelulart.export.WorkspaceCompositor
 import com.animation.libelulart.test.TestProjectFactory
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -39,6 +40,32 @@ class ProjectAutosaveTest {
             repository.deleteProject(projectId)
             repository.deleteAutosaveBackup(projectId)
         }
+    }
+
+    @Test
+    fun hasAutosaveBackup_ignoresHistoryOnlySnapshots() {
+        val projectId = repository.generateProjectId()
+        createdProjectIds.add(projectId)
+        val project = TestProjectFactory.project(name = "History only", canvasWidth = 8, canvasHeight = 8)
+        assertTrue(repository.saveProject(projectId, project))
+        assertTrue(repository.saveProjectAutosave(projectId, project))
+        assertTrue(repository.hasAutosaveBackup(projectId))
+        File(context.filesDir, "projects/$projectId/project_autosave.json").delete()
+        assertFalse(
+            "history slots must not count as a crash autosave",
+            repository.hasAutosaveBackup(projectId)
+        )
+    }
+
+    @Test
+    fun editorSessionLock_survivesDirtyFlagAlone() {
+        val projectId = "session_lock_project"
+        repository.setEditorSessionOpen(projectId, true)
+        assertTrue(repository.isEditorSessionOpen(projectId))
+        repository.setProjectDirty(projectId, true)
+        repository.setEditorSessionOpen(projectId, false)
+        assertFalse(repository.isEditorSessionOpen(projectId))
+        assertTrue(repository.isProjectDirty(projectId))
     }
 
     @Test
@@ -92,6 +119,51 @@ class ProjectAutosaveTest {
         val loadedLayers = loaded.scenes.first().blocks.first().frame.layers
         assertEquals(1, loadedLayers.size)
         assertEquals("Layer", loadedLayers.first().name)
+    }
+
+    @Test
+    fun restoreAutosave_thenDeleteBackup_keepsPaintedPixels() {
+        val projectId = repository.generateProjectId()
+        createdProjectIds.add(projectId)
+
+        val primary = TestProjectFactory.project(
+            name = "Primary empty",
+            canvasWidth = 8,
+            canvasHeight = 8,
+            canvasColor = Color.WHITE
+        )
+        assertTrue(repository.saveProject(projectId, primary))
+
+        val autosave = TestProjectFactory.project(
+            name = "Autosave painted",
+            canvasWidth = 8,
+            canvasHeight = 8,
+            canvasColor = Color.WHITE
+        )
+        val painted = TestProjectFactory.solidStageLayer(autosave, Color.RED)
+        autosave.scenes.first().blocks.first().frame.layers.clear()
+        autosave.scenes.first().blocks.first().frame.layers.add(painted)
+        assertTrue(repository.saveProjectAutosave(projectId, autosave))
+
+        val restored = repository.loadProjectAutosave(projectId)
+        assertNotNull(restored)
+        restored!!
+
+        assertTrue(repository.saveProject(projectId, restored))
+        repository.deleteAutosaveBackup(projectId)
+
+        val reloaded = repository.loadProject(projectId)
+        assertNotNull(reloaded)
+        reloaded!!
+        val frameBitmap = WorkspaceCompositor.renderSceneFrameStageBitmap(
+            scene = reloaded.scenes.first(),
+            frameIndex = 0,
+            project = reloaded,
+            backgroundColor = Color.WHITE
+        )
+        assertNotNull(frameBitmap)
+        assertEquals(Color.RED, frameBitmap!!.getPixel(0, 0))
+        frameBitmap.recycle()
     }
 
     @Test

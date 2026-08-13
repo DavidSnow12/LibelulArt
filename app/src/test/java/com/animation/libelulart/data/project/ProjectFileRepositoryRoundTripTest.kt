@@ -18,6 +18,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -153,5 +154,75 @@ class ProjectFileRepositoryRoundTripTest {
         assertEquals(Color.RED, loadedIntroBitmap.getPixel(0, 0))
         assertTrue(Color.blue(loadedIntroBitmap.getPixel(3, 0)) > 0)
         loadedIntroBitmap.recycle()
+    }
+
+    @Test
+    fun loadAndList_coerceZeroFpsToOne() {
+        val project = TestProjectFactory.project(
+            name = "Zero FPS",
+            fps = 8,
+            canvasWidth = 4,
+            canvasHeight = 4
+        )
+        val projectId = repository.generateProjectId()
+        createdProjectIds += projectId
+        assertTrue(repository.saveProject(projectId, project))
+        val jsonFile = File(context.filesDir, "projects/$projectId/project.json")
+        jsonFile.writeText(jsonFile.readText().replace("\"fps\":8", "\"fps\":0"))
+
+        val loaded = repository.loadProject(projectId)
+        assertNotNull(loaded)
+        assertEquals(1, loaded!!.fps)
+        val summary = repository.listProjects().first { it.id == projectId }
+        assertEquals(1, summary.fps)
+    }
+
+    @Test
+    fun loadProject_fallsBackToBakWhenLiveManifestIsMissing() {
+        val project = TestProjectFactory.project(
+            name = "Bak Recovery",
+            canvasWidth = 4,
+            canvasHeight = 4
+        )
+        val projectId = repository.generateProjectId()
+        createdProjectIds += projectId
+        assertTrue(repository.saveProject(projectId, project))
+
+        val projectDir = File(context.filesDir, "projects/$projectId")
+        val live = File(projectDir, "project.json")
+        val bak = File(projectDir, "project.json.bak")
+        assertTrue(live.exists())
+        live.copyTo(bak, overwrite = true)
+        assertTrue(live.delete())
+
+        val listed = repository.listProjects().firstOrNull { it.id == projectId }
+        assertNotNull(listed)
+        assertEquals("Bak Recovery", listed!!.name)
+
+        val loaded = repository.loadProject(projectId)
+        assertNotNull(loaded)
+        assertEquals("Bak Recovery", loaded!!.name)
+    }
+
+    @Test
+    fun loadProject_fallsBackToBakWhenLiveManifestIsCorrupt() {
+        val project = TestProjectFactory.project(
+            name = "Corrupt Live",
+            canvasWidth = 4,
+            canvasHeight = 4
+        )
+        val projectId = repository.generateProjectId()
+        createdProjectIds += projectId
+        assertTrue(repository.saveProject(projectId, project))
+        assertTrue(repository.saveProject(projectId, project))
+
+        val projectDir = File(context.filesDir, "projects/$projectId")
+        val live = File(projectDir, "project.json")
+        assertTrue(File(projectDir, "project.json.bak").exists())
+        live.writeText("{not-json")
+
+        val loaded = repository.loadProject(projectId)
+        assertNotNull(loaded)
+        assertEquals("Corrupt Live", loaded!!.name)
     }
 }

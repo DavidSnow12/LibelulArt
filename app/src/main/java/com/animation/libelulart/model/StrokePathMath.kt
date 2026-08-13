@@ -53,6 +53,41 @@ object StrokePathMath {
     }
 
     /**
+     * Samples only the open segment p1→p2 (excludes p1, includes p2).
+     * Safe for live stroke densify: does not re-emit earlier polyline vertices.
+     */
+    fun catmullSegment(
+        p0: Pt,
+        p1: Pt,
+        p2: Pt,
+        p3: Pt,
+        samples: Int
+    ): List<Pt> {
+        val n = samples.coerceIn(1, 48)
+        if (n == 1) return listOf(p2)
+        val out = ArrayList<Pt>(n)
+        for (s in 1..n) {
+            val t = s / n.toFloat()
+            out.add(catmullPoint(p0, p1, p2, p3, t))
+        }
+        return out
+    }
+
+    /**
+     * Linear densify from [from] to [to] (excludes [from], includes [to]).
+     */
+    fun linearDensify(from: Pt, to: Pt, samples: Int): List<Pt> {
+        val n = samples.coerceIn(1, 48)
+        if (n == 1) return listOf(to)
+        val out = ArrayList<Pt>(n)
+        for (s in 1..n) {
+            val t = s / n.toFloat()
+            out.add(Pt(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t))
+        }
+        return out
+    }
+
+    /**
      * Ramer–Douglas–Peucker polyline simplification.
      * [epsilon] in the same units as point coordinates.
      */

@@ -111,9 +111,8 @@ data class BrushPreset(
          * added in exactly one place.
          */
         fun normalizePersistableTool(tool: DrawingTool): DrawingTool = when (tool) {
-            DrawingTool.BRUSH -> DrawingTool.BRUSH
+            DrawingTool.BRUSH, DrawingTool.SMUDGE -> DrawingTool.BRUSH
             DrawingTool.ERASER -> DrawingTool.ERASER
-            DrawingTool.SMUDGE -> DrawingTool.SMUDGE
             else -> DrawingTool.PEN
         }
 

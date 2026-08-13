@@ -136,6 +136,19 @@ internal object OnionSkinMaskCache {
 
     @Synchronized
     fun clear() {
+        val iterator = cache.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next().value
+            if (entry.refCount > 0) continue
+            if (!entry.bitmap.isRecycled) {
+                entry.bitmap.recycle()
+            }
+            iterator.remove()
+        }
+    }
+
+    @Synchronized
+    fun discardAll() {
         cache.values.forEach { entry ->
             if (!entry.bitmap.isRecycled) {
                 entry.bitmap.recycle()

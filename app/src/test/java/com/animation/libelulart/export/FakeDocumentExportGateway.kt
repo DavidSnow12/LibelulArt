@@ -56,6 +56,13 @@ class FakeDocumentExportGateway(
         return registerFileUri(file)
     }
 
+    override fun deleteDocument(context: Context, documentUri: Uri): Boolean {
+        val file = uriToFile[documentUri] ?: return false
+        val deleted = if (file.isDirectory) file.deleteRecursively() else file.delete()
+        if (deleted) uriToFile.remove(documentUri)
+        return deleted
+    }
+
     override fun openOutputStream(
         context: Context,
         documentUri: Uri,

@@ -53,6 +53,7 @@ import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.LassoShape
 import com.animation.libelulart.model.LayerBlendMode
 import com.animation.libelulart.model.LayerFilter
+import com.animation.libelulart.model.ReferenceDisplayMode
 import com.animation.libelulart.ui.UiTestTags
 import com.animation.libelulart.ui.theme.AccentPink
 import com.animation.libelulart.ui.theme.CanvasBorder
@@ -98,20 +99,6 @@ fun DrawingCanvas(
         selectionNumeric = drawingView.getSelectionNumericTransform()
     }
 
-    // D-22: undo last stamp then re-rasterize vector stroke with edits.
-    LaunchedEffect(viewModel.vectorReplayNonce) {
-        if (viewModel.vectorReplayNonce == 0) return@LaunchedEffect
-        val stroke = viewModel.lastVectorStroke ?: return@LaunchedEffect
-        val restored = viewModel.undo()
-        if (restored != null) {
-            drawingView.setCurrentLayerRaster(restored.raster, commitPendingSelection = false)
-        }
-        // Preserve pre-stroke on undo stack for a subsequent undo.
-        viewModel.pushUndoSnapshot()
-        drawingView.replayVectorStroke(stroke)
-        viewModel.commitCurrentLayerRasterChange()
-    }
-
     // Toolbar / external open: center of the canvas when no finger position.
     LaunchedEffect(viewModel.quickRadialMenuRequestToken) {
         if (viewModel.quickRadialMenuRequestToken == 0) return@LaunchedEffect
@@ -127,6 +114,9 @@ fun DrawingCanvas(
         drawingView.onColorPicked = { color ->
             viewModel.setBrushColor(color)
         }
+        drawingView.onEyedropperActivated = {
+            viewModel.eyedropperActive(true)
+        }
         drawingView.onEyedropperFinished = {
             viewModel.eyedropperActive(false)
         }
@@ -139,13 +129,16 @@ fun DrawingCanvas(
         }
         onDispose {
             drawingView.onColorPicked = null
+            drawingView.onEyedropperActivated = null
             drawingView.onEyedropperFinished = null
             drawingView.onQuickMenuRequested = null
             drawingView.onVectorStrokeCompleted = null
             drawingView.setOnionSkinMasks(emptyList(), emptyList())
-            drawingView.setReferenceOverlay(null, enabled = false, opacity = 0f, onTop = false)
-            referenceBitmap?.takeIf { !it.isRecycled }?.recycle()
+            drawingView.setReferenceOverlay(null, enabled = false, opacity = 0f, onTop = false, canvasMode = false)
+            drawingView.onReferenceCanvasTransformChanged = null
+            val previousReference = referenceBitmap
             referenceBitmap = null
+            recycleReferenceLater(drawingView, previousReference)
             releaseOnionSkinMaskBundle(onionMaskLeaseHolder.bundle)
             onionMaskLeaseHolder.bundle = OnionSkinMaskBundle()
             OnionSkinMaskCache.clear()
@@ -165,15 +158,16 @@ fun DrawingCanvas(
     ) {
         val path = viewModel.referenceImagePath
         if (path.isNullOrBlank()) {
-            val previous = referenceBitmap
-            referenceBitmap = null
-            if (previous != null && !previous.isRecycled) previous.recycle()
             drawingView.setReferenceOverlay(
                 bitmap = null,
                 enabled = false,
                 opacity = viewModel.referenceImageOpacity,
-                onTop = viewModel.referenceImageOnTop
+                onTop = viewModel.referenceImageOnTop,
+                canvasMode = false
             )
+            val previous = referenceBitmap
+            referenceBitmap = null
+            recycleReferenceLater(drawingView, previous)
             return@LaunchedEffect
         }
         val decoded = withContext(Dispatchers.IO) {
@@ -185,30 +179,39 @@ fun DrawingCanvas(
         }
         val previous = referenceBitmap
         referenceBitmap = decoded
-        if (previous != null && previous !== decoded && !previous.isRecycled) {
-            previous.recycle()
-        }
-        drawingView.setReferenceOverlay(
-            bitmap = decoded,
-            enabled = viewModel.referenceImageEnabled && decoded != null,
-            opacity = viewModel.referenceImageOpacity,
-            onTop = viewModel.referenceImageOnTop
-        )
+        recycleReferenceLater(drawingView, previous, keepIf = decoded)
     }
 
-    // U-11: restyle without re-decoding.
+    // U-11: push reference state to DrawingView (canvas mode) + floating window (compose).
     LaunchedEffect(
         viewModel.referenceImageEnabled,
         viewModel.referenceImageOpacity,
         viewModel.referenceImageOnTop,
+        viewModel.referenceDisplayMode,
+        viewModel.referenceLayerSelected,
+        viewModel.referenceCanvasOffsetX,
+        viewModel.referenceCanvasOffsetY,
+        viewModel.referenceCanvasScale,
         referenceBitmap
     ) {
+        val canvasMode = viewModel.referenceDisplayMode == ReferenceDisplayMode.CANVAS
+        val showOnCanvas = viewModel.referenceImageEnabled &&
+            canvasMode &&
+            referenceBitmap != null
         drawingView.setReferenceOverlay(
             bitmap = referenceBitmap,
-            enabled = viewModel.referenceImageEnabled && referenceBitmap != null,
+            enabled = showOnCanvas,
             opacity = viewModel.referenceImageOpacity,
-            onTop = viewModel.referenceImageOnTop
+            onTop = viewModel.referenceImageOnTop,
+            canvasMode = canvasMode,
+            canvasOffsetX = viewModel.referenceCanvasOffsetX,
+            canvasOffsetY = viewModel.referenceCanvasOffsetY,
+            canvasScale = viewModel.referenceCanvasScale,
+            interactive = viewModel.referenceLayerSelected && canvasMode
         )
+        drawingView.onReferenceCanvasTransformChanged = { ox, oy, scale ->
+            viewModel.updateReferenceCanvasTransform(ox, oy, scale)
+        }
     }
 
     // Update touch exclusion zone when timeline height changes
@@ -262,10 +265,72 @@ fun DrawingCanvas(
         drawingView.setCanvasBackgroundColor(viewModel.project.canvasColor)
     }
 
+    // D-22: undo last stamp then re-rasterize vector stroke with edits.
+    LaunchedEffect(viewModel.vectorReplayNonce) {
+        if (viewModel.vectorReplayNonce == 0) return@LaunchedEffect
+        val stroke = viewModel.lastVectorStroke ?: return@LaunchedEffect
+        val restored = viewModel.undo()
+        if (restored != null) {
+            drawingView.setCurrentLayerRaster(restored.raster, commitPendingSelection = false)
+        }
+        viewModel.pushUndoSnapshot()
+        drawingView.replayVectorStroke(stroke)
+        viewModel.commitCurrentLayerRasterChange()
+    }
+
     // Keep selection alive while switching between Lazo and Transform.
     LaunchedEffect(viewModel.currentTool) {
         if (viewModel.currentTool != DrawingTool.LASSO && viewModel.currentTool != DrawingTool.TRANSFORM) {
             drawingView.stampSelection()
+        }
+    }
+
+    // Before editing text, quietly stamp a pure-position float so the editor
+    // sees the current placement. Skip crisp re-bake here — that would clear
+    // the selection mid-dialog and cause the window to flicker.
+    LaunchedEffect(viewModel.showTextLayerDialog) {
+        if (viewModel.showTextLayerDialog) {
+            if (drawingView.hasActiveSelection()) {
+                drawingView.stampSelection(forceTextCrispRebake = false)
+                viewModel.commitCurrentLayerRasterChange()
+            }
+        }
+    }
+
+    // After baking / selecting a text layer, float its pixels into the
+    // selection so the user can drag / scale. Never re-lift if already floating
+    // (that cleared the selection and jumped the text left).
+    LaunchedEffect(viewModel.textSelectionLiftNonce) {
+        if (viewModel.textSelectionLiftNonce == 0) return@LaunchedEffect
+        val layer = viewModel.getCurrentLayer()
+        if (layer?.textContent == null) return@LaunchedEffect
+        // Already floating this text — keep matrix/position intact.
+        if (drawingView.isTextSelectionMode && drawingView.hasActiveSelection()) {
+            viewModel.setCanvasSelectionActive(true)
+            refreshSelectionNumeric()
+            return@LaunchedEffect
+        }
+        // Wait a frame so Compose has pushed the baked raster to DrawingView.
+        kotlinx.coroutines.delay(16)
+        val raster = layer.raster
+        if (raster != null) {
+            // Stamp any non-text float first; never discard without stamp.
+            drawingView.setCurrentLayerRaster(raster, commitPendingSelection = true)
+        }
+        drawingView.isTextSelectionMode = true
+        val lifted = drawingView.liftOpaqueContentToSelection()
+        if (lifted) {
+            drawingView.liftedLayerId = layer.id
+            viewModel.setCanvasSelectionActive(true)
+            if (viewModel.currentTool != DrawingTool.TRANSFORM &&
+                viewModel.currentTool != DrawingTool.LASSO
+            ) {
+                // Avoid selectTool path that might re-bump lift nonce.
+                drawingView.isTextSelectionMode = true
+            }
+            refreshSelectionNumeric()
+        } else {
+            drawingView.isTextSelectionMode = false
         }
     }
 
@@ -367,6 +432,9 @@ fun DrawingCanvas(
             layersAboveCurrent = composite.layersAboveCurrent,
             showCurrentLayer = composite.showCurrentLayer
         )
+        val currentLayer = viewModel.getCurrentLayer()
+        val isTextLayer = currentLayer?.textContent != null
+        drawingView.textLayerPaintLocked = isTextLayer
         drawingView.setLayerLocked(
             (viewModel.getCurrentLayer()?.isLocked == true) ||
                 (viewModel.getCurrentLayer()?.isGroupFolder == true) ||
@@ -374,6 +442,16 @@ fun DrawingCanvas(
                 (currentBlock == null)
         )
         drawingView.setLayerAlphaLocked(viewModel.getCurrentLayer()?.isAlphaLocked == true)
+        // Text layers stay in transform with stretch handles (re-bake on release).
+        if (isTextLayer && !viewModel.showTextLayerDialog) {
+            drawingView.setSelectionTransformMode(CanvasSelectionTransformMode.NORMAL)
+            drawingView.setTransformHandleLayout(CanvasSelectionHandleLayout.EIGHT)
+            if (viewModel.currentTool != DrawingTool.TRANSFORM &&
+                viewModel.currentTool != DrawingTool.LASSO
+            ) {
+                viewModel.selectTool(DrawingTool.TRANSFORM)
+            }
+        }
 
         if (currentBlock == null) {
             drawingView.setVisibleLayerRasters(
@@ -386,7 +464,17 @@ fun DrawingCanvas(
             drawingView.setCurrentLayerBlendMode(LayerBlendMode.NORMAL)
             drawingView.setCurrentLayerFilter(LayerFilter.NONE)
         } else {
-            drawingView.setCurrentLayerRaster(composite.currentLayerRaster, commitPendingSelection = false)
+            // Keep floating text only while it still belongs to this layer.
+            val keepTextFloat = isTextLayer &&
+                drawingView.isTextSelectionMode &&
+                drawingView.hasActiveSelection() &&
+                drawingView.liftedLayerId == currentLayer?.id
+            if (!keepTextFloat) {
+                drawingView.setCurrentLayerRaster(
+                    composite.currentLayerRaster,
+                    commitPendingSelection = drawingView.hasActiveSelection()
+                )
+            }
             drawingView.setCurrentLayerOpacity(composite.currentLayerOpacity)
             drawingView.setCurrentLayerBlendMode(viewModel.getCurrentLayer()?.blendMode ?: LayerBlendMode.NORMAL)
             drawingView.setCurrentLayerFilter(
@@ -635,7 +723,10 @@ fun DrawingCanvas(
     }
 
     LaunchedEffect(viewModel.currentTool, viewModel.hasCanvasSelection, viewModel.canvasSelectionTransformMode) {
+        // Text uses axis-aligned stretch + crisp re-bake, not free-deform mesh.
+        val isText = viewModel.isCurrentLayerText()
         val targetMode = if (
+            !isText &&
             viewModel.currentTool == DrawingTool.TRANSFORM &&
             viewModel.canvasSelectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT &&
             viewModel.hasCanvasSelection
@@ -655,7 +746,11 @@ fun DrawingCanvas(
         val request = viewModel.pendingCanvasSelectionAction ?: return@LaunchedEffect
         when (request.action) {
             CanvasSelectionAction.FREE_DEFORM -> {
-                if (viewModel.currentTool == DrawingTool.TRANSFORM && viewModel.hasCanvasSelection) {
+                // Text must stay uniformly scalable (re-bake); skip free deform.
+                if (!viewModel.isCurrentLayerText() &&
+                    viewModel.currentTool == DrawingTool.TRANSFORM &&
+                    viewModel.hasCanvasSelection
+                ) {
                     drawingView.setSelectionTransformMode(CanvasSelectionTransformMode.FREE_DEFORM_4_POINT)
                 }
             }
@@ -718,15 +813,34 @@ fun DrawingCanvas(
         }
         drawingView.onSelectionStateChanged = { active ->
             viewModel.setCanvasSelectionActive(active)
+            if (!active) {
+                drawingView.isTextSelectionMode = false
+            }
             refreshSelectionNumeric()
         }
         drawingView.onSelectionBoundsChanged = {
             refreshSelectionNumeric()
         }
+        drawingView.onTextEditRequested = {
+            // Dialog open stamps a quiet position-only float, then shows editor.
+            viewModel.openTextLayerDialog()
+        }
+        drawingView.onTextSelectionCommitted = { cx, cy, scaleXPercent, scaleYPercent, rotationDeg ->
+            viewModel.commitTextSelectionTransform(
+                centerX = cx,
+                centerY = cy,
+                scaleXPercent = scaleXPercent,
+                scaleYPercent = scaleYPercent,
+                rotationDeg = rotationDeg
+            )
+        }
         onDispose {
             strokeLayerId = null
             drawingView.onDrawingFinished = null
             drawingView.onStrokeStarting = null
+            drawingView.onTextEditRequested = null
+            drawingView.onTextSelectionCommitted = null
+            drawingView.isTextSelectionMode = false
             drawingView.onUndoRequested = null
             drawingView.onRedoRequested = null
             drawingView.onSelectionStateChanged = null
@@ -862,6 +976,33 @@ fun DrawingCanvas(
                     }
                 },
                 onDismiss = { quickRadialVisible = false }
+            )
+        }
+
+        // U-11: floating reference window (pan/zoom/resize) — not drawn into export.
+        val refBmp = referenceBitmap
+        if (viewModel.referenceImageEnabled &&
+            viewModel.referenceDisplayMode == ReferenceDisplayMode.FLOATING &&
+            refBmp != null &&
+            !refBmp.isRecycled
+        ) {
+            ReferenceFloatingWindow(
+                bitmap = refBmp,
+                opacity = viewModel.referenceImageOpacity,
+                leftFrac = viewModel.referenceFloatLeftFrac,
+                topFrac = viewModel.referenceFloatTopFrac,
+                widthFrac = viewModel.referenceFloatWidthFrac,
+                heightFrac = viewModel.referenceFloatHeightFrac,
+                zoom = viewModel.referenceFloatZoom,
+                panX = viewModel.referenceFloatPanX,
+                panY = viewModel.referenceFloatPanY,
+                onLayoutChange = { l, t, w, h ->
+                    viewModel.updateReferenceFloatLayout(l, t, w, h)
+                },
+                onContentChange = { z, px, py ->
+                    viewModel.updateReferenceFloatContent(z, px, py)
+                },
+                onClose = { viewModel.updateReferenceImageEnabled(false) }
             )
         }
 
@@ -1537,6 +1678,24 @@ private fun acquireOnionSkinMaskLease(
 private fun releaseOnionSkinMaskBundle(bundle: OnionSkinMaskBundle) {
     bundle.previous.forEach(OnionSkinMaskCache::release)
     bundle.next.forEach(OnionSkinMaskCache::release)
+}
+
+/**
+ * Recycle a reference bitmap after consumers have dropped it. Immediate
+ * recycle races Compose [Image] / [DrawingView.onDraw] still holding the
+ * same instance for one frame.
+ */
+private fun recycleReferenceLater(
+    drawingView: DrawingView,
+    bitmap: Bitmap?,
+    keepIf: Bitmap? = null
+) {
+    if (bitmap == null || bitmap === keepIf || bitmap.isRecycled) return
+    drawingView.post {
+        if (!bitmap.isRecycled && bitmap !== keepIf) {
+            bitmap.recycle()
+        }
+    }
 }
 
 /** U-11: decode a project reference image, subsampled to fit [maxWidth]×[maxHeight]. */

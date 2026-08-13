@@ -11,34 +11,45 @@ import android.graphics.RectF
 import kotlin.math.floor
 
 class TiledLayerRaster(
-    val width: Int,
-    val height: Int,
-    val tileSize: Int = DEFAULT_TILE_SIZE
+    width: Int,
+    height: Int,
+    tileSize: Int = DEFAULT_TILE_SIZE
 ) {
+
+    val width: Int = width.coerceAtLeast(1)
+    val height: Int = height.coerceAtLeast(1)
+    val tileSize: Int = tileSize.coerceAtLeast(1)
 
     data class TileCoordinate(val column: Int, val row: Int)
 
+    private val tileLock = Any()
     private val tiles = LinkedHashMap<TileCoordinate, Bitmap>()
 
-    fun isEmpty(): Boolean = tiles.isEmpty()
+    fun isEmpty(): Boolean = synchronized(tileLock) { tiles.isEmpty() }
 
     fun deepCopy(): TiledLayerRaster {
         val copy = TiledLayerRaster(width = width, height = height, tileSize = tileSize)
-        tiles.forEach { (key, bitmap) ->
-            if (!bitmap.isRecycled) {
-                copy.tiles[key] = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+        synchronized(tileLock) {
+            tiles.forEach { (key, bitmap) ->
+                if (bitmap.isRecycled) return@forEach
+                val duplicated = copyBitmap(bitmap) ?: return@forEach
+                copy.tiles[key] = duplicated
             }
         }
         return copy
     }
 
     fun recycle() {
-        tiles.values.forEach { bitmap ->
+        val doomed = synchronized(tileLock) {
+            val values = tiles.values.toList()
+            tiles.clear()
+            values
+        }
+        doomed.forEach { bitmap ->
             if (!bitmap.isRecycled) {
                 bitmap.recycle()
             }
         }
-        tiles.clear()
     }
 
     fun setTileBitmap(column: Int, row: Int, bitmap: Bitmap) {
@@ -51,15 +62,20 @@ class TiledLayerRaster(
         ) {
             bitmap
         } else {
-            Bitmap.createBitmap(tileSize, tileSize, Bitmap.Config.ARGB_8888).also { copy ->
+            createArgbBitmap(tileSize, tileSize)?.also { copy ->
                 Canvas(copy).drawBitmap(bitmap, 0f, 0f, null)
-            }
+            } ?: return
         }
-        tiles[TileCoordinate(column, row)] = normalized
+        val previous = synchronized(tileLock) {
+            tiles.put(TileCoordinate(column, row), normalized)
+        }
+        if (previous != null && previous !== normalized && !previous.isRecycled) {
+            previous.recycle()
+        }
     }
 
     fun forEachTile(action: (TileCoordinate, Bitmap) -> Unit) {
-        tiles.forEach { (coord, bitmap) ->
+        snapshotTiles().forEach { (coord, bitmap) ->
             if (!bitmap.isRecycled) {
                 action(coord, bitmap)
             }
@@ -75,7 +91,7 @@ class TiledLayerRaster(
 
         for (row in topTile..bottomTile) {
             for (column in leftTile..rightTile) {
-                val tile = getOrCreateTile(column, row)
+                val tile = getOrCreateTile(column, row) ?: continue
                 val tileLeft = column * tileSize
                 val tileTop = row * tileSize
                 val tileCanvas = Canvas(tile)
@@ -163,42 +179,44 @@ class TiledLayerRaster(
             rect.bottom.coerceIn(0, height)
         )
         if (normalizedRect.isEmpty) {
-            return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+            return createArgbBitmap(1, 1) ?: Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         }
 
-        val out = Bitmap.createBitmap(
+        val out = createArgbBitmap(
             normalizedRect.width().coerceAtLeast(1),
-            normalizedRect.height().coerceAtLeast(1),
-            Bitmap.Config.ARGB_8888
-        )
+            normalizedRect.height().coerceAtLeast(1)
+        ) ?: return createArgbBitmap(1, 1) ?: Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val tempSrc = Rect()
         val tempDst = Rect()
 
-        forEachTile { coord, bitmap ->
-            val tileLeft = coord.column * tileSize
-            val tileTop = coord.row * tileSize
-            val tileRect = Rect(tileLeft, tileTop, tileLeft + tileSize, tileTop + tileSize)
-            if (!Rect.intersects(tileRect, normalizedRect)) return@forEachTile
+        synchronized(tileLock) {
+            tiles.forEach { (coord, bitmap) ->
+                if (bitmap.isRecycled) return@forEach
+                val tileLeft = coord.column * tileSize
+                val tileTop = coord.row * tileSize
+                val tileRect = Rect(tileLeft, tileTop, tileLeft + tileSize, tileTop + tileSize)
+                if (!Rect.intersects(tileRect, normalizedRect)) return@forEach
 
-            val intersectLeft = maxOf(tileRect.left, normalizedRect.left)
-            val intersectTop = maxOf(tileRect.top, normalizedRect.top)
-            val intersectRight = minOf(tileRect.right, normalizedRect.right)
-            val intersectBottom = minOf(tileRect.bottom, normalizedRect.bottom)
+                val intersectLeft = maxOf(tileRect.left, normalizedRect.left)
+                val intersectTop = maxOf(tileRect.top, normalizedRect.top)
+                val intersectRight = minOf(tileRect.right, normalizedRect.right)
+                val intersectBottom = minOf(tileRect.bottom, normalizedRect.bottom)
 
-            tempSrc.set(
-                intersectLeft - tileLeft,
-                intersectTop - tileTop,
-                intersectRight - tileLeft,
-                intersectBottom - tileTop
-            )
-            tempDst.set(
-                intersectLeft - normalizedRect.left,
-                intersectTop - normalizedRect.top,
-                intersectRight - normalizedRect.left,
-                intersectBottom - normalizedRect.top
-            )
-            canvas.drawBitmap(bitmap, tempSrc, tempDst, null)
+                tempSrc.set(
+                    intersectLeft - tileLeft,
+                    intersectTop - tileTop,
+                    intersectRight - tileLeft,
+                    intersectBottom - tileTop
+                )
+                tempDst.set(
+                    intersectLeft - normalizedRect.left,
+                    intersectTop - normalizedRect.top,
+                    intersectRight - normalizedRect.left,
+                    intersectBottom - normalizedRect.top
+                )
+                canvas.drawBitmap(bitmap, tempSrc, tempDst, null)
+            }
         }
 
         return out
@@ -220,30 +238,34 @@ class TiledLayerRaster(
             isDither = false
             isAntiAlias = false
         }
-        forEachTile { coord, bitmap ->
-            val tileLeft = coord.column * tileSize
-            val tileTop = coord.row * tileSize
-            if (clipRect != null) {
-                val tileRect = Rect(tileLeft, tileTop, tileLeft + tileSize, tileTop + tileSize)
-                if (!Rect.intersects(tileRect, clipRect)) return@forEachTile
+        synchronized(tileLock) {
+            tiles.forEach { (coord, bitmap) ->
+                if (bitmap.isRecycled) return@forEach
+                val tileLeft = coord.column * tileSize
+                val tileTop = coord.row * tileSize
+                if (clipRect != null) {
+                    val tileRect = Rect(tileLeft, tileTop, tileLeft + tileSize, tileTop + tileSize)
+                    if (!Rect.intersects(tileRect, clipRect)) return@forEach
+                }
+                canvas.drawBitmap(bitmap, tileLeft.toFloat(), tileTop.toFloat(), drawPaint)
             }
-            canvas.drawBitmap(bitmap, tileLeft.toFloat(), tileTop.toFloat(), drawPaint)
         }
     }
 
     fun occupiedBounds(): Rect? {
-        if (tiles.isEmpty()) return null
-
         var minColumn = Int.MAX_VALUE
         var minRow = Int.MAX_VALUE
         var maxColumn = Int.MIN_VALUE
         var maxRow = Int.MIN_VALUE
 
-        tiles.keys.forEach { coord ->
-            minColumn = minOf(minColumn, coord.column)
-            minRow = minOf(minRow, coord.row)
-            maxColumn = maxOf(maxColumn, coord.column)
-            maxRow = maxOf(maxRow, coord.row)
+        synchronized(tileLock) {
+            if (tiles.isEmpty()) return null
+            tiles.keys.forEach { coord ->
+                minColumn = minOf(minColumn, coord.column)
+                minRow = minOf(minRow, coord.row)
+                maxColumn = maxOf(maxColumn, coord.column)
+                maxRow = maxOf(maxRow, coord.row)
+            }
         }
 
         return Rect(
@@ -269,15 +291,57 @@ class TiledLayerRaster(
         return if (clamped.width() <= 0f || clamped.height() <= 0f) null else clamped
     }
 
-    private fun getOrCreateTile(column: Int, row: Int): Bitmap {
+    private fun getOrCreateTile(column: Int, row: Int): Bitmap? {
         val key = TileCoordinate(column, row)
-        return tiles.getOrPut(key) {
-            Bitmap.createBitmap(tileSize, tileSize, Bitmap.Config.ARGB_8888)
+        synchronized(tileLock) {
+            val existing = tiles[key]
+            if (existing != null && !existing.isRecycled) {
+                return existing
+            }
+            if (existing != null && existing.isRecycled) {
+                tiles.remove(key)
+            }
+            val created = createArgbBitmap(tileSize, tileSize) ?: return null
+            tiles[key] = created
+            return created
+        }
+    }
+
+    private fun snapshotTiles(): List<Pair<TileCoordinate, Bitmap>> {
+        return synchronized(tileLock) {
+            tiles.entries.mapNotNull { (key, bitmap) ->
+                if (bitmap.isRecycled) null else key to bitmap
+            }
         }
     }
 
     companion object {
         const val DEFAULT_TILE_SIZE = 256
+
+        fun createArgbBitmap(width: Int, height: Int): Bitmap? {
+            return try {
+                Bitmap.createBitmap(width.coerceAtLeast(1), height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            } catch (_: OutOfMemoryError) {
+                null
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        fun copyBitmap(
+            source: Bitmap,
+            config: Bitmap.Config = Bitmap.Config.ARGB_8888,
+            isMutable: Boolean = true
+        ): Bitmap? {
+            if (source.isRecycled) return null
+            return try {
+                source.copy(config, isMutable)
+            } catch (_: OutOfMemoryError) {
+                null
+            } catch (_: Exception) {
+                null
+            }
+        }
 
         fun fromLegacyStageBitmap(
             stageBitmap: Bitmap,

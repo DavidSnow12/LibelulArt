@@ -22,6 +22,11 @@ class TestDocumentsProvider : ContentProvider() {
         sortOrder: String?
     ): Cursor? = null
 
+    override fun openAssetFile(uri: android.net.Uri, mode: String): android.content.res.AssetFileDescriptor {
+        val pfd = openFile(uri, normalizeMode(mode))
+        return android.content.res.AssetFileDescriptor(pfd, 0, android.content.res.AssetFileDescriptor.UNKNOWN_LENGTH)
+    }
+
     override fun openFile(uri: android.net.Uri, mode: String): ParcelFileDescriptor {
         val documentId = TestDocumentsStore.documentIdFromUri(uri)
         val file = requireFile(documentId)
@@ -35,7 +40,14 @@ class TestDocumentsProvider : ContentProvider() {
             file.parentFile?.mkdirs()
             file.createNewFile()
         }
-        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode))
+        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(normalizeMode(mode)))
+    }
+
+    private fun normalizeMode(mode: String): String {
+        return when (mode) {
+            "wt", "w", "rw", "rwt" -> mode
+            else -> "w"
+        }
     }
 
     override fun getType(uri: android.net.Uri): String = mimeTypeFor(requireFile(TestDocumentsStore.documentIdFromUri(uri)))

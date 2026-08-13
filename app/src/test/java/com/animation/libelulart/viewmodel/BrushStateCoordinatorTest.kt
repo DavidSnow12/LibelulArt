@@ -83,6 +83,18 @@ class BrushStateCoordinatorTest {
     }
 
     @Test
+    fun selectTool_smudge_keepsSmudgeIdentity() {
+        coordinator.selectTool(DrawingTool.SMUDGE)
+        assertEquals(DrawingTool.SMUDGE, coordinator.currentTool)
+    }
+
+    @Test
+    fun selectTool_magicWand_doesNotRemapToLasso() {
+        coordinator.selectTool(DrawingTool.MAGIC_WAND)
+        assertEquals(DrawingTool.MAGIC_WAND, coordinator.currentTool)
+    }
+
+    @Test
     fun selectTool_triggersAutosave() {
         coordinator.selectTool(DrawingTool.BRUSH)
         assertTrue(autosaveCount > 0)

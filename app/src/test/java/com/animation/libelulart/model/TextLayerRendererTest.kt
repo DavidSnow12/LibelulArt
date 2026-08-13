@@ -11,10 +11,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TextLayerRendererTest {
 
     @Test
@@ -24,6 +27,19 @@ class TextLayerRendererTest {
         assertTrue(metrics.width > 0f)
         assertTrue(metrics.height > 0f)
         assertEquals(1, metrics.lineCount)
+    }
+
+    @Test
+    fun measureText_usesIntrinsicWidth_notMaxCanvasWidth() {
+        val metrics = TextLayerRenderer.measureText(
+            content = TextLayerContent(text = "Hi", sizeSp = 24f),
+            typeface = Typeface.SANS_SERIF,
+            maxCanvasWidth = 4096
+        )
+        // Previously this returned 4096 (StaticLayout width). Must be natural text size.
+        assertTrue("width=${metrics.width}", metrics.width < 512f)
+        assertTrue("width=${metrics.width}", metrics.width >= 1f)
+        assertTrue(metrics.width < 4096f * 0.5f)
     }
 
     @Test
@@ -52,7 +68,49 @@ class TextLayerRendererTest {
         assertFalse(bmp.isRecycled)
         assertTrue(bmp.width > 0)
         assertTrue(bmp.height > 0)
+        assertTrue("unexpected full-canvas bake width=${bmp.width}", bmp.width < 800)
         assertEquals(android.graphics.Bitmap.Config.ARGB_8888, bmp.config)
+    }
+
+    @Test
+    fun render_nonUniformScale_widensBitmap() {
+        val base = TextLayerRenderer.render(
+            TextLayerContent(text = "Wide", sizeSp = 32f, scaleX = 1f, scaleY = 1f),
+            Typeface.SANS_SERIF
+        )
+        val stretched = TextLayerRenderer.render(
+            TextLayerContent(text = "Wide", sizeSp = 32f, scaleX = 2f, scaleY = 1f),
+            Typeface.SANS_SERIF
+        )
+        assertTrue(
+            "scaleX=2 should roughly double width: base=${base.width} stretched=${stretched.width}",
+            stretched.width >= base.width * 1.7f
+        )
+        assertTrue(
+            "scaleY=1 should keep height similar: base=${base.height} stretched=${stretched.height}",
+            abs(stretched.height - base.height) <= base.height * 0.25f + 2f
+        )
+    }
+
+    @Test
+    fun render_hasOpaquePixelsForBlackText() {
+        val bmp = TextLayerRenderer.render(
+            TextLayerContent(text = "X", sizeSp = 48f, color = Color.BLACK),
+            Typeface.SANS_SERIF
+        )
+        var opaque = 0
+        val stepX = (bmp.width / 8).coerceAtLeast(1)
+        val stepY = (bmp.height / 8).coerceAtLeast(1)
+        var y = 0
+        while (y < bmp.height) {
+            var x = 0
+            while (x < bmp.width) {
+                if (Color.alpha(bmp.getPixel(x, y)) > 16) opaque++
+                x += stepX
+            }
+            y += stepY
+        }
+        assertTrue("expected painted text pixels, opaqueSamples=$opaque", opaque > 0)
     }
 
     @Test
@@ -80,6 +138,23 @@ class TextLayerRendererTest {
             assertTrue("$shape width", bmp.width > 0)
             assertTrue("$shape height", bmp.height > 0)
         }
+    }
+
+    @Test
+    fun render_capsOversizedScaledBitmap() {
+        val bitmap = TextLayerRenderer.render(
+            content = TextLayerContent(
+                text = "Huge",
+                sizeSp = 400f,
+                scaleX = 8f,
+                scaleY = 8f
+            ),
+            typeface = Typeface.SANS_SERIF,
+            maxCanvasWidth = 256
+        )
+        assertTrue(bitmap.width <= 256)
+        assertTrue(bitmap.height <= 256)
+        bitmap.recycle()
     }
 
     @Test

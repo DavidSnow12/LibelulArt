@@ -175,6 +175,141 @@ class DrawingViewInteractionTest {
         )
     }
 
+    @Test
+    fun twoFingerHorizontalPan_movesViewportWithoutUndo() {
+        var undoCount = 0
+        view.onUndoRequested = { undoCount++ }
+        val before = view.getViewportTranslationForTesting()
+        val startA = PointF(200f, 240f)
+        val startB = PointF(280f, 240f)
+        val movedA = PointF(140f, 246f)
+        val movedB = PointF(220f, 244f)
+
+        dispatchTwoFingerDrag(startA, startB, movedA, movedB, holdBeforeUpMs = 80L)
+
+        val after = view.getViewportTranslationForTesting()
+        assertTrue(
+            "two-finger pan should move the canvas, before=$before after=$after",
+            after.x != before.x || after.y != before.y
+        )
+        assertEquals("horizontal two-finger pan must not undo", 0, undoCount)
+    }
+
+    @Test
+    fun twoFingerPinch_zoomsWithoutUndo() {
+        var undoCount = 0
+        view.onUndoRequested = { undoCount++ }
+        val beforeScale = view.getCurrentScaleForTesting()
+        val startA = PointF(120f, 200f)
+        val startB = PointF(300f, 200f)
+        val movedA = PointF(170f, 200f)
+        val movedB = PointF(250f, 200f)
+
+        dispatchTwoFingerDrag(startA, startB, movedA, movedB, holdBeforeUpMs = 80L)
+
+        assertTrue(
+            "pinch should change scale, before=$beforeScale after=${view.getCurrentScaleForTesting()}",
+            view.getCurrentScaleForTesting() != beforeScale
+        )
+        assertEquals("pinch must not undo", 0, undoCount)
+    }
+
+    @Test
+    fun twoFingerHoldThenLift_doesNotUndo() {
+        var undoCount = 0
+        view.onUndoRequested = { undoCount++ }
+        val a = PointF(180f, 180f)
+        val b = PointF(260f, 180f)
+        val downTime = 1_000L
+        view.onTouchEvent(MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, a.x, a.y, 0))
+        view.onTouchEvent(obtainMultiPointerEvent(downTime, downTime + 8, MotionEvent.ACTION_POINTER_DOWN, 1, listOf(a, b)))
+        view.onTouchEvent(obtainMultiPointerEvent(downTime, downTime + 300, MotionEvent.ACTION_UP, 0, listOf(a, b)))
+        assertEquals("hesitating with two fingers must not undo", 0, undoCount)
+    }
+
+    @Test
+    fun twoFingerSmallTwistWhilePanning_doesNotRotateViewport() {
+        val beforeRot = view.getViewportRotationDegForTesting()
+        val startA = PointF(180f, 200f)
+        val startB = PointF(280f, 200f)
+        val pivot = PointF(230f, 200f)
+        val movedA = rotateAround(startA, pivot, 6f).apply { x += 36f; y += 10f }
+        val movedB = rotateAround(startB, pivot, 6f).apply { x += 36f; y += 10f }
+
+        dispatchTwoFingerDrag(startA, startB, movedA, movedB, holdBeforeUpMs = 80L)
+
+        val afterRot = view.getViewportRotationDegForTesting()
+        assertTrue(
+            "small twist during pan should stay locked, before=$beforeRot after=$afterRot",
+            kotlin.math.abs(afterRot - beforeRot) < 2f
+        )
+    }
+
+    @Test
+    fun twoFingerDeliberateTwist_rotatesViewport() {
+        val beforeRot = view.getViewportRotationDegForTesting()
+        val startA = PointF(180f, 200f)
+        val startB = PointF(280f, 200f)
+        val pivot = PointF(230f, 200f)
+        val movedA = rotateAround(startA, pivot, 32f)
+        val movedB = rotateAround(startB, pivot, 32f)
+
+        dispatchTwoFingerDrag(startA, startB, movedA, movedB, holdBeforeUpMs = 80L)
+
+        val afterRot = view.getViewportRotationDegForTesting()
+        assertTrue(
+            "clear twist should rotate the canvas, before=$beforeRot after=$afterRot",
+            kotlin.math.abs(afterRot - beforeRot) > 12f
+        )
+    }
+
+    @Test
+    fun firstFingerSlideThenSecondFinger_doesNotUndo() {
+        var undoCount = 0
+        view.onUndoRequested = { undoCount++ }
+        val downTime = 2_000L
+        view.onTouchEvent(MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, 160f, 220f, 0))
+        view.onTouchEvent(MotionEvent.obtain(downTime, downTime + 16, MotionEvent.ACTION_MOVE, 280f, 220f, 0))
+        val a = PointF(280f, 220f)
+        val b = PointF(360f, 220f)
+        view.onTouchEvent(obtainMultiPointerEvent(downTime, downTime + 24, MotionEvent.ACTION_POINTER_DOWN, 1, listOf(a, b)))
+        view.onTouchEvent(obtainMultiPointerEvent(downTime, downTime + 40, MotionEvent.ACTION_MOVE, 0, listOf(PointF(268f, 224f), PointF(348f, 218f))))
+        view.onTouchEvent(obtainMultiPointerEvent(downTime, downTime + 56, MotionEvent.ACTION_UP, 0, listOf(PointF(268f, 224f), PointF(348f, 218f))))
+        assertEquals("stale first-finger travel must not classify as undo", 0, undoCount)
+    }
+
+    private fun dispatchTwoFingerDrag(
+        startA: PointF,
+        startB: PointF,
+        endA: PointF,
+        endB: PointF,
+        holdBeforeUpMs: Long
+    ) {
+        val downTime = System.currentTimeMillis()
+        view.onTouchEvent(MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, startA.x, startA.y, 0))
+        view.onTouchEvent(obtainMultiPointerEvent(downTime, downTime + 8, MotionEvent.ACTION_POINTER_DOWN, 1, listOf(startA, startB)))
+        view.onTouchEvent(obtainMultiPointerEvent(downTime, downTime + 24, MotionEvent.ACTION_MOVE, 0, listOf(endA, endB)))
+        view.onTouchEvent(
+            obtainMultiPointerEvent(
+                downTime,
+                downTime + 24 + holdBeforeUpMs,
+                MotionEvent.ACTION_UP,
+                0,
+                listOf(endA, endB)
+            )
+        )
+    }
+
+    private fun rotateAround(point: PointF, pivot: PointF, degrees: Float): PointF {
+        val rad = Math.toRadians(degrees.toDouble())
+        val dx = point.x - pivot.x
+        val dy = point.y - pivot.y
+        return PointF(
+            (pivot.x + dx * kotlin.math.cos(rad) - dy * kotlin.math.sin(rad)).toFloat(),
+            (pivot.y + dx * kotlin.math.sin(rad) + dy * kotlin.math.cos(rad)).toFloat()
+        )
+    }
+
     private fun dispatchStroke(start: PointF, end: PointF) {
         val downTime = System.currentTimeMillis()
         view.onTouchEvent(MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, start.x, start.y, 0))

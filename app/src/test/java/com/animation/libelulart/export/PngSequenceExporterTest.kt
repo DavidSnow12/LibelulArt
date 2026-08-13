@@ -73,6 +73,28 @@ class PngSequenceExporterTest {
 
         assertFalse(result.success)
         assertTrue(result.errorMessage?.contains("failure", ignoreCase = true) == true)
+        assertFalse(
+            "failed export must not leave the destination folder",
+            File(gateway.fileFor(gateway.rootTreeUri()), "png_export").exists()
+        )
+    }
+
+    @Test
+    fun export_cancelRemovesPartialFolder() {
+        val frames = listOf(solidBitmap(0xFFFF0000.toInt()), solidBitmap(0xFF00FF00.toInt()))
+        try {
+            exporter.export(
+                request = exportRequest(),
+                provider = bitmapListAsFrameProvider(frames),
+                ownsFrames = false,
+                onProgress = { done, _ ->
+                    if (done >= 1) throw ExportCancelledException()
+                }
+            )
+            org.junit.Assert.fail("Expected ExportCancelledException")
+        } catch (_: ExportCancelledException) {
+        }
+        assertFalse(File(gateway.fileFor(gateway.rootTreeUri()), "png_export").exists())
     }
 
     private fun exportRequest(): ExportRequest {

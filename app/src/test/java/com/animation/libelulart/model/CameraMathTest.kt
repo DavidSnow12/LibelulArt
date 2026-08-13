@@ -257,4 +257,59 @@ class CameraMathTest {
         assertFalse(CameraSample(zoom = 1.01f).isIdentity)
         assertFalse(CameraSample(panX = 0.001f).isIdentity)
     }
+
+    @Test
+    fun wrapDegrees_foldsFullTurns() {
+        assertEquals(10f, CameraMath.wrapDegrees(10f), 0.001f)
+        assertEquals(-10f, CameraMath.wrapDegrees(-10f), 0.001f)
+        assertEquals(-170f, CameraMath.wrapDegrees(190f), 0.001f)
+        assertEquals(170f, CameraMath.wrapDegrees(-190f), 0.001f)
+    }
+
+    @Test
+    fun panAfterZoomAroundFocus_centerFocus_keepsPan() {
+        val (panX, panY) = CameraMath.panAfterZoomAroundFocus(
+            panX = 12f,
+            panY = -8f,
+            zoom = 1.5f,
+            zoomFactor = 2f,
+            focusX = 112f,
+            focusY = 92f,
+            stageCenterX = 100f,
+            stageCenterY = 100f
+        )
+        assertEquals(12f, panX, 0.001f)
+        assertEquals(-8f, panY, 0.001f)
+    }
+
+    @Test
+    fun panAfterZoomAroundFocus_keepsFocusInFrame() {
+        val panX0 = 0f
+        val panY0 = 0f
+        val zoom0 = 1f
+        val factor = 2f
+        val focusX = 150f
+        val focusY = 100f
+        val cx = 100f
+        val cy = 100f
+        val (panX1, panY1) = CameraMath.panAfterZoomAroundFocus(
+            panX = panX0,
+            panY = panY0,
+            zoom = zoom0,
+            zoomFactor = factor,
+            focusX = focusX,
+            focusY = focusY,
+            stageCenterX = cx,
+            stageCenterY = cy
+        )
+        val zoom1 = zoom0 * factor
+        val offset0x = (focusX - (cx + panX0)) * zoom0
+        val offset0y = (focusY - (cy + panY0)) * zoom0
+        val offset1x = (focusX - (cx + panX1)) * zoom1
+        val offset1y = (focusY - (cy + panY1)) * zoom1
+        assertEquals(offset0x, offset1x, 0.01f)
+        assertEquals(offset0y, offset1y, 0.01f)
+        assertEquals(25f, panX1, 0.01f)
+        assertEquals(0f, panY1, 0.01f)
+    }
 }

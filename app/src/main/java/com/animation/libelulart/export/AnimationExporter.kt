@@ -35,26 +35,16 @@ class AnimationExporter(context: Context) {
         checkCancel()
 
         if (request.format == ExportFormat.PNG_SEQUENCE && request.sceneScope == ExportSceneScope.ALL_SCENES) {
-            onProgress(0.1f, "Renderizando escenas…")
-            val sceneBatches = FrameRenderUtils.renderSceneFrameBatches(
+            onProgress(0.08f, "Escribiendo PNG…")
+            return pngSequenceExporter.exportAllScenesStreaming(
+                request = request,
                 project = project,
-                backgroundMode = request.backgroundMode,
-                backgroundColor = request.backgroundColor
-            )
-            if (sceneBatches.isEmpty()) {
-                return ExportResult(success = false, errorMessage = "No se pudieron generar frames")
-            }
-            return try {
-                checkCancel()
-                onProgress(0.55f, "Escribiendo PNG…")
-                pngSequenceExporter.exportSceneBatches(request, sceneBatches).also {
-                    onProgress(1f, "Listo")
-                }
-            } finally {
-                sceneBatches.forEach { batch ->
-                    batch.frames.forEach { if (!it.isRecycled) it.recycle() }
-                }
-            }
+                onProgress = { done, total ->
+                    checkCancel()
+                    onProgress(0.1f + 0.85f * done / total.coerceAtLeast(1), "PNG $done/$total")
+                },
+                isCancelled = isCancelled
+            ).also { onProgress(1f, "Listo") }
         }
 
         // Sprint3 E-10: multi-scene bundle has its own provider loop.
@@ -148,18 +138,15 @@ class AnimationExporter(context: Context) {
         onProgress(0.08f, "Codificando…")
 
         val result = when (request.format) {
-            ExportFormat.PNG_SEQUENCE -> {
-                val frames = materialize(provider) { done, total ->
+            ExportFormat.PNG_SEQUENCE -> pngSequenceExporter.export(
+                request = requestWithAudio,
+                provider = provider,
+                ownsFrames = true,
+                onProgress = { done, total ->
                     checkCancel()
-                    onProgress(0.1f + 0.7f * done / total.coerceAtLeast(1), "PNG $done/$total")
+                    onProgress(0.1f + 0.85f * done / total.coerceAtLeast(1), "PNG $done/$total")
                 }
-                try {
-                    onProgress(0.85f, "Escribiendo PNG…")
-                    pngSequenceExporter.export(requestWithAudio, frames)
-                } finally {
-                    frames.forEach { if (!it.isRecycled) it.recycle() }
-                }
-            }
+            )
             ExportFormat.MP4_H264 -> mp4Exporter.export(
                 request = requestWithAudio,
                 provider = provider,
@@ -169,54 +156,42 @@ class AnimationExporter(context: Context) {
                 },
                 isCancelled = isCancelled
             )
-            ExportFormat.VIDEO_ALPHA_EXPERIMENTAL -> {
-                val frames = materialize(provider) { done, total ->
+            ExportFormat.VIDEO_ALPHA_EXPERIMENTAL -> alphaVideoExporter.export(
+                request = requestWithAudio,
+                provider = provider,
+                ownsFrames = true,
+                onProgress = { done, total ->
                     checkCancel()
-                    onProgress(0.1f + 0.6f * done / total.coerceAtLeast(1), "Frames $done/$total")
+                    onProgress(0.1f + 0.85f * done / total.coerceAtLeast(1), "Alpha $done/$total")
                 }
-                try {
-                    onProgress(0.75f, "Codificando Alpha…")
-                    alphaVideoExporter.export(requestWithAudio, frames)
-                } finally {
-                    frames.forEach { if (!it.isRecycled) it.recycle() }
-                }
-            }
-            ExportFormat.GIF -> {
-                val frames = materialize(provider) { done, total ->
+            )
+            ExportFormat.GIF -> gifExporter.export(
+                request = requestWithAudio,
+                provider = provider,
+                ownsFrames = true,
+                onProgress = { done, total ->
                     checkCancel()
-                    onProgress(0.1f + 0.7f * done / total.coerceAtLeast(1), "GIF $done/$total")
+                    onProgress(0.1f + 0.85f * done / total.coerceAtLeast(1), "GIF $done/$total")
                 }
-                try {
-                    onProgress(0.85f, "Escribiendo GIF…")
-                    gifExporter.export(requestWithAudio, frames)
-                } finally {
-                    frames.forEach { if (!it.isRecycled) it.recycle() }
-                }
-            }
-            ExportFormat.WEBP_ANIMATED -> {
-                val frames = materialize(provider) { done, total ->
+            )
+            ExportFormat.WEBP_ANIMATED -> webpExporter.export(
+                request = requestWithAudio,
+                provider = provider,
+                ownsFrames = true,
+                onProgress = { done, total ->
                     checkCancel()
-                    onProgress(0.1f + 0.7f * done / total.coerceAtLeast(1), "WebP $done/$total")
+                    onProgress(0.1f + 0.85f * done / total.coerceAtLeast(1), "WebP $done/$total")
                 }
-                try {
-                    onProgress(0.85f, "Escribiendo WebP…")
-                    webpExporter.export(requestWithAudio, frames)
-                } finally {
-                    frames.forEach { if (!it.isRecycled) it.recycle() }
-                }
-            }
-            ExportFormat.SPRITE_SHEET -> {
-                val frames = materialize(provider) { done, total ->
+            )
+            ExportFormat.SPRITE_SHEET -> spriteSheetExporter.export(
+                request = requestWithAudio,
+                provider = provider,
+                ownsFrames = true,
+                onProgress = { done, total ->
                     checkCancel()
-                    onProgress(0.1f + 0.7f * done / total.coerceAtLeast(1), "Sprite $done/$total")
+                    onProgress(0.1f + 0.85f * done / total.coerceAtLeast(1), "Sprite $done/$total")
                 }
-                try {
-                    onProgress(0.85f, "Escribiendo sprite sheet…")
-                    spriteSheetExporter.export(requestWithAudio, frames)
-                } finally {
-                    frames.forEach { if (!it.isRecycled) it.recycle() }
-                }
-            }
+            )
             ExportFormat.EXPORT_BUNDLE -> {
                 // Handled above; keep branch for exhaustiveness.
                 exportBundleExporter.export(project, requestWithAudio, onProgress, isCancelled)
@@ -275,17 +250,6 @@ class AnimationExporter(context: Context) {
             metadataDescription = request.metadataDescription.ifBlank { m.description },
             metadataCopyright = request.metadataCopyright.ifBlank { m.copyright }
         )
-    }
-
-    private fun materialize(
-        provider: ExportFrameProvider,
-        onFrame: (done: Int, total: Int) -> Unit = { _, _ -> }
-    ): List<android.graphics.Bitmap> {
-        val total = provider.frameCount
-        return List(total) { index ->
-            onFrame(index + 1, total)
-            provider.createFrame(index)
-        }
     }
 
     /**

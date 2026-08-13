@@ -175,7 +175,18 @@ data class TextLayerContent(
     val bubbleStrokeWidth: Float = 4f,
     val bubblePadding: Float = 24f,
     val tailAnchor: BubbleTailAnchor = BubbleTailAnchor(),
-    val maxLines: Int = 0
+    val maxLines: Int = 0,
+    /**
+     * Non-uniform stretch relative to natural glyph metrics (1 = no stretch).
+     * Applied at bake time via canvas scale so quality stays crisp.
+     */
+    val scaleX: Float = 1f,
+    val scaleY: Float = 1f,
+    /**
+     * Clockwise rotation in degrees baked around the text center.
+     * Accumulated across transform gestures so re-edits keep the angle.
+     */
+    val rotationDeg: Float = 0f
 )
 
 data class CompositedLayer(
@@ -282,7 +293,9 @@ data class TimelineBlock(
      * (0 = use default palette by type).
      */
     var labelColor: Int = 0
-)
+) {
+    fun deepCopy(): TimelineBlock = copy(frame = frame.deepCopy())
+}
 
 /**
  * Represents a scene with free timeline blocks.
@@ -300,7 +313,15 @@ data class Scene(
      * without the field load as defaults via repository migration).
      */
     var onionSkinSettings: OnionSkinSettings = OnionSkinSettings()
-)
+) {
+    fun deepCopy(): Scene = copy(
+        blocks = blocks.map { it.deepCopy() }.toMutableList(),
+        markers = markers.map { it.copy() }.toMutableList(),
+        audioClips = audioClips.map { it.copy() }.toMutableList(),
+        cameraKeyframes = cameraKeyframes.map { it.copy() }.toMutableList(),
+        onionSkinSettings = onionSkinSettings.copy()
+    )
+}
 
 data class TimelineMarker(
     val id: Long = System.nanoTime(),
@@ -506,8 +527,15 @@ data class AnimationProject(
     var brushToolSettings: BrushSettings = brushSettings.copy(tool = DrawingTool.BRUSH),
     var eraserToolSettings: BrushSettings = brushSettings.copy(tool = DrawingTool.ERASER),
     /** Sprint3 E-24 */
-    var metadata: ProjectMetadata = ProjectMetadata()
-)
+    var metadata: ProjectMetadata = ProjectMetadata(),
+    /** U-11: tracing overlay placement (editor-only). */
+    var referenceOverlay: ReferenceOverlayState = ReferenceOverlayState()
+) {
+    /** Isolated copy of scenes/rasters so export can run while the user keeps drawing. */
+    fun deepCopyForExport(): AnimationProject = copy(
+        scenes = scenes.map { it.deepCopy() }.toMutableList()
+    )
+}
 
 /**
  * Available drawing tools.

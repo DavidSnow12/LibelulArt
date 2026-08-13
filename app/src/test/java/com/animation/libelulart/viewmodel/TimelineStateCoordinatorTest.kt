@@ -374,4 +374,33 @@ class TimelineStateCoordinatorTest {
         coordinator.addBlocksFromBoxSelection(0f, 3f, 0f, 1f)
         assertTrue(coordinator.selectedBlockIds.isEmpty())
     }
+
+    @Test
+    fun beginPlayheadScrub_setsSessionSlot() {
+        assertTrue(coordinator.beginPlayheadScrub(2.5f, playheadDragAnchorPx = 4f))
+        assertEquals(2.5f, coordinator.timelineScrubSession?.scrubSlot)
+        assertEquals(4f, coordinator.timelineScrubSession?.playheadDragAnchorPx)
+    }
+
+    @Test
+    fun updatePlayheadScrub_sameSlot_keepsSession() {
+        coordinator.beginPlayheadScrub(1f)
+        val session = coordinator.timelineScrubSession
+        coordinator.updatePlayheadScrub(1f)
+        assertTrue(session === coordinator.timelineScrubSession)
+    }
+
+    @Test
+    fun updatePlayheadScrub_movesFractionalSlot() {
+        coordinator.beginPlayheadScrub(1f)
+        coordinator.updatePlayheadScrub(3.25f)
+        assertEquals(3.25f, coordinator.timelineScrubSession?.scrubSlot)
+    }
+
+    @Test
+    fun endPlayheadScrub_clearsSession() {
+        coordinator.beginPlayheadScrub(1f)
+        coordinator.endPlayheadScrub()
+        assertNull(coordinator.timelineScrubSession)
+    }
 }

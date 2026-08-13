@@ -58,7 +58,7 @@ val DEFAULT_QUICK_RADIAL_ITEMS: List<QuickRadialItem> = listOf(
     QuickRadialItem(QuickRadialAction.PEN, "Lápiz", "𖥅"),
     QuickRadialItem(QuickRadialAction.BRUSH, "Pincel", "✦"),
     QuickRadialItem(QuickRadialAction.ERASER, "Borrar", "⌫"),
-    QuickRadialItem(QuickRadialAction.SMUDGE, "Smudge", "≈"),
+    QuickRadialItem(QuickRadialAction.SMUDGE, "Difuminar", "≋"),
     QuickRadialItem(QuickRadialAction.FILL, "Relleno", "ꗃ"),
     QuickRadialItem(QuickRadialAction.LASSO, "Lazo", "𖣸"),
     QuickRadialItem(QuickRadialAction.EYEDROPPER, "Gotero", "⊕"),
@@ -172,6 +172,7 @@ fun QuickRadialMenu(
                     QuickRadialAction.PEN -> currentTool == DrawingTool.PEN
                     QuickRadialAction.BRUSH -> currentTool == DrawingTool.BRUSH
                     QuickRadialAction.ERASER -> currentTool == DrawingTool.ERASER
+                    QuickRadialAction.SMUDGE -> currentTool == DrawingTool.SMUDGE
                     QuickRadialAction.FILL -> currentTool == DrawingTool.FILL
                     QuickRadialAction.LASSO -> currentTool == DrawingTool.LASSO ||
                         currentTool == DrawingTool.TRANSFORM

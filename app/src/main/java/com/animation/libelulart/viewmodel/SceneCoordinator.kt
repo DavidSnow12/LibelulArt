@@ -268,6 +268,13 @@ class SceneCoordinator(
     }
 
     private fun cloneScene(source: Scene, nameOverride: String): Scene {
+        var nextClipId = System.nanoTime()
+        val audioIdMap = LinkedHashMap<Long, Long>(source.audioClips.size)
+        val clonedClips = source.audioClips.map { clip ->
+            val newId = nextClipId++
+            audioIdMap[clip.id] = newId
+            clip.copy(id = newId)
+        }.toMutableList()
         val blocks = source.blocks
             .sortedWith(compareBy<TimelineBlock> { it.timeIndex }.thenBy { it.laneIndex }.thenBy { it.id })
             .map { block ->
@@ -286,7 +293,10 @@ class SceneCoordinator(
                         activeLayerId = clonedLayers.getOrNull(activeIndex)?.id ?: clonedLayers.firstOrNull()?.id,
                         durationMs = block.frame.durationMs,
                         durationMultiplier = block.frame.durationMultiplier
-                    )
+                    ),
+                    isAudio = block.isAudio,
+                    audioClipId = block.audioClipId?.let { audioIdMap[it] },
+                    labelColor = block.labelColor
                 )
             }
             .toMutableList()
@@ -294,7 +304,7 @@ class SceneCoordinator(
             name = nameOverride.trim().ifBlank { "${source.name} Copy" },
             blocks = blocks,
             markers = source.markers.map { it.copy(id = System.nanoTime()) }.toMutableList(),
-            audioClips = source.audioClips.map { it.copy(id = System.nanoTime()) }.toMutableList(),
+            audioClips = clonedClips,
             cameraKeyframes = source.cameraKeyframes.map { it.copy(id = System.nanoTime()) }.toMutableList(),
             // Sprint2 T-5: duplicate per-scene onion settings
             onionSkinSettings = source.onionSkinSettings.copy()

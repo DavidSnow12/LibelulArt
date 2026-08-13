@@ -54,7 +54,6 @@ import com.animation.libelulart.data.project.ProjectSummary
 import com.animation.libelulart.ui.UiTestTags
 import com.animation.libelulart.ui.project.ProjectSettingsMode
 import com.animation.libelulart.ui.project.ProjectSettingsSheet
-import com.animation.libelulart.ui.project.RestoreDialog
 import com.animation.libelulart.ui.theme.AccentPink
 import com.animation.libelulart.ui.theme.DarkBackground
 import com.animation.libelulart.ui.theme.DarkPanel
@@ -267,7 +266,7 @@ fun HomeScreen(
                             // (Dispatchers.IO) and only advances to the editor once the
                             // load has completed successfully.
                             viewModel.loadProjectAsync(project.id) { success ->
-                                if (success && viewModel.pendingRestoreProjectInfo == null) {
+                                if (success) {
                                     onOpenEditor()
                                 }
                             }
@@ -292,6 +291,23 @@ fun HomeScreen(
             .zIndex(10f)
             .testTag(UiTestTags.HOME_FILE_DROP_BANNER)
     )
+
+    if (viewModel.isOpeningProject) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.28f))
+                .zIndex(14f)
+                .testTag(UiTestTags.HOME_OPENING_OVERLAY),
+            contentAlignment = Alignment.Center
+        ) {
+            androidx.compose.material3.CircularProgressIndicator(
+                modifier = Modifier.size(36.dp),
+                strokeWidth = 3.dp,
+                color = AccentPink
+            )
+        }
+    }
     } // Box root (U-15 drop target)
 
     if (showCreateSheet) {
@@ -356,23 +372,6 @@ fun HomeScreen(
         )
     }
 
-    viewModel.pendingRestoreProjectInfo?.let { info ->
-        RestoreDialog(
-            projectName = info.projectName,
-            onRestore = {
-                viewModel.restoreProjectAutosave(info.projectId)
-                if (!info.isStartupRestore) {
-                    onOpenEditor()
-                }
-            },
-            onDiscard = {
-                viewModel.discardProjectAutosave(info.projectId)
-                if (!info.isStartupRestore) {
-                    onOpenEditor()
-                }
-            }
-        )
-    }
 }
 
 @Composable
@@ -463,7 +462,7 @@ private fun ProjectCard(
     if (frames.size > 1) {
         LaunchedEffect(frames, isWindowFocused) {
             if (!isWindowFocused) return@LaunchedEffect
-            val delayMs = (1000L / project.fps).coerceIn(50L, 1000L)
+            val delayMs = (1000L / project.fps.coerceAtLeast(1)).coerceIn(50L, 1000L)
             while (true) {
                 kotlinx.coroutines.delay(delayMs)
                 currentFrameIndex = (currentFrameIndex + 1) % frames.size

@@ -41,7 +41,10 @@ class TextLayerContentSerializationTest {
             bubbleStrokeWidth = 6f,
             bubblePadding = 20f,
             tailAnchor = BubbleTailAnchor(0.25f, 1f),
-            maxLines = 3
+            maxLines = 3,
+            scaleX = 1.5f,
+            scaleY = 0.8f,
+            rotationDeg = 33f
         )
         val project = AnimationProject(name = "TextRoundTrip")
         val layer = project.scenes.first().blocks.first().frame.layers.first()
@@ -70,6 +73,9 @@ class TextLayerContentSerializationTest {
         assertEquals(content.tailAnchor.xRatio, round.tailAnchor.xRatio, 0.01f)
         assertEquals(content.tailAnchor.yRatio, round.tailAnchor.yRatio, 0.01f)
         assertEquals(content.maxLines, round.maxLines)
+        assertEquals(content.scaleX, round.scaleX, 0.01f)
+        assertEquals(content.scaleY, round.scaleY, 0.01f)
+        assertEquals(content.rotationDeg, round.rotationDeg, 0.01f)
     }
 
     @Test

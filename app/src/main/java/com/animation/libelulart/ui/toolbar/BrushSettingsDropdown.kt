@@ -1,6 +1,5 @@
 package com.animation.libelulart.ui.toolbar
 
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
@@ -42,6 +41,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,7 +65,9 @@ import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.model.browserCategory
 import com.animation.libelulart.model.browserTags
 import com.animation.libelulart.model.favoriteKey
+import com.animation.libelulart.R
 import com.animation.libelulart.ui.theme.AccentPink
+import com.animation.libelulart.ui.theme.DarkPanel
 import com.animation.libelulart.ui.theme.DarkSurface
 import com.animation.libelulart.ui.theme.DarkSurfaceVariant
 import com.animation.libelulart.ui.theme.DividerColor
@@ -75,6 +77,8 @@ import com.animation.libelulart.ui.theme.WarmAccent
 import com.animation.libelulart.viewmodel.AnimationViewModel
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+
+private enum class BrushLibraryStackedPane { LIBRARY, TUNING }
 
 @Composable
 internal fun BrushSettingsDropdown(
@@ -98,9 +102,11 @@ internal fun BrushSettingsDropdown(
     val dropdownMaxHeight = layout.dropdownMaxHeight
     val menuOffsetX = layout.menuOffsetX
     val tuningPanelWidth = layout.tuningPanelWidth
-    val isCompactLayout = configuration.screenWidthDp < 1000
+    val isCompactLayout = layout.isCompact
+    var stackedPane by remember { mutableStateOf(BrushLibraryStackedPane.LIBRARY) }
     LaunchedEffect(isCompactLayout) {
         viewModel.updateBrushLibraryCompactLayout(isCompactLayout)
+        if (!isCompactLayout) stackedPane = BrushLibraryStackedPane.LIBRARY
     }
     val basePresets = remember(viewModel.brushPresets, tool) {
         viewModel.brushPresets
@@ -237,226 +243,417 @@ internal fun BrushSettingsDropdown(
         )
     }
     val activeTextureReference = viewModel.brushSettings.customTexturePath
+    val showLibraryPane = !isCompactLayout || stackedPane == BrushLibraryStackedPane.LIBRARY
+    val showTuningPane = !isCompactLayout || stackedPane == BrushLibraryStackedPane.TUNING
+    val toolTitle = if (tool == DrawingTool.PEN) {
+        stringResource(R.string.brush_library_tool_pen)
+    } else {
+        stringResource(R.string.brush_library_tool_brush)
+    }
+    val toolSubtitle = if (tool == DrawingTool.PEN) {
+        stringResource(R.string.brush_library_subtitle_pen)
+    } else {
+        stringResource(R.string.brush_library_subtitle_brush)
+    }
+    val activeName = activePreset?.name ?: stringResource(R.string.brush_library_no_preset)
+    val filteredEmpty = viewModel.brushBrowserQuery.isNotBlank() ||
+        viewModel.brushBrowserActiveTag != null ||
+        viewModel.brushBrowserFavoritesOnly
+
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        offset = DpOffset(menuOffsetX, 8.dp),
+        offset = DpOffset(menuOffsetX, 6.dp),
         modifier = Modifier
             .width(dropdownWidth)
             .heightIn(max = dropdownMaxHeight)
-            .background(DarkSurface, RoundedCornerShape(14.dp))
-            .padding(8.dp)
+            .background(DarkPanel, RoundedCornerShape(layout.cornerRadius))
+            .border(1.dp, DividerColor.copy(alpha = 0.45f), RoundedCornerShape(layout.cornerRadius))
+            .padding(if (isCompactLayout) 10.dp else 12.dp)
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isCompactLayout) 8.dp else 10.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = dropdownMaxHeight - 16.dp)
+                .heightIn(max = dropdownMaxHeight - 20.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Brush Library",
-                        color = TextPrimary,
-                        fontSize = if (isCompactLayout) 15.sp else 17.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        if (tool == DrawingTool.PEN) {
-                            "Sketching e inking con navegador vertical"
-                        } else {
-                            "Brushes, markers y texturas con navegador vertical"
-                        },
-                        color = TextSecondary,
-                        fontSize = if (isCompactLayout) 9.sp else 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(if (isCompactLayout) 4.dp else 6.dp)) {
-                    BrushActionChip(label = if (isCompactLayout) "Imp" else "Importar", onClick = onImportPresets)
-                    BrushActionChip(label = if (isCompactLayout) "Exp" else "Exportar", onClick = onExportPresets)
-                    BrushActionChip(label = "Guardar", accent = true, onClick = viewModel::showSaveBrushPresetDialog)
-                }
-            }
-
-            Crossfade(targetState = activePreset?.name ?: "Sin preset aplicado", label = "activePresetSummary") { activeName ->
-                Text(
-                    text = "Activo: $activeName",
-                    color = if (activePreset != null) AccentPink else TextSecondary,
-                    fontSize = 9.sp
-                )
-            }
-
-            BrushBrowserSearchBar(
-                query = viewModel.brushBrowserQuery,
-                onQueryChange = viewModel::updateBrushBrowserQuery,
-                favoritesOnly = viewModel.brushBrowserFavoritesOnly,
-                onToggleFavorites = viewModel::toggleBrushBrowserFavoritesOnly,
-                sortMode = viewModel.brushBrowserSortMode,
-                onSortMode = viewModel::setBrushBrowserSortMode,
-                compact = isCompactLayout
+            BrushLibraryHeader(
+                title = stringResource(R.string.brush_library_title),
+                toolTitle = toolTitle,
+                subtitle = toolSubtitle,
+                activeName = activeName,
+                hasActivePreset = activePreset != null,
+                compact = isCompactLayout,
+                onImport = onImportPresets,
+                onExport = onExportPresets,
+                onSave = viewModel::showSaveBrushPresetDialog
             )
 
-            if (availableTags.isNotEmpty()) {
-                BrushBrowserTagRow(
-                    tags = availableTags,
-                    activeTag = viewModel.brushBrowserActiveTag,
-                    onSelectTag = { tag ->
-                        viewModel.selectBrushBrowserTag(
-                            if (viewModel.brushBrowserActiveTag == tag) null else tag
-                        )
-                    }
+            if (isCompactLayout) {
+                BrushLibraryPaneTabs(
+                    selected = stackedPane,
+                    onSelect = { stackedPane = it }
                 )
+            }
+
+            if (showLibraryPane) {
+                BrushBrowserSearchBar(
+                    query = viewModel.brushBrowserQuery,
+                    onQueryChange = viewModel::updateBrushBrowserQuery,
+                    favoritesOnly = viewModel.brushBrowserFavoritesOnly,
+                    onToggleFavorites = viewModel::toggleBrushBrowserFavoritesOnly,
+                    sortMode = viewModel.brushBrowserSortMode,
+                    onSortMode = viewModel::setBrushBrowserSortMode,
+                    compact = isCompactLayout
+                )
+                if (availableTags.isNotEmpty()) {
+                    BrushBrowserTagRow(
+                        tags = availableTags,
+                        activeTag = viewModel.brushBrowserActiveTag,
+                        onSelectTag = { tag ->
+                            viewModel.selectBrushBrowserTag(
+                                if (viewModel.brushBrowserActiveTag == tag) null else tag
+                            )
+                        }
+                    )
+                }
             }
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = layout.contentMinHeight, max = dropdownMaxHeight - 148.dp),
+                    .heightIn(
+                        min = layout.contentMinHeight,
+                        max = dropdownMaxHeight - if (isCompactLayout) 168.dp else 156.dp
+                    ),
                 horizontalArrangement = Arrangement.spacedBy(layout.contentGap)
             ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(DarkSurfaceVariant.copy(alpha = 0.36f))
-                        .border(1.dp, DividerColor.copy(alpha = 0.24f), RoundedCornerShape(12.dp))
-                        .padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.spacedBy(layout.contentGap)
+                if (showLibraryPane) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(DarkSurface.copy(alpha = 0.72f))
+                            .border(1.dp, DividerColor.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        BrushBrowserRail(
-                            categories = visibleCategories,
-                            selectedCategory = viewModel.brushBrowserCategory,
-                            categoryCounts = categoryCounts,
-                            onSelectCategory = viewModel::selectBrushBrowserCategory,
+                        if (isCompactLayout) {
+                            BrushBrowserChipRail(
+                                categories = visibleCategories,
+                                selectedCategory = viewModel.brushBrowserCategory,
+                                categoryCounts = categoryCounts,
+                                onSelectCategory = viewModel::selectBrushBrowserCategory
+                            )
+                        }
+                        Row(
                             modifier = Modifier
-                                .width(layout.railWidth)
-                                .fillMaxHeight()
-                        )
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF2D2E31))
-                                .border(1.dp, DividerColor.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
-                                .padding(8.dp)
+                                .fillMaxWidth()
+                                .weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(layout.contentGap)
                         ) {
-                            when (viewModel.brushBrowserCategory) {
-                                BrushBrowserCategory.TEXTURES,
-                                BrushBrowserCategory.IMPORTED -> {
-                                    val visibleTextures = filteredTextures.filter {
-                                        it.browserCategory() == viewModel.brushBrowserCategory
+                            if (!isCompactLayout) {
+                                BrushBrowserRail(
+                                    categories = visibleCategories,
+                                    selectedCategory = viewModel.brushBrowserCategory,
+                                    categoryCounts = categoryCounts,
+                                    onSelectCategory = viewModel::selectBrushBrowserCategory,
+                                    modifier = Modifier
+                                        .width(layout.railWidth)
+                                        .fillMaxHeight()
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(DarkSurfaceVariant.copy(alpha = 0.28f))
+                                    .border(1.dp, DividerColor.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+                                    .padding(8.dp)
+                            ) {
+                                when (viewModel.brushBrowserCategory) {
+                                    BrushBrowserCategory.TEXTURES,
+                                    BrushBrowserCategory.IMPORTED -> {
+                                        val visibleTextures = filteredTextures.filter {
+                                            it.browserCategory() == viewModel.brushBrowserCategory
+                                        }
+                                        BrushTextureVerticalList(
+                                            title = viewModel.brushBrowserCategory.title,
+                                            subtitle = viewModel.brushBrowserCategory.subtitle,
+                                            entries = visibleTextures,
+                                            thumbnailPaths = viewModel.brushTextureThumbnailPaths,
+                                            selectedReference = activeTextureReference,
+                                            favoriteKeys = viewModel.brushFavoriteKeys,
+                                            onApply = { entry -> viewModel.applyBrushTextureReference(entry.reference) },
+                                            onToggleFavorite = viewModel::toggleTextureFavorite,
+                                            onImportTexture = onImportTexture,
+                                            onClearTexture = onClearTexture,
+                                            emptyMessage = if (filteredEmpty) {
+                                                stringResource(R.string.brush_library_empty_textures_filter)
+                                            } else {
+                                                stringResource(R.string.brush_library_empty_textures)
+                                            }
+                                        )
                                     }
-                                    BrushTextureVerticalList(
-                                        title = viewModel.brushBrowserCategory.title,
-                                        subtitle = viewModel.brushBrowserCategory.subtitle,
-                                        entries = visibleTextures,
-                                        thumbnailPaths = viewModel.brushTextureThumbnailPaths,
-                                        selectedReference = activeTextureReference,
-                                        favoriteKeys = viewModel.brushFavoriteKeys,
-                                        onApply = { entry -> viewModel.applyBrushTextureReference(entry.reference) },
-                                        onToggleFavorite = viewModel::toggleTextureFavorite,
-                                        onImportTexture = onImportTexture,
-                                        onClearTexture = onClearTexture,
-                                        emptyMessage = if (viewModel.brushBrowserQuery.isNotBlank() ||
-                                            viewModel.brushBrowserActiveTag != null ||
-                                            viewModel.brushBrowserFavoritesOnly
-                                        ) {
-                                            "Sin texturas para este filtro."
-                                        } else {
-                                            "No hay texturas en esta categoria."
-                                        }
-                                    )
-                                }
 
-                                BrushBrowserCategory.USER_BRUSHES -> {
-                                    BrushPresetVerticalList(
-                                        title = viewModel.brushBrowserCategory.title,
-                                        subtitle = viewModel.brushBrowserCategory.subtitle,
-                                        presets = userPresets,
-                                        thumbnailPaths = viewModel.brushPresetThumbnailPaths,
-                                        selectedPresetId = viewModel.lastAppliedPresetId,
-                                        selectionPulse = viewModel.brushPresetSelectionPulse,
-                                        favoriteKeys = viewModel.brushFavoriteKeys,
-                                        onApply = viewModel::applyPreset,
-                                        onToggleFavorite = viewModel::togglePresetFavorite,
-                                        onRename = { preset -> viewModel.beginRenamePreset(preset.id) },
-                                        onDelete = { preset -> viewModel.requestDeletePreset(preset.id) },
-                                        emptyMessage = if (viewModel.brushBrowserQuery.isNotBlank() ||
-                                            viewModel.brushBrowserActiveTag != null ||
-                                            viewModel.brushBrowserFavoritesOnly
-                                        ) {
-                                            "Sin pinceles para este filtro."
-                                        } else {
-                                            "Aun no tienes pinceles guardados."
-                                        }
-                                    )
-                                }
-
-                                else -> {
-                                    val categoryPresets = factoryPresets.filter {
-                                        it.browserCategory() == viewModel.brushBrowserCategory
+                                    BrushBrowserCategory.USER_BRUSHES -> {
+                                        BrushPresetVerticalList(
+                                            title = viewModel.brushBrowserCategory.title,
+                                            subtitle = viewModel.brushBrowserCategory.subtitle,
+                                            presets = userPresets,
+                                            thumbnailPaths = viewModel.brushPresetThumbnailPaths,
+                                            selectedPresetId = viewModel.lastAppliedPresetId,
+                                            selectionPulse = viewModel.brushPresetSelectionPulse,
+                                            favoriteKeys = viewModel.brushFavoriteKeys,
+                                            onApply = viewModel::applyPreset,
+                                            onToggleFavorite = viewModel::togglePresetFavorite,
+                                            onRename = { preset -> viewModel.beginRenamePreset(preset.id) },
+                                            onDelete = { preset -> viewModel.requestDeletePreset(preset.id) },
+                                            emptyMessage = if (filteredEmpty) {
+                                                stringResource(R.string.brush_library_empty_filter)
+                                            } else {
+                                                stringResource(R.string.brush_library_empty_user)
+                                            }
+                                        )
                                     }
-                                    BrushPresetVerticalList(
-                                        title = viewModel.brushBrowserCategory.title,
-                                        subtitle = viewModel.brushBrowserCategory.subtitle,
-                                        presets = categoryPresets,
-                                        thumbnailPaths = viewModel.brushPresetThumbnailPaths,
-                                        selectedPresetId = viewModel.lastAppliedPresetId,
-                                        selectionPulse = viewModel.brushPresetSelectionPulse,
-                                        favoriteKeys = viewModel.brushFavoriteKeys,
-                                        onApply = viewModel::applyPreset,
-                                        onToggleFavorite = viewModel::togglePresetFavorite,
-                                        onRename = { preset -> viewModel.beginRenamePreset(preset.id) },
-                                        onDelete = { preset -> viewModel.requestDeletePreset(preset.id) },
-                                        emptyMessage = if (viewModel.brushBrowserQuery.isNotBlank() ||
-                                            viewModel.brushBrowserActiveTag != null ||
-                                            viewModel.brushBrowserFavoritesOnly
-                                        ) {
-                                            "Sin pinceles para este filtro."
-                                        } else {
-                                            "No hay pinceles en esta familia para la herramienta actual."
+
+                                    else -> {
+                                        val categoryPresets = factoryPresets.filter {
+                                            it.browserCategory() == viewModel.brushBrowserCategory
                                         }
-                                    )
+                                        BrushPresetVerticalList(
+                                            title = viewModel.brushBrowserCategory.title,
+                                            subtitle = viewModel.brushBrowserCategory.subtitle,
+                                            presets = categoryPresets,
+                                            thumbnailPaths = viewModel.brushPresetThumbnailPaths,
+                                            selectedPresetId = viewModel.lastAppliedPresetId,
+                                            selectionPulse = viewModel.brushPresetSelectionPulse,
+                                            favoriteKeys = viewModel.brushFavoriteKeys,
+                                            onApply = viewModel::applyPreset,
+                                            onToggleFavorite = viewModel::togglePresetFavorite,
+                                            onRename = { preset -> viewModel.beginRenamePreset(preset.id) },
+                                            onDelete = { preset -> viewModel.requestDeletePreset(preset.id) },
+                                            emptyMessage = if (filteredEmpty) {
+                                                stringResource(R.string.brush_library_empty_filter)
+                                            } else {
+                                                stringResource(R.string.brush_library_empty_family)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                Column(
-                    modifier = Modifier
-                        .width(tuningPanelWidth)
-                        .fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (viewModel.showLivePreviewInTuningPanel) {
-                        BrushLivePreviewCard(
-                            preset = livePreviewPreset,
-                            textureName = textureLabel,
-                            compact = true,
-                            modifier = Modifier.fillMaxWidth()
+                if (showTuningPane) {
+                    Column(
+                        modifier = Modifier
+                            .then(
+                                if (isCompactLayout) Modifier.weight(1f)
+                                else Modifier.width(tuningPanelWidth)
+                            )
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isCompactLayout) {
+                            BrushLivePreviewCard(
+                                preset = livePreviewPreset,
+                                textureName = textureLabel,
+                                compact = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        BrushTuningPanel(
+                            tool = tool,
+                            viewModel = viewModel,
+                            presetBaseName = presetBaseName,
+                            onImportTexture = onImportTexture,
+                            onClearTexture = onClearTexture,
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                    BrushTuningPanel(
-                        tool = tool,
-                        viewModel = viewModel,
-                        presetBaseName = presetBaseName,
-                        onImportTexture = onImportTexture,
-                        onClearTexture = onClearTexture,
-                        modifier = Modifier.weight(1f)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrushLibraryHeader(
+    title: String,
+    toolTitle: String,
+    subtitle: String,
+    activeName: String,
+    hasActivePreset: Boolean,
+    compact: Boolean,
+    onImport: () -> Unit,
+    onExport: () -> Unit,
+    onSave: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = title,
+                        color = TextPrimary,
+                        fontSize = if (compact) 16.sp else 18.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = toolTitle,
+                        color = AccentPink,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(AccentPink.copy(alpha = 0.14f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
+                Text(
+                    text = subtitle,
+                    color = TextSecondary,
+                    fontSize = if (compact) 11.sp else 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
+                BrushActionChip(
+                    label = stringResource(if (compact) R.string.brush_library_import_short else R.string.brush_library_import),
+                    onClick = onImport
+                )
+                BrushActionChip(
+                    label = stringResource(if (compact) R.string.brush_library_export_short else R.string.brush_library_export),
+                    onClick = onExport
+                )
+                BrushActionChip(
+                    label = stringResource(R.string.brush_library_save),
+                    accent = true,
+                    onClick = onSave
+                )
+            }
+        }
+        Text(
+            text = stringResource(R.string.brush_library_active, activeName),
+            color = if (hasActivePreset) AccentPink else TextSecondary,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun BrushLibraryPaneTabs(
+    selected: BrushLibraryStackedPane,
+    onSelect: (BrushLibraryStackedPane) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(DarkSurfaceVariant.copy(alpha = 0.45f))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        BrushLibraryPaneTab(
+            label = stringResource(R.string.brush_library_tab_library),
+            selected = selected == BrushLibraryStackedPane.LIBRARY,
+            onClick = { onSelect(BrushLibraryStackedPane.LIBRARY) },
+            modifier = Modifier.weight(1f)
+        )
+        BrushLibraryPaneTab(
+            label = stringResource(R.string.brush_library_tab_tuning),
+            selected = selected == BrushLibraryStackedPane.TUNING,
+            onClick = { onSelect(BrushLibraryStackedPane.TUNING) },
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun BrushLibraryPaneTab(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) DarkSurface else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (selected) TextPrimary else TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun BrushBrowserChipRail(
+    categories: List<BrushBrowserCategory>,
+    selectedCategory: BrushBrowserCategory,
+    categoryCounts: Map<BrushBrowserCategory, Int>,
+    onSelectCategory: (BrushBrowserCategory) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        categories.forEach { category ->
+            val selected = selectedCategory == category
+            val accent = browserCategoryAccent(category)
+            val count = categoryCounts[category] ?: 0
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (selected) accent.copy(alpha = 0.18f) else DarkSurfaceVariant.copy(alpha = 0.5f))
+                    .border(
+                        1.dp,
+                        if (selected) accent else DividerColor.copy(alpha = 0.28f),
+                        RoundedCornerShape(999.dp)
+                    )
+                    .clickable { onSelectCategory(category) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = category.title,
+                    color = if (selected) accent else TextPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = count.toString(),
+                    color = if (selected) accent else TextSecondary,
+                    fontSize = 10.sp
+                )
             }
         }
     }
@@ -481,21 +678,25 @@ private fun BrushBrowserSearchBar(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(30.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(DarkSurfaceVariant.copy(alpha = 0.55f))
-                    .border(1.dp, DividerColor.copy(alpha = 0.28f), RoundedCornerShape(9.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .border(1.dp, DividerColor.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 if (query.isEmpty()) {
-                    Text("Buscar pinceles…", color = TextSecondary, fontSize = 10.sp)
+                    Text(
+                        text = stringResource(R.string.brush_library_search),
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
                 }
                 BasicTextField(
                     value = query,
                     onValueChange = onQueryChange,
                     singleLine = true,
-                    textStyle = TextStyle(color = TextPrimary, fontSize = 11.sp),
+                    textStyle = TextStyle(color = TextPrimary, fontSize = 12.sp),
                     cursorBrush = SolidColor(AccentPink),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -649,7 +850,7 @@ private fun BrushPresetVerticalList(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             BrushCollectionHeader(
@@ -700,7 +901,7 @@ private fun BrushTextureVerticalList(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             BrushCollectionHeader(
@@ -756,15 +957,15 @@ private fun BrushPresetCard(
     )
     val backgroundColor by animateColorAsState(
         targetValue = when {
-            isSelected -> Color(0xFF1777F2)
-            else -> Color(0xFF353535)
+            isSelected -> AccentPink.copy(alpha = 0.22f)
+            else -> DarkSurfaceVariant.copy(alpha = 0.72f)
         },
         label = "presetBackground:${preset.id}"
     )
     val borderColor by animateColorAsState(
         targetValue = when {
-            isSelected -> Color(0xFF5CA6FF)
-            else -> Color.White.copy(alpha = 0.06f)
+            isSelected -> AccentPink.copy(alpha = 0.85f)
+            else -> DividerColor.copy(alpha = 0.22f)
         },
         label = "presetBorder:${preset.id}"
     )
@@ -783,18 +984,29 @@ private fun BrushPresetCard(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(backgroundColor)
-            .border(1.1.dp, borderColor, RoundedCornerShape(12.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
             .clickable(onClick = onApply)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            BrushPresetThumbnail(
+                preset = preset,
+                thumbnailPath = thumbnailPath,
+                isSelected = isSelected,
+                previewKind = BrushPreviewKind.LIBRARY_PRESET,
+                thumbnailHeight = 28.dp,
+                modifier = Modifier.width(92.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     text = preset.name,
-                    color = Color.White,
+                    color = TextPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -802,8 +1014,8 @@ private fun BrushPresetCard(
                 )
                 Text(
                     text = brushPreviewCaption(preset),
-                    color = Color.White.copy(alpha = 0.74f),
-                    fontSize = 9.sp,
+                    color = TextSecondary,
+                    fontSize = 10.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -813,29 +1025,6 @@ private fun BrushPresetCard(
                 accent = isFavorite,
                 onClick = onToggleFavorite
             )
-            BrushInfoChip(
-                label = if (isSelected) "Activo" else brushCharacterLabel(preset),
-                tint = if (isSelected) Color.White else browserCategoryAccent(preset.browserCategory())
-            )
-        }
-
-        BrushPresetThumbnail(
-            preset = preset,
-            thumbnailPath = thumbnailPath,
-            isSelected = isSelected,
-            previewKind = BrushPreviewKind.LIBRARY_PRESET,
-            thumbnailHeight = if (isSelected) 58.dp else 44.dp,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        if (isSelected || !presetIsFactory(preset)) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BrushInfoChip(label = if (preset.tool == DrawingTool.PEN) "Lapiz" else "Pincel", tint = Color.White.copy(alpha = 0.8f))
-                BrushInfoChip(label = if (preset.customTexturePath != null) "Textura" else "Procedural", tint = Color.White.copy(alpha = 0.72f))
-            }
         }
 
         if (isSelected && !presetIsFactory(preset)) {
@@ -863,11 +1052,11 @@ private fun BrushTextureCard(
         label = "textureScale:${entry.id}"
     )
     val backgroundColor by animateColorAsState(
-        targetValue = if (isSelected) Color(0xFF1777F2) else Color(0xFF353535),
+        targetValue = if (isSelected) AccentPink.copy(alpha = 0.22f) else DarkSurfaceVariant.copy(alpha = 0.72f),
         label = "textureBackground:${entry.id}"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (isSelected) Color(0xFF5CA6FF) else Color.White.copy(alpha = 0.06f),
+        targetValue = if (isSelected) AccentPink.copy(alpha = 0.85f) else DividerColor.copy(alpha = 0.22f),
         label = "textureBorder:${entry.id}"
     )
 
@@ -878,68 +1067,50 @@ private fun BrushTextureCard(
         pulseScaleTarget = 1f
     }
 
-    Column(
+    Row(
         modifier = modifier
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(backgroundColor)
-            .border(1.1.dp, borderColor, RoundedCornerShape(12.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
             .clickable(onClick = onApply)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = entry.name,
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = entry.subtitle,
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 9.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            BrushActionChip(
-                label = if (isFavorite) "★" else "☆",
-                accent = isFavorite,
-                onClick = onToggleFavorite
-            )
-            BrushInfoChip(
-                label = if (isSelected) "Activa" else textureSourceLabel(entry),
-                tint = if (isSelected) Color.White else textureSourceTint(entry)
-            )
-        }
-
         BrushTextureThumbnail(
             entry = entry,
             thumbnailPath = thumbnailPath,
             isSelected = isSelected,
             previewKind = BrushPreviewKind.LIBRARY_TEXTURE,
-            modifier = Modifier.fillMaxWidth()
+            thumbnailHeight = 28.dp,
+            modifier = Modifier.width(92.dp)
         )
-
-        if (isSelected) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BrushInfoChip(label = textureMoodLabel(entry), tint = Color.White.copy(alpha = 0.8f))
-                BrushInfoChip(
-                    label = if (entry.isProcedural) "Motor" else "Tip real",
-                    tint = Color.White.copy(alpha = 0.7f)
-                )
-            }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = entry.name,
+                color = TextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = entry.subtitle,
+                color = TextSecondary,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
+        BrushActionChip(
+            label = if (isFavorite) "★" else "☆",
+            accent = isFavorite,
+            onClick = onToggleFavorite
+        )
     }
 }
 
@@ -1011,7 +1182,7 @@ internal fun BrushLivePreviewCard(
             thumbnailPath = null,
             isSelected = false,
             previewKind = BrushPreviewKind.LIVE_PREVIEW,
-            thumbnailHeight = if (compact) 56.dp else 84.dp,
+            thumbnailHeight = if (compact) 32.dp else 56.dp,
             strokeProgress = strokeProgress,
             modifier = Modifier.fillMaxWidth()
         )

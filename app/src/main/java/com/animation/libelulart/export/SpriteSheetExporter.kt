@@ -23,16 +23,25 @@ class SpriteSheetExporter(
 ) {
 
     fun export(request: ExportRequest, frames: List<Bitmap>): ExportResult {
+        return export(request, bitmapListAsFrameProvider(frames), ownsFrames = false)
+    }
+
+    fun export(
+        request: ExportRequest,
+        provider: ExportFrameProvider,
+        ownsFrames: Boolean = true,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ): ExportResult {
         val destination = request.destination as? ExportDestination.Document
             ?: return ExportResult(success = false, errorMessage = "Sprite sheet requiere un archivo de destino")
-        if (frames.isEmpty()) {
+        if (provider.frameCount <= 0) {
             return ExportResult(success = false, errorMessage = "No hay frames para exportar")
         }
 
         return runCatching {
             val cellW = (request.outputWidth ?: request.width).coerceAtLeast(1)
             val cellH = (request.outputHeight ?: request.height).coerceAtLeast(1)
-            val count = frames.size
+            val count = provider.frameCount
             val columns = if (request.spriteColumns > 0) {
                 request.spriteColumns.coerceIn(1, count)
             } else {
@@ -59,20 +68,24 @@ class SpriteSheetExporter(
             }
             val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
 
-            frames.forEachIndexed { index, frame ->
-                val col = index % columns
-                val row = index / columns
-                val left = col * cellW
-                val top = row * cellH
-                val dst = Rect(left, top, left + cellW, top + cellH)
-                val src = Rect(0, 0, frame.width, frame.height)
-                // Contain each frame in its cell.
-                val scale = minOf(cellW.toFloat() / frame.width, cellH.toFloat() / frame.height)
-                val dw = (frame.width * scale).roundToInt().coerceAtLeast(1)
-                val dh = (frame.height * scale).roundToInt().coerceAtLeast(1)
-                val dx = left + (cellW - dw) / 2
-                val dy = top + (cellH - dh) / 2
-                canvas.drawBitmap(frame, src, Rect(dx, dy, dx + dw, dy + dh), paint)
+            for (index in 0 until count) {
+                val frame = provider.createFrame(index)
+                try {
+                    val col = index % columns
+                    val row = index / columns
+                    val left = col * cellW
+                    val top = row * cellH
+                    val src = Rect(0, 0, frame.width, frame.height)
+                    val scale = minOf(cellW.toFloat() / frame.width, cellH.toFloat() / frame.height)
+                    val dw = (frame.width * scale).roundToInt().coerceAtLeast(1)
+                    val dh = (frame.height * scale).roundToInt().coerceAtLeast(1)
+                    val dx = left + (cellW - dw) / 2
+                    val dy = top + (cellH - dh) / 2
+                    canvas.drawBitmap(frame, src, Rect(dx, dy, dx + dw, dy + dh), paint)
+                } finally {
+                    if (ownsFrames && !frame.isRecycled) frame.recycle()
+                }
+                onProgress(index + 1, count)
             }
 
             documentGateway.openOutputStream(context, destination.uri).use { out ->

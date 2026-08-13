@@ -51,6 +51,7 @@ class AnimationViewModelSaveLoadFlowTest {
         val reader = AnimationViewModel(application)
 
         assertEquals(projectId, reader.currentProjectId)
+        assertTrue(reader.loadProject(projectId))
         assertEquals("Persistence Final", reader.project.name)
         assertEquals(14, reader.project.fps)
         assertEquals(0xFF445566.toInt(), reader.project.canvasColor)
@@ -208,6 +209,7 @@ class AnimationViewModelSaveLoadFlowTest {
 
         val reader = AnimationViewModel(application)
         assertEquals(projectId, reader.currentProjectId)
+        assertTrue(reader.loadProject(projectId))
 
         reader.selectFrame(0)
         assertEquals(2, reader.currentLayerIndex)
@@ -255,6 +257,7 @@ class AnimationViewModelSaveLoadFlowTest {
         val projectId = writer.currentProjectId
         val reader = AnimationViewModel(application)
         assertEquals(projectId, reader.currentProjectId)
+        assertTrue(reader.loadProject(projectId))
 
         reader.selectFrame(1)
         assertEquals(1, reader.getLayerCount())

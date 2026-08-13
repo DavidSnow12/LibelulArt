@@ -41,6 +41,7 @@ import com.animation.libelulart.model.LayerFilterRenderer
 import com.animation.libelulart.model.CompositedLayer
 import com.animation.libelulart.export.WorkspaceCompositor
 import java.util.ArrayDeque
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.atan2
 import kotlin.math.abs
@@ -80,6 +81,16 @@ private const val LOUPE_DISPLAY_RADIUS_PX = 96f
 private const val LOUPE_FINGER_GAP_PX = 52f
 /** U-12: hold duration for two-finger radial quick menu. */
 private const val QUICK_MENU_HOLD_MS = 380L
+/** Two-finger tap undo/redo only if the lift is this quick. Longer holds are nav or the radial menu. */
+private const val TWO_FINGER_TAP_MAX_MS = 220L
+/** Centroid travel that counts as a two-finger move, not a tap. */
+private const val TWO_FINGER_MOVED_PX = 16f
+/** Pinch span change that locks the gesture as viewport zoom. */
+private const val TWO_FINGER_PINCH_COMMIT_PX = 16f
+/** Twist from start before viewport rotation engages (avoids pinch/pan jitter). */
+private const val VIEWPORT_ROTATE_COMMIT_DEG = 16f
+/** Ignore ScaleGestureDetector noise around 1.0. */
+private const val SCALE_FACTOR_DEADZONE = 0.004f
 
 private enum class BrushRenderProfile {
     SKETCH_PENCIL,
@@ -183,16 +194,13 @@ class DrawingView @JvmOverloads constructor(
     // Sprint1 D-20: temporary tool override while stylus side-button held
     private var sideButtonToolOverride: DrawingTool? = null
     private var toolBeforeSideButton: DrawingTool? = null
-    // Sprint1 D-21: min distance between stroke samples (bitmap px)
-    private val pathSimplifyMinDistancePx: Float = 0.85f
-    // Sprint1 D-24: 2-finger history scrub (vs pan/zoom)
-    private enum class TwoFingerGestureMode { UNDECIDED, PAN_ZOOM, HISTORY_SCRUB }
+    // Sprint1 D-21: min distance between stroke samples (bitmap px).
+    // Kept low so fast/stylus streams keep enough points for smooth curves.
+    private val pathSimplifyMinDistancePx: Float = 0.45f
+    // Two-finger drag is viewport nav (pan/zoom/rotate). Undo is a quick tap only.
+    private enum class TwoFingerGestureMode { UNDECIDED, PAN_ZOOM }
     private var twoFingerGestureMode = TwoFingerGestureMode.UNDECIDED
-    private var historyScrubAccumPx: Float = 0f
-    private var historyScrubLastFocusX: Float = 0f
-    private var historyScrubStepsIssued: Int = 0
-    private val historyScrubStepPx: Float = 72f
-    private val historyScrubClassifyPx: Float = 36f
+    private var twoFingerDownTimeMs: Long = 0L
     private var pressureSizeEnabled: Boolean = true
     private var pressureOpacityEnabled: Boolean = true
     private var stabilizationAmount: Float = 0f
@@ -217,7 +225,10 @@ class DrawingView @JvmOverloads constructor(
             invalidate()
         }
     var onColorPicked: ((Int) -> Unit)? = null
+    /** Fired when eyedropper ends (lift / cancel) so the ViewModel can clear its flag. */
     var onEyedropperFinished: (() -> Unit)? = null
+    /** Fired when long-press or other local path activates the eyedropper (sync toolbar). */
+    var onEyedropperActivated: (() -> Unit)? = null
     /**
      * U-12: two-finger long-press (held still) requests a radial quick menu
      * at the centroid of the two fingers (screen coords).
@@ -237,7 +248,7 @@ class DrawingView @JvmOverloads constructor(
         if (!quickMenuArmed || quickMenuFired || multiTouchMoved || activePointerCount < 2) return@Runnable
         quickMenuFired = true
         isPanZooming = false
-        twoFingerGestureMode = TwoFingerGestureMode.PAN_ZOOM // swallow history scrub
+        twoFingerGestureMode = TwoFingerGestureMode.PAN_ZOOM
         val cx = (multiTouchStartX[0] + multiTouchStartX.getOrElse(1) { multiTouchStartX[0] }) * 0.5f
         val cy = (multiTouchStartY[0] + multiTouchStartY.getOrElse(1) { multiTouchStartY[0] }) * 0.5f
         onQuickMenuRequested?.invoke(cx, cy)
@@ -300,6 +311,8 @@ class DrawingView @JvmOverloads constructor(
     private var cameraPerformLastY = 0f
     private var cameraPerformLastSpan = 0f
     private var cameraPerformLastAngleDeg = 0f
+    private var cameraRotateAccumDeg = 0f
+    private var cameraRotateCommitted = false
     private var pressureCurveX: Float = 0.5f
     private var pressureCurveY: Float = 0.5f
     // Sprint5 D-8 multi-channel curves
@@ -338,18 +351,24 @@ class DrawingView @JvmOverloads constructor(
     private var drawLongPressY = 0f
     private val drawLongPressRunnable = Runnable {
         if (!isDrawing || !drawLongPressArmed) return@Runnable
-        // Cancel in-progress stroke paint by undoing pre-stroke snapshot, then pick color.
-        onUndoRequested?.invoke()
+        // Cancel in-progress stroke: only undo if we already took a snapshot
+        // (otherwise undo would revert an unrelated previous action).
+        if (strokeUndoSaved) {
+            onUndoRequested?.invoke()
+        }
         isDrawing = false
+        strokeUndoSaved = false
         lazyMouseGuideVisible = false
         strokeHasInitialStamp = false
+        lastStampRemainder = 0f
+        vectorSamplePoints.clear()
+        strokeSmoothPoints.clear()
+        currentPath.reset()
         val bp = screenToBitmap(drawLongPressX, drawLongPressY)
         val color = sampleRegionColor(bp.x.roundToInt(), bp.y.roundToInt(), eyedropperSampleSize)
         onColorPicked?.invoke(color)
-        isEyedropperActive = true
-        updateLoupe(drawLongPressX, drawLongPressY)
         drawLongPressArmed = false
-        invalidate()
+        activateEyedropperFromGesture(drawLongPressX, drawLongPressY)
     }
     // D-28: Bézier pen nodes (bitmap space).
     private val bezierNodes = ArrayList<PointF>(32)
@@ -377,6 +396,9 @@ class DrawingView @JvmOverloads constructor(
     // Sprint5 D-29: two-finger twist rotates the editor viewport.
     private var lastViewportAngleDeg = 0f
     private var viewportRotateActive = false
+    private var viewportRotateCommitted = false
+    private var viewportRotateAccumDeg = 0f
+    private var lastTwoFingerSpan = 0f
 
     // Scale gesture detector
     private val scaleDetector = ScaleGestureDetector(
@@ -386,6 +408,12 @@ class DrawingView @JvmOverloads constructor(
 
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 var sf = detector.scaleFactor
+                val focusX = detector.focusX
+                val focusY = detector.focusY
+                if (!sf.isFinite() || sf <= 0f || !focusX.isFinite() || !focusY.isFinite()) {
+                    return true
+                }
+                if (abs(sf - 1f) < SCALE_FACTOR_DEADZONE) return true
 
                 // Clamp to min/max scale (rotation-aware magnitude)
                 val currentScale = getCurrentScale()
@@ -394,13 +422,13 @@ class DrawingView @JvmOverloads constructor(
                 if (newScale > maxScale) sf = maxScale / currentScale
 
                 // Scale around the pinch focal point (screen space)
-                viewportMatrix.postScale(sf, sf, detector.focusX, detector.focusY)
+                viewportMatrix.postScale(sf, sf, focusX, focusY)
                 updateInverse()
                 invalidate()
                 return true
             }
         }
-    )
+    ).also { it.isQuickScaleEnabled = false }
 
     // Touch state
     private var isDrawing = false
@@ -421,7 +449,7 @@ class DrawingView @JvmOverloads constructor(
     private var lastDrawPressure = 1f
     private var lastStampRemainder = 0f
     private var strokeHasInitialStamp = false
-    private val fillExecutor = Executors.newSingleThreadExecutor()
+    private var fillExecutor: ExecutorService = newFillExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var fillRequestVersion = 0
     @Volatile private var fillInProgress = false
@@ -455,7 +483,18 @@ class DrawingView @JvmOverloads constructor(
     private var referenceEnabled: Boolean = false
     private var referenceOpacity: Float = 0.45f
     private var referenceOnTop: Boolean = false
+    /** When true, draw on stage with pan/scale (CANVAS mode); false = skip (FLOATING uses Compose). */
+    private var referenceCanvasMode: Boolean = false
+    private var referenceCanvasOffsetX: Float = 0f
+    private var referenceCanvasOffsetY: Float = 0f
+    private var referenceCanvasScale: Float = 1f
+    private var referenceCanvasInteractive: Boolean = false
+    var onReferenceCanvasTransformChanged: ((offsetX: Float, offsetY: Float, scale: Float) -> Unit)? = null
     private val referencePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private var referenceGestureActive = false
+    private var referenceLastFocusX = 0f
+    private var referenceLastFocusY = 0f
+    private var referenceLastSpan = 0f
 
     // Paint objects
     private val canvasBgPaint = Paint().apply {
@@ -494,6 +533,31 @@ class DrawingView @JvmOverloads constructor(
     var onStrokeStarting: (() -> Unit)? = null
     var onSelectionStateChanged: ((Boolean) -> Unit)? = null
     var onSelectionBoundsChanged: ((RectF?) -> Unit)? = null
+    /**
+     * When true, [stampSelection] re-bakes crisp text via [onTextSelectionCommitted]
+     * instead of stamping a stretched bitmap (text layers).
+     */
+    var isTextSelectionMode: Boolean = false
+    /** Layer id whose pixels are currently floating, or null. */
+    var liftedLayerId: Long? = null
+    /**
+     * When true, paint/erase/fill tools are ignored on this layer — only
+     * transform + text-edit actions apply (text layers).
+     */
+    var textLayerPaintLocked: Boolean = false
+    /** Single-tap (no drag) on floating text selection → open the text editor. */
+    var onTextEditRequested: (() -> Unit)? = null
+    /**
+     * Commit text selection as a crisp re-bake at [centerX]/[centerY] with
+     * independent [scaleXPercent]/[scaleYPercent] (100 = original) and [rotationDeg].
+     */
+    var onTextSelectionCommitted: ((
+        centerX: Float,
+        centerY: Float,
+        scaleXPercent: Float,
+        scaleYPercent: Float,
+        rotationDeg: Float
+    ) -> Unit)? = null
 
     // Multi-finger tap detection for undo/redo
     private var multiTouchStartX = FloatArray(5)
@@ -501,6 +565,11 @@ class DrawingView @JvmOverloads constructor(
     private var multiTouchMaxFingers = 0
     private var multiTouchMoved = false
     private val tapThreshold = 30f // pixels
+    // Single-tap (no drag) on text selection body → edit dialog
+    private var textSelectionBodyTapCandidate = false
+    private var textSelectionTapStartX = 0f
+    private var textSelectionTapStartY = 0f
+    private val textTapSlopPx = 28f
 
     // ===== Lasso Selection State =====
     private var lassoPath = Path()
@@ -540,6 +609,9 @@ class DrawingView @JvmOverloads constructor(
     private var handleAnchorBitmap = PointF()
     private var handleStartDistance = 1f
     private var handleStartAngle = 0f
+    /** For non-uniform text stretch: start vector from pivot (bitmap space). */
+    private var handleStartVectorX = 1f
+    private var handleStartVectorY = 1f
 
     // Two-finger selection transform gesture state
     private var isSelectionMultiTransforming = false
@@ -781,22 +853,23 @@ class DrawingView @JvmOverloads constructor(
         val bounds = currentSelectionBitmapBounds()
         val values = FloatArray(9)
         selectionMatrix.getValues(values)
-        val scaleX = hypot(values[Matrix.MSCALE_X], values[Matrix.MSKEW_Y])
-        val scaleY = hypot(values[Matrix.MSKEW_X], values[Matrix.MSCALE_Y])
+        val scaleX = hypot(values[Matrix.MSCALE_X], values[Matrix.MSKEW_Y]).coerceAtLeast(0.01f)
+        val scaleY = hypot(values[Matrix.MSKEW_X], values[Matrix.MSCALE_Y]).coerceAtLeast(0.01f)
         val uniformScale = ((scaleX + scaleY) * 0.5f).coerceAtLeast(0.01f)
         // Android Matrix: x' = sx*x + kx*y + tx; y' = ky*x + sy*y + ty
         // pure rotation → sx=cos, kx=-sin, ky=sin, sy=cos.
         val rotationDeg = Math.toDegrees(
             atan2(values[Matrix.MSKEW_Y].toDouble(), values[Matrix.MSCALE_X].toDouble())
         ).toFloat()
-        val baseW = selectionBounds.width().coerceAtLeast(1f)
         return SelectionNumericTransform(
             x = bounds.left,
             y = bounds.top,
             width = bounds.width(),
             height = bounds.height(),
-            scalePercent = (bounds.width() / baseW) * 100f,
-            rotationDeg = rotationDeg
+            scalePercent = uniformScale * 100f,
+            rotationDeg = rotationDeg,
+            scaleXPercent = scaleX * 100f,
+            scaleYPercent = scaleY * 100f
         )
     }
 
@@ -1185,29 +1258,185 @@ class DrawingView @JvmOverloads constructor(
     }
 
     /**
-     * U-11: non-exporting reference image for tracing. Drawn fitted to the stage.
+     * U-11: non-exporting reference image for tracing.
+     * [canvasMode] draws on the stage with offset/scale; when false the Compose
+     * floating window owns presentation and DrawingView skips drawing.
      * [bitmap] is owned by the caller; DrawingView does not recycle it.
      */
     fun setReferenceOverlay(
         bitmap: Bitmap?,
         enabled: Boolean,
         opacity: Float,
-        onTop: Boolean
+        onTop: Boolean,
+        canvasMode: Boolean = false,
+        canvasOffsetX: Float = 0f,
+        canvasOffsetY: Float = 0f,
+        canvasScale: Float = 1f,
+        interactive: Boolean = false
     ) {
         referenceBitmap = bitmap?.takeUnless { it.isRecycled }
         referenceEnabled = enabled && referenceBitmap != null
         referenceOpacity = opacity.coerceIn(0.05f, 1f)
         referenceOnTop = onTop
+        referenceCanvasMode = canvasMode
+        referenceCanvasOffsetX = canvasOffsetX
+        referenceCanvasOffsetY = canvasOffsetY
+        referenceCanvasScale = canvasScale.coerceIn(0.1f, 8f)
+        referenceCanvasInteractive = interactive && referenceCanvasMode && referenceEnabled
         invalidate()
     }
 
     private fun drawReferenceOverlay(canvas: Canvas, stageRect: RectF) {
-        if (!referenceEnabled) return
+        if (!referenceEnabled || !referenceCanvasMode) return
         val bitmap = referenceBitmap ?: return
         if (bitmap.isRecycled) return
         referencePaint.alpha = (referenceOpacity * 255f).roundToInt().coerceIn(0, 255)
-        drawBitmapFit(canvas, bitmap, referencePaint, stageRect)
+        // Fit image into stage, then apply user scale/offset around stage center.
+        val bw = bitmap.width.toFloat().coerceAtLeast(1f)
+        val bh = bitmap.height.toFloat().coerceAtLeast(1f)
+        val sw = stageRect.width().coerceAtLeast(1f)
+        val sh = stageRect.height().coerceAtLeast(1f)
+        val fit = min(sw / bw, sh / bh)
+        val scale = fit * referenceCanvasScale
+        val dw = bw * scale
+        val dh = bh * scale
+        val cx = stageRect.centerX() + referenceCanvasOffsetX
+        val cy = stageRect.centerY() + referenceCanvasOffsetY
+        val dst = RectF(cx - dw * 0.5f, cy - dh * 0.5f, cx + dw * 0.5f, cy + dh * 0.5f)
+        canvas.drawBitmap(bitmap, null, dst, referencePaint)
+        // Selection chrome when interactive.
+        if (referenceCanvasInteractive) {
+            val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 2f / getCurrentScale().coerceAtLeast(0.05f)
+                color = android.graphics.Color.argb(220, 233, 30, 140)
+            }
+            canvas.drawRect(dst, stroke)
+            val handle = 10f / getCurrentScale().coerceAtLeast(0.05f)
+            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = android.graphics.Color.argb(240, 233, 30, 140)
+            }
+            // Corner handles
+            listOf(
+                dst.left to dst.top,
+                dst.right to dst.top,
+                dst.right to dst.bottom,
+                dst.left to dst.bottom
+            ).forEach { (hx, hy) ->
+                canvas.drawRect(hx - handle, hy - handle, hx + handle, hy + handle, fill)
+            }
+        }
         referencePaint.alpha = 255
+    }
+
+    /** Hit-test reference rect in screen space for interactive canvas mode. */
+    private fun referenceCanvasDstInBitmapSpace(): RectF? {
+        if (!referenceCanvasInteractive) return null
+        val bitmap = referenceBitmap?.takeUnless { it.isRecycled } ?: return null
+        val stage = RectF(
+            stageLeft.toFloat(),
+            stageTop.toFloat(),
+            (stageLeft + projectCanvasWidth).toFloat(),
+            (stageTop + projectCanvasHeight).toFloat()
+        )
+        val bw = bitmap.width.toFloat().coerceAtLeast(1f)
+        val bh = bitmap.height.toFloat().coerceAtLeast(1f)
+        val sw = stage.width().coerceAtLeast(1f)
+        val sh = stage.height().coerceAtLeast(1f)
+        val fit = min(sw / bw, sh / bh)
+        val scale = fit * referenceCanvasScale
+        val dw = bw * scale
+        val dh = bh * scale
+        val cx = stage.centerX() + referenceCanvasOffsetX
+        val cy = stage.centerY() + referenceCanvasOffsetY
+        return RectF(cx - dw * 0.5f, cy - dh * 0.5f, cx + dw * 0.5f, cy + dh * 0.5f)
+    }
+
+    private fun handleReferenceCanvasTouch(event: MotionEvent): Boolean {
+        if (!referenceCanvasInteractive) return false
+        val dst = referenceCanvasDstInBitmapSpace() ?: return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val bp = screenToBitmap(event.x, event.y)
+                if (!dst.contains(bp.x, bp.y)) {
+                    referenceGestureActive = false
+                    return false
+                }
+                referenceGestureActive = true
+                referenceLastFocusX = bp.x
+                referenceLastFocusY = bp.y
+                referenceLastSpan = 0f
+                return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (!referenceGestureActive && event.pointerCount >= 2) {
+                    val a = screenToBitmap(event.getX(0), event.getY(0))
+                    val b = screenToBitmap(event.getX(1), event.getY(1))
+                    if (dst.contains(a.x, a.y) || dst.contains(b.x, b.y)) {
+                        referenceGestureActive = true
+                    }
+                }
+                if (referenceGestureActive && event.pointerCount >= 2) {
+                    val a = screenToBitmap(event.getX(0), event.getY(0))
+                    val b = screenToBitmap(event.getX(1), event.getY(1))
+                    referenceLastFocusX = (a.x + b.x) * 0.5f
+                    referenceLastFocusY = (a.y + b.y) * 0.5f
+                    referenceLastSpan = hypot(b.x - a.x, b.y - a.y).coerceAtLeast(1f)
+                    return true
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!referenceGestureActive) return false
+                if (event.pointerCount >= 2) {
+                    val a = screenToBitmap(event.getX(0), event.getY(0))
+                    val b = screenToBitmap(event.getX(1), event.getY(1))
+                    val fx = (a.x + b.x) * 0.5f
+                    val fy = (a.y + b.y) * 0.5f
+                    val span = hypot(b.x - a.x, b.y - a.y).coerceAtLeast(1f)
+                    val scaleFactor = span / referenceLastSpan.coerceAtLeast(1f)
+                    referenceCanvasScale =
+                        (referenceCanvasScale * scaleFactor).coerceIn(0.1f, 8f)
+                    referenceCanvasOffsetX += fx - referenceLastFocusX
+                    referenceCanvasOffsetY += fy - referenceLastFocusY
+                    referenceLastFocusX = fx
+                    referenceLastFocusY = fy
+                    referenceLastSpan = span
+                } else {
+                    val bp = screenToBitmap(event.x, event.y)
+                    referenceCanvasOffsetX += bp.x - referenceLastFocusX
+                    referenceCanvasOffsetY += bp.y - referenceLastFocusY
+                    referenceLastFocusX = bp.x
+                    referenceLastFocusY = bp.y
+                }
+                onReferenceCanvasTransformChanged?.invoke(
+                    referenceCanvasOffsetX,
+                    referenceCanvasOffsetY,
+                    referenceCanvasScale
+                )
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_UP -> {
+                if (referenceGestureActive) {
+                    if (event.actionMasked == MotionEvent.ACTION_UP ||
+                        event.actionMasked == MotionEvent.ACTION_CANCEL
+                    ) {
+                        referenceGestureActive = false
+                    } else if (event.pointerCount <= 2) {
+                        // One finger left after pinch — keep dragging.
+                        val idx = if (event.actionIndex == 0) 1 else 0
+                        if (idx < event.pointerCount) {
+                            val bp = screenToBitmap(event.getX(idx), event.getY(idx))
+                            referenceLastFocusX = bp.x
+                            referenceLastFocusY = bp.y
+                        }
+                    }
+                    return true
+                }
+            }
+        }
+        return referenceGestureActive
     }
 
     fun setOnionSkinStyle(
@@ -1455,6 +1684,9 @@ class DrawingView @JvmOverloads constructor(
         )
         lastViewportAngleDeg = 0f
         viewportRotateActive = false
+        viewportRotateCommitted = false
+        viewportRotateAccumDeg = 0f
+        lastTwoFingerSpan = 0f
         updateInverse()
         pendingHomeViewport = false
         invalidate()
@@ -1533,13 +1765,37 @@ class DrawingView @JvmOverloads constructor(
         var dRot = angle - lastViewportAngleDeg
         if (dRot > 180f) dRot -= 360f
         if (dRot < -180f) dRot += 360f
+        lastViewportAngleDeg = angle
         // Ignore micro-noise so pan/zoom stays stable.
-        if (abs(dRot) < 0.15f) {
-            lastViewportAngleDeg = angle
-            return
+        if (abs(dRot) < 0.15f) return
+        if (!viewportRotateCommitted) {
+            viewportRotateAccumDeg += dRot
+            if (abs(viewportRotateAccumDeg) < VIEWPORT_ROTATE_COMMIT_DEG) return
+            viewportRotateCommitted = true
+            dRot = viewportRotateAccumDeg
         }
         viewportMatrix.postRotate(dRot, focusX, focusY)
-        lastViewportAngleDeg = angle
+    }
+
+    private fun twoFingerSpan(event: MotionEvent): Float {
+        if (event.pointerCount < 2) return 0f
+        return hypot(event.getX(0) - event.getX(1), event.getY(0) - event.getY(1))
+    }
+
+    private fun applyViewportPinchScale(nowSpan: Float, focusX: Float, focusY: Float) {
+        if (lastTwoFingerSpan <= 8f || nowSpan <= 8f) {
+            lastTwoFingerSpan = nowSpan
+            return
+        }
+        var sf = nowSpan / lastTwoFingerSpan
+        lastTwoFingerSpan = nowSpan
+        if (abs(sf - 1f) < SCALE_FACTOR_DEADZONE) return
+        val currentScale = getCurrentScale()
+        val newScale = currentScale * sf
+        if (newScale < minScale) sf = minScale / currentScale
+        if (newScale > maxScale) sf = maxScale / currentScale
+        if (abs(sf - 1f) < SCALE_FACTOR_DEADZONE) return
+        viewportMatrix.postScale(sf, sf, focusX, focusY)
     }
 
     private fun mapSelectionLocalPointToScreen(x: Float, y: Float): PointF {
@@ -1715,6 +1971,41 @@ class DrawingView @JvmOverloads constructor(
 
     private fun buildSelectionHandlePointsInBitmapSpace(): List<SelectionHandlePoint> {
         if (!hasSelection || selectionBounds.isEmpty) return emptyList()
+        // Text: corners = free aspect stretch, mids = axis stretch, + rotate.
+        if (isTextSelectionMode) {
+            val corners = buildSelectionCornerPointsInBitmapSpace()
+            val center = currentSelectionBitmapBounds().let {
+                PointF(it.centerX(), it.centerY())
+            }
+            val topRight = PointF(corners[2], corners[3])
+            var directionX = topRight.x - center.x
+            var directionY = topRight.y - center.y
+            var directionLength = hypot(directionX, directionY)
+            if (directionLength < 0.0001f) {
+                directionX = 1f
+                directionY = -1f
+                directionLength = 1f
+            }
+            val offsetBitmap = ROTATE_HANDLE_SCREEN_OFFSET_PX / getCurrentScale().coerceAtLeast(0.1f)
+            val rotateX = topRight.x + (directionX / directionLength) * offsetBitmap
+            val rotateY = topRight.y + (directionY / directionLength) * offsetBitmap
+            val topMid = midpoint(corners[0], corners[1], corners[2], corners[3])
+            val rightMid = midpoint(corners[2], corners[3], corners[4], corners[5])
+            val bottomMid = midpoint(corners[6], corners[7], corners[4], corners[5])
+            val leftMid = midpoint(corners[0], corners[1], corners[6], corners[7])
+            return listOf(
+                SelectionHandlePoint(LassoHandle.TOP_LEFT, corners[0], corners[1]),
+                SelectionHandlePoint(LassoHandle.TOP_RIGHT, corners[2], corners[3]),
+                SelectionHandlePoint(LassoHandle.BOTTOM_RIGHT, corners[4], corners[5]),
+                SelectionHandlePoint(LassoHandle.BOTTOM_LEFT, corners[6], corners[7]),
+                SelectionHandlePoint(LassoHandle.TOP, topMid.x, topMid.y),
+                SelectionHandlePoint(LassoHandle.RIGHT, rightMid.x, rightMid.y),
+                SelectionHandlePoint(LassoHandle.BOTTOM, bottomMid.x, bottomMid.y),
+                SelectionHandlePoint(LassoHandle.LEFT, leftMid.x, leftMid.y),
+                SelectionHandlePoint(LassoHandle.SCALE, corners[4], corners[5]),
+                SelectionHandlePoint(LassoHandle.ROTATE, rotateX, rotateY)
+            )
+        }
         if (selectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT) {
             val corners = buildSelectionCornerPointsInBitmapSpace()
             val cornerHandles = listOf(
@@ -1838,6 +2129,30 @@ class DrawingView @JvmOverloads constructor(
         handleStartMatrix = Matrix(selectionMatrix)
         handleTouchStart = PointF(touchBitmap.x, touchBitmap.y)
 
+        // Text: stretch / scale / rotate around center (crisp re-bake on up).
+        if (isTextSelectionMode) {
+            if (handle == LassoHandle.MOVE) return
+            val center = currentSelectionBitmapBounds().let {
+                PointF(it.centerX(), it.centerY())
+            }
+            handleAnchorBitmap = center
+            val startVectorX = touchBitmap.x - center.x
+            val startVectorY = touchBitmap.y - center.y
+            handleStartVectorX = if (abs(startVectorX) < 0.5f) {
+                if (startVectorX < 0f) -0.5f else 0.5f
+            } else {
+                startVectorX
+            }
+            handleStartVectorY = if (abs(startVectorY) < 0.5f) {
+                if (startVectorY < 0f) -0.5f else 0.5f
+            } else {
+                startVectorY
+            }
+            handleStartDistance = hypot(startVectorX, startVectorY).coerceAtLeast(0.0001f)
+            handleStartAngle = atan2(startVectorY, startVectorX)
+            return
+        }
+
         if (selectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT) {
             selectionCornerStartPoints = buildSelectionCornerPointsInBitmapSpace()
             selectionMoveStartCorners = buildSelectionCornerPointsInBitmapSpace()
@@ -1861,6 +2176,72 @@ class DrawingView @JvmOverloads constructor(
 
     private fun applyActiveHandleTransform(currentBitmap: PointF) {
         if (activeHandle == LassoHandle.NONE) return
+        // Text: corners/mids allow non-uniform stretch; SCALE is uniform.
+        // Stretch is live on the float bitmap; UP re-bakes crisp glyphs.
+        if (isTextSelectionMode) {
+            val updated = Matrix(handleStartMatrix)
+            if (activeHandle == LassoHandle.MOVE) {
+                val dx = currentBitmap.x - handleTouchStart.x
+                val dy = currentBitmap.y - handleTouchStart.y
+                updated.postTranslate(dx, dy)
+                selectionMatrix = updated
+                notifySelectionBoundsChanged()
+                invalidate()
+                return
+            }
+            if (activeHandle == LassoHandle.ROTATE) {
+                val currentVectorX = currentBitmap.x - handleAnchorBitmap.x
+                val currentVectorY = currentBitmap.y - handleAnchorBitmap.y
+                val currentAngle = atan2(currentVectorY, currentVectorX)
+                val deltaDegrees =
+                    Math.toDegrees((currentAngle - handleStartAngle).toDouble()).toFloat()
+                updated.postRotate(deltaDegrees, handleAnchorBitmap.x, handleAnchorBitmap.y)
+                selectionMatrix = updated
+                notifySelectionBoundsChanged()
+                invalidate()
+                return
+            }
+            if (activeHandle == LassoHandle.SCALE) {
+                val currentVectorX = currentBitmap.x - handleAnchorBitmap.x
+                val currentVectorY = currentBitmap.y - handleAnchorBitmap.y
+                val currentDistance = hypot(currentVectorX, currentVectorY).coerceAtLeast(0.0001f)
+                val scale = (currentDistance / handleStartDistance)
+                    .coerceIn(MIN_LASSO_SCALE_FACTOR, MAX_SELECTION_SCALE_FACTOR)
+                updated.postScale(scale, scale, handleAnchorBitmap.x, handleAnchorBitmap.y)
+                selectionMatrix = updated
+                notifySelectionBoundsChanged()
+                invalidate()
+                return
+            }
+            // Corners = free aspect; mids = single-axis stretch.
+            val currentVectorX = currentBitmap.x - handleAnchorBitmap.x
+            val currentVectorY = currentBitmap.y - handleAnchorBitmap.y
+            val minF = MIN_LASSO_SCALE_FACTOR
+            val maxF = MAX_SELECTION_SCALE_FACTOR
+            val scaleX: Float
+            val scaleY: Float
+            when (activeHandle) {
+                LassoHandle.LEFT, LassoHandle.RIGHT -> {
+                    scaleX = (currentVectorX / handleStartVectorX).coerceIn(minF, maxF)
+                    scaleY = 1f
+                }
+                LassoHandle.TOP, LassoHandle.BOTTOM -> {
+                    scaleX = 1f
+                    scaleY = (currentVectorY / handleStartVectorY).coerceIn(minF, maxF)
+                }
+                LassoHandle.TOP_LEFT, LassoHandle.TOP_RIGHT,
+                LassoHandle.BOTTOM_LEFT, LassoHandle.BOTTOM_RIGHT -> {
+                    scaleX = (currentVectorX / handleStartVectorX).coerceIn(minF, maxF)
+                    scaleY = (currentVectorY / handleStartVectorY).coerceIn(minF, maxF)
+                }
+                else -> return
+            }
+            updated.postScale(scaleX, scaleY, handleAnchorBitmap.x, handleAnchorBitmap.y)
+            selectionMatrix = updated
+            notifySelectionBoundsChanged()
+            invalidate()
+            return
+        }
         if (selectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT) {
             if (activeHandle == LassoHandle.MOVE) {
                 val dx = currentBitmap.x - handleTouchStart.x
@@ -2299,7 +2680,9 @@ class DrawingView @JvmOverloads constructor(
 
     private fun smoothCoordinate(previous: Float, current: Float, amount: Float): Float {
         if (amount <= 0f) return current
-        val follow = 1f - (amount * 0.82f).coerceIn(0f, 0.82f)
+        // Cap lag harder than before (0.82 → 0.62) so strokes stay snappy
+        // even with moderate stabilization/smoothing knobs.
+        val follow = 1f - (amount * 0.62f).coerceIn(0f, 0.62f)
         return previous + (current - previous) * follow
     }
 
@@ -2326,13 +2709,29 @@ class DrawingView @JvmOverloads constructor(
     }
 
     private fun filteredStrokePoint(rawX: Float, rawY: Float, finishing: Boolean = false): PointF {
-        val stabilizedX = smoothCoordinate(lastRawDrawX, rawX, stabilizationAmount)
-        val stabilizedY = smoothCoordinate(lastRawDrawY, rawY, stabilizationAmount)
-        var smoothedX = smoothCoordinate(lastDrawX, stabilizedX, smoothingAmount)
-        var smoothedY = smoothCoordinate(lastDrawY, stabilizedY, smoothingAmount)
+        // Velocity-adaptive lag: when the pointer jumps far (fast stroke),
+        // cut stabilization/smoothing so the tip keeps up and long gaps
+        // don't rubber-band into polygonal lag.
+        var stab = stabilizationAmount.coerceIn(0f, 1f)
+        var smooth = smoothingAmount.coerceIn(0f, 1f)
+        if (!finishing && (stab > 0.02f || smooth > 0.02f)) {
+            val jump = hypot(rawX - lastRawDrawX, rawY - lastRawDrawY)
+            val ref = brushSize.coerceAtLeast(4f) * 3.5f
+            val speedT = (jump / ref).coerceIn(0f, 1f)
+            // Up to ~80% lag reduction at high speed.
+            val keep = 1f - 0.8f * speedT
+            stab *= keep
+            smooth *= keep
+        }
+
+        val stabilizedX = smoothCoordinate(lastRawDrawX, rawX, stab)
+        val stabilizedY = smoothCoordinate(lastRawDrawY, rawY, stab)
+        var smoothedX = smoothCoordinate(lastDrawX, stabilizedX, smooth)
+        var smoothedY = smoothCoordinate(lastDrawY, stabilizedY, smooth)
         // D-35: Lazy Mouse pull-string — tip is dragged when string is taut.
-        if (stabilizationAmount > 0.02f && !finishing) {
-            val maxLen = brushSize * (1.5f + stabilizationAmount * 10f)
+        // Shorter string than before so the tip never drifts far behind.
+        if (stab > 0.02f && !finishing) {
+            val maxLen = brushSize * (0.65f + stab * 4.5f)
             val pulled = com.animation.libelulart.model.StrokePathMath.pullString(
                 tipX = smoothedX,
                 tipY = smoothedY,
@@ -2347,15 +2746,73 @@ class DrawingView @JvmOverloads constructor(
             return PointF(smoothedX, smoothedY)
         }
 
+        // Stronger catch-up on lift so the stroke tip meets the finger.
         val releaseAssist = (
-            0.28f +
-                (1f - stabilizationAmount.coerceIn(0f, 1f)) * 0.18f +
-                (1f - smoothingAmount.coerceIn(0f, 1f)) * 0.12f
-            ).coerceIn(0.2f, 0.68f)
+            0.42f +
+                (1f - stab) * 0.28f +
+                (1f - smooth) * 0.16f
+            ).coerceIn(0.35f, 0.92f)
         return PointF(
             smoothedX + (rawX - smoothedX) * releaseAssist,
             smoothedY + (rawY - smoothedY) * releaseAssist
         )
+    }
+
+    /**
+     * Draw from the current tip to [toX]/[toY], densifying long jumps so fast
+     * strokes stay curved instead of looking square/polygonal.
+     */
+    private fun drawStrokeTo(toX: Float, toY: Float, pressure: Float) {
+        val fromX = lastDrawX
+        val fromY = lastDrawY
+        val fromP = lastDrawPressure
+        val dist = hypot(toX - fromX, toY - fromY)
+        if (dist < 1e-4f) return
+
+        // Target ~1–2.5 px steps in bitmap space; denser for thin brushes.
+        val stepPx = max(1.05f, min(brushSize * 0.14f, 2.5f))
+        val userBoost = 1f + pathSmoothAmount.coerceIn(0f, 1f) * 2.2f
+        val n = ((dist / stepPx) * userBoost).roundToInt().coerceIn(1, 40)
+
+        val p1 = com.animation.libelulart.model.StrokePathMath.Pt(fromX, fromY)
+        val p2 = com.animation.libelulart.model.StrokePathMath.Pt(toX, toY)
+        // Previous sample (before lastDraw) for Catmull tangent; fallback = p1.
+        val p0 = strokeSmoothPoints.getOrNull(strokeSmoothPoints.lastIndex - 1) ?: p1
+
+        val samples = when {
+            n <= 1 -> listOf(p2)
+            // Curve-fit the latest segment when we have direction history or a long jump.
+            strokeSmoothPoints.isNotEmpty() && dist > stepPx * 1.15f -> {
+                com.animation.libelulart.model.StrokePathMath.catmullSegment(
+                    p0 = p0,
+                    p1 = p1,
+                    p2 = p2,
+                    p3 = p2,
+                    samples = n
+                )
+            }
+            n > 1 -> com.animation.libelulart.model.StrokePathMath.linearDensify(p1, p2, n)
+            else -> listOf(p2)
+        }
+
+        var prevX = fromX
+        var prevY = fromY
+        var prevP = fromP
+        val count = samples.size.coerceAtLeast(1)
+        samples.forEachIndexed { index, p ->
+            val frac = (index + 1).toFloat() / count.toFloat()
+            val pr = interpolatePressure(fromP, pressure, frac)
+            drawSegment(prevX, prevY, p.x, p.y, prevP, pr)
+            prevX = p.x
+            prevY = p.y
+            prevP = pr
+        }
+
+        strokeSmoothPoints.add(p2)
+        // Bound history so long strokes don't grow unbounded.
+        if (strokeSmoothPoints.size > 256) {
+            strokeSmoothPoints.subList(0, strokeSmoothPoints.size - 128).clear()
+        }
     }
 
     private fun createDynamicPaint(pressure: Float): Paint {
@@ -3089,16 +3546,34 @@ class DrawingView @JvmOverloads constructor(
         }
     }
 
+    private fun newFillExecutor(): ExecutorService {
+        return Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "libelulart-fill").apply { isDaemon = true }
+        }
+    }
+
+    private fun fillExecutorOrRecreate(): ExecutorService {
+        if (fillExecutor.isShutdown) {
+            fillExecutor = newFillExecutor()
+        }
+        return fillExecutor
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        fillExecutorOrRecreate()
+    }
+
     override fun onDetachedFromWindow() {
         fillRequestVersion++
         fillInProgress = false
         onionSkinPrevious = emptyList()
         onionSkinNext = emptyList()
         clearLoupe()
-        // BUG-18.11: shutdown the fill executor thread pool so it doesn't
-        // leak its worker thread past the View's lifetime (prevents the
-        // non-daemon worker thread from keeping the JVM alive if the
-        // View is destroyed without the host Activity also being destroyed).
+        removeCallbacks(drawLongPressRunnable)
+        removeCallbacks(quickMenuRunnable)
+        // Compose AndroidView can detach and reattach the same instance.
+        // Recreate on attach instead of leaving a permanently shut-down pool.
         fillExecutor.shutdownNow()
         super.onDetachedFromWindow()
     }
@@ -3360,6 +3835,58 @@ class DrawingView @JvmOverloads constructor(
         invalidate()
     }
 
+    /**
+     * D-37 / U-14: enter eyedropper from a canvas gesture (long-press while drawing).
+     * Keeps ViewModel in sync so toolbar state and finish-on-lift work together.
+     */
+    private fun activateEyedropperFromGesture(screenX: Float, screenY: Float) {
+        isEyedropperActive = true
+        updateLoupe(screenX, screenY)
+        onEyedropperActivated?.invoke()
+        invalidate()
+    }
+
+    /**
+     * Always leave eyedropper on pointer-up / cancel. Clears local flag first so a
+     * ViewModel round-trip that was never activated (long-press path) cannot leave
+     * [isEyedropperActive] stuck true with the loupe gone.
+     */
+    private fun finishEyedropper(commitColor: Boolean) {
+        drawLongPressArmed = false
+        mainHandler.removeCallbacks(drawLongPressRunnable)
+        if (commitColor) {
+            onColorPicked?.invoke(loupeSampleColor)
+        }
+        val wasActive = isEyedropperActive
+        // Setter also clears loupe; keep explicit clear for callers that already flipped the flag.
+        isEyedropperActive = false
+        clearLoupe()
+        if (wasActive) {
+            onEyedropperFinished?.invoke()
+        }
+        invalidate()
+    }
+
+    /** Live-sample while pressed; commit + deactivate on lift / cancel. */
+    private fun handleEyedropperTouch(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN,
+            MotionEvent.ACTION_MOVE -> {
+                updateLoupe(event.x, event.y)
+                onColorPicked?.invoke(loupeSampleColor)
+            }
+            MotionEvent.ACTION_UP -> {
+                updateLoupe(event.x, event.y)
+                finishEyedropper(commitColor = true)
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                // Lift / system cancel without a clean UP — always deactivate.
+                finishEyedropper(commitColor = false)
+            }
+        }
+        return true
+    }
+
     private fun drawLoupe(canvas: Canvas) {
         val content = loupeContent?.takeUnless { it.isRecycled } ?: return
         val r = LOUPE_DISPLAY_RADIUS_PX
@@ -3599,6 +4126,11 @@ class DrawingView @JvmOverloads constructor(
         cameraPerformPointerActive = false
         cameraPerformInsideFrame = false
         cameraOutsideViewportNav = false
+        cameraRotateAccumDeg = 0f
+        cameraRotateCommitted = false
+        viewportRotateActive = false
+        viewportRotateCommitted = false
+        viewportRotateAccumDeg = 0f
     }
 
     /**
@@ -3643,7 +4175,9 @@ class DrawingView @JvmOverloads constructor(
                 cameraPerformLastY = event.y
                 cameraPerformLastSpan = 0f
                 cameraPerformLastAngleDeg = 0f
-                // Only seed live keyframe gesture when editing the frame.
+                cameraRotateAccumDeg = 0f
+                cameraRotateCommitted = false
+                resetViewportRotateSession()
                 if (cameraPerformInsideFrame) {
                     onCameraPerformGestureActive?.invoke(true)
                 }
@@ -3657,15 +4191,20 @@ class DrawingView @JvmOverloads constructor(
                     cameraPerformLastAngleDeg = cameraPointerAngleDeg(event)
                     cameraPerformLastX = cx
                     cameraPerformLastY = cy
-                    if (!cameraPerformInsideFrame) {
-                        // Outside frame: two-finger = editor viewport zoom/pan.
-                        cameraOutsideViewportNav = true
-                        lastPanFocusX = cx
-                        lastPanFocusY = cy
-                        scaleDetector.onTouchEvent(event)
-                    } else if (!cameraPerformPointerActive) {
-                        onCameraPerformGestureActive?.invoke(true)
+                    lastPanFocusX = cx
+                    lastPanFocusY = cy
+                    lastTwoFingerSpan = cameraPerformLastSpan
+                    cameraRotateAccumDeg = 0f
+                    cameraRotateCommitted = false
+                    resetViewportRotateSession()
+                    lastViewportAngleDeg = cameraPerformLastAngleDeg
+                    if (isCameraPerformPinchOnFrame(event)) {
+                        cameraOutsideViewportNav = false
+                        cameraPerformInsideFrame = true
                         cameraPerformPointerActive = true
+                        onCameraPerformGestureActive?.invoke(true)
+                    } else {
+                        cameraOutsideViewportNav = true
                     }
                 }
                 return true
@@ -3677,49 +4216,28 @@ class DrawingView @JvmOverloads constructor(
                     val angle = cameraPointerAngleDeg(event)
                     val cx = (event.getX(0) + event.getX(1)) * 0.5f
                     val cy = (event.getY(0) + event.getY(1)) * 0.5f
-                    if (cameraOutsideViewportNav || !cameraPerformInsideFrame) {
-                        // Viewport navigation: zoom + pan + twist rotate (D-29).
-                        cameraOutsideViewportNav = true
-                        scaleDetector.onTouchEvent(event)
-                        applyViewportRotationDelta(event, cx, cy)
+                    if (cameraOutsideViewportNav) {
+                        // Editor view only: pinch + pan. No twist — that was
+                        // flipping the canvas while framing a shot.
+                        applyViewportPinchScale(span, cx, cy)
                         viewportMatrix.postTranslate(cx - lastPanFocusX, cy - lastPanFocusY)
                         updateInverse()
                         lastPanFocusX = cx
                         lastPanFocusY = cy
                         invalidate()
                     } else {
-                        // Inside frame: camera zoom / rotate / pan.
-                        val zoomFactor = if (cameraPerformLastSpan > 8f && span > 8f) {
-                            cameraPerformLastSpan / span
-                        } else {
-                            1f
-                        }
-                        var dRot = angle - cameraPerformLastAngleDeg
-                        if (dRot > 180f) dRot -= 360f
-                        if (dRot < -180f) dRot += 360f
-                        val vScale = getCurrentScale().coerceAtLeast(0.1f)
-                        val dPanX = (cx - cameraPerformLastX) / vScale
-                        val dPanY = (cy - cameraPerformLastY) / vScale
-                        applyCameraPerformDeltaLocal(dPanX, dPanY, zoomFactor, dRot)
-                        cameraPerformLastSpan = span
-                        cameraPerformLastAngleDeg = angle
-                        cameraPerformLastX = cx
-                        cameraPerformLastY = cy
+                        applyCameraPinchDelta(span, angle, cx, cy)
                     }
                 } else if (cameraPerformInsideFrame && !cameraOutsideViewportNav) {
-                    // One-finger drag only moves camera when started inside frame.
-                    val vScale = getCurrentScale().coerceAtLeast(0.1f)
-                    val dPanX = (event.x - cameraPerformLastX) / vScale
-                    val dPanY = (event.y - cameraPerformLastY) / vScale
-                    applyCameraPerformDeltaLocal(dPanX, dPanY, 1f, 0f)
+                    val prev = screenToBitmap(cameraPerformLastX, cameraPerformLastY)
+                    val now = screenToBitmap(event.x, event.y)
+                    applyCameraPerformDeltaLocal(now.x - prev.x, now.y - prev.y, 1f, 0f)
                     cameraPerformLastX = event.x
                     cameraPerformLastY = event.y
                 }
-                // One-finger outside frame: ignore (zoom is two-finger only).
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                // Always write a key at the playhead when the frame was edited.
                 finishCameraPerformGesture(commit = cameraPerformDirty)
                 return true
             }
@@ -3729,16 +4247,74 @@ class DrawingView @JvmOverloads constructor(
                     cameraPerformLastX = event.getX(idx)
                     cameraPerformLastY = event.getY(idx)
                     cameraPerformLastSpan = 0f
+                    lastTwoFingerSpan = 0f
                     lastPanFocusX = cameraPerformLastX
                     lastPanFocusY = cameraPerformLastY
-                }
-                if (cameraOutsideViewportNav) {
-                    scaleDetector.onTouchEvent(event)
+                    cameraRotateAccumDeg = 0f
+                    cameraRotateCommitted = false
                 }
                 return true
             }
         }
         return true
+    }
+
+    private fun resetViewportRotateSession() {
+        viewportRotateActive = false
+        viewportRotateCommitted = false
+        viewportRotateAccumDeg = 0f
+    }
+
+    /** True when this pinch should edit the camera frame, not the editor view. */
+    private fun isCameraPerformPinchOnFrame(event: MotionEvent): Boolean {
+        if (cameraPerformInsideFrame) return true
+        if (event.pointerCount < 2) {
+            return isScreenPointInsideCameraFrame(event.x, event.y)
+        }
+        val cx = (event.getX(0) + event.getX(1)) * 0.5f
+        val cy = (event.getY(0) + event.getY(1)) * 0.5f
+        return isScreenPointInsideCameraFrame(cx, cy) ||
+            isScreenPointInsideCameraFrame(event.getX(0), event.getY(0)) ||
+            isScreenPointInsideCameraFrame(event.getX(1), event.getY(1))
+    }
+
+    private fun applyCameraPinchDelta(span: Float, angle: Float, cx: Float, cy: Float) {
+        var zoomFactor = 1f
+        if (cameraPerformLastSpan > 8f && span > 8f) {
+            zoomFactor = span / cameraPerformLastSpan
+            if (abs(zoomFactor - 1f) < SCALE_FACTOR_DEADZONE) zoomFactor = 1f
+        }
+        var dRot = CameraMath.wrapDegrees(angle - cameraPerformLastAngleDeg)
+        if (!cameraRotateCommitted) {
+            cameraRotateAccumDeg += dRot
+            if (abs(cameraRotateAccumDeg) < VIEWPORT_ROTATE_COMMIT_DEG) {
+                dRot = 0f
+            } else {
+                cameraRotateCommitted = true
+                dRot = cameraRotateAccumDeg
+            }
+        }
+        val prevFocus = screenToBitmap(cameraPerformLastX, cameraPerformLastY)
+        val focus = screenToBitmap(cx, cy)
+        val stageCx = stageLeft + projectCanvasWidth.coerceAtLeast(1) * 0.5f
+        val stageCy = stageTop + projectCanvasHeight.coerceAtLeast(1) * 0.5f
+        val zoomedPan = CameraMath.panAfterZoomAroundFocus(
+            panX = cameraPreviewPanX,
+            panY = cameraPreviewPanY,
+            zoom = cameraPreviewZoom,
+            zoomFactor = zoomFactor,
+            focusX = prevFocus.x,
+            focusY = prevFocus.y,
+            stageCenterX = stageCx,
+            stageCenterY = stageCy
+        )
+        val dPanX = (zoomedPan.first - cameraPreviewPanX) + (focus.x - prevFocus.x)
+        val dPanY = (zoomedPan.second - cameraPreviewPanY) + (focus.y - prevFocus.y)
+        applyCameraPerformDeltaLocal(dPanX, dPanY, zoomFactor, dRot)
+        cameraPerformLastSpan = span
+        cameraPerformLastAngleDeg = angle
+        cameraPerformLastX = cx
+        cameraPerformLastY = cy
     }
 
     private fun cameraPointerSpan(event: MotionEvent): Float {
@@ -4104,42 +4680,42 @@ class DrawingView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // Sprint1 D-19 / D-20: stylus tracking always (even for eyedropper finish paths).
+        trackStylusAndSideButton(event)
+
+        // Eyedropper must finish on lift even if the pointer ends in the timeline
+        // exclusion zone or a palm-reject window would otherwise swallow the event.
+        // Otherwise isEyedropperActive stays true with no finger down (sticky loupe).
+        if (isEyedropperActive) {
+            return handleEyedropperTouch(event)
+        }
+
+        // Canvas-mode reference: drag / pinch to move & scale when selected.
+        if (handleReferenceCanvasTouch(event)) {
+            return true
+        }
+
         // Ignore touches in the bottom exclusion zone (timeline overlay area)
         if (excludeBottomPx > 0f && event.y > height - excludeBottomPx) {
+            // Still disarm a pending long-press → eyedropper if the finger slid off.
+            if (event.actionMasked == MotionEvent.ACTION_UP ||
+                event.actionMasked == MotionEvent.ACTION_CANCEL
+            ) {
+                drawLongPressArmed = false
+                mainHandler.removeCallbacks(drawLongPressRunnable)
+            }
             return false
         }
 
-        // Sprint1 D-19 / D-20: stylus tracking, palm rejection, side-button tools
-        trackStylusAndSideButton(event)
+        // Sprint1 D-19 / D-20: palm rejection, side-button tools
         if (shouldRejectPalmTouch(event)) {
             return true
         }
 
-        // Camera Perform: inside framing rect → move camera; outside →
-        // viewport zoom/pan only (see handleCameraPerformTouch).
+        // Camera Perform: pinch on the frame edits the camera; pinch
+        // well outside only pans/zooms the editor view (no canvas twist).
         if (isCameraPerformMode) {
             return handleCameraPerformTouch(event)
-        }
-
-        if (isEyedropperActive) {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN,
-                MotionEvent.ACTION_MOVE -> {
-                    updateLoupe(event.x, event.y)
-                    onColorPicked?.invoke(loupeSampleColor)
-                }
-                MotionEvent.ACTION_UP -> {
-                    updateLoupe(event.x, event.y)
-                    onColorPicked?.invoke(loupeSampleColor)
-                    clearLoupe()
-                    onEyedropperFinished?.invoke()
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    clearLoupe()
-                    onEyedropperFinished?.invoke()
-                }
-            }
-            return true
         }
 
         if (fillInProgress) {
@@ -4153,6 +4729,12 @@ class DrawingView @JvmOverloads constructor(
 
             // ─── FINGER DOWN ──────────────────────────────────────────────────────
             MotionEvent.ACTION_DOWN -> {
+                // Prefer unbuffered input so stylus/finger MOVE events arrive
+                // with minimal OS batching latency while drawing.
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    requestUnbufferedDispatch(event)
+                }
+                scaleDetector.onTouchEvent(event)
                 activePointerCount = 1
                 isPanZooming = false
                 multiTouchMaxFingers = 1
@@ -4163,9 +4745,19 @@ class DrawingView @JvmOverloads constructor(
                 multiTouchStartX[0] = event.x
                 multiTouchStartY[0] = event.y
 
+                // Text layer: no paint/erase — only transform or re-open editor.
+                if (textLayerPaintLocked && !isSelectionToolActive() && !isEyedropperActive) {
+                    isDrawing = false
+                    // Ensure transform mode so user can still scale/move.
+                    if (!hasSelection) {
+                        onTextEditRequested?.invoke()
+                    }
+                    return true
+                }
+
                 // LASSO: handle selection or start lasso path — must come before isDrawing
                 if (isSelectionToolActive()) {
-                    if (layerLocked) return true
+                    if (layerLocked && !isTextSelectionMode) return true
                     isDrawing = false
                     endSelectionMultiTransform()
                     pendingOutsideSelectionTouch = false
@@ -4177,7 +4769,10 @@ class DrawingView @JvmOverloads constructor(
                         val touchInsideSelection = isScreenPointInsideSelection(touchX, touchY)
                         val hitHandle = findSelectionHandleAtScreen(touchX, touchY)
                         if (touchInsideSelection) {
-                            if (selectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT) {
+                            // Text never uses free-deform mesh (stretch is axis-aligned + re-bake).
+                            if (selectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT &&
+                                !isTextSelectionMode
+                            ) {
                                 if (hitHandle != LassoHandle.NONE) {
                                     beginSelectionHandleTransform(hitHandle, touchBitmap)
                                     return true
@@ -4200,7 +4795,26 @@ class DrawingView @JvmOverloads constructor(
                                     beginSelectionHandleTransform(hitHandle, touchBitmap)
                                     return true
                                 }
+                                // Text: corners = free aspect; mids = axis stretch (crisp re-bake on up).
+                                isTextSelectionMode && (
+                                    hitHandle == LassoHandle.TOP_LEFT ||
+                                        hitHandle == LassoHandle.TOP_RIGHT ||
+                                        hitHandle == LassoHandle.BOTTOM_LEFT ||
+                                        hitHandle == LassoHandle.BOTTOM_RIGHT ||
+                                        hitHandle == LassoHandle.TOP ||
+                                        hitHandle == LassoHandle.RIGHT ||
+                                        hitHandle == LassoHandle.BOTTOM ||
+                                        hitHandle == LassoHandle.LEFT
+                                    ) -> {
+                                    textSelectionBodyTapCandidate = false
+                                    beginSelectionHandleTransform(hitHandle, touchBitmap)
+                                    return true
+                                }
                             }
+                            // Body touch: may become MOVE drag or single-tap to edit.
+                            textSelectionBodyTapCandidate = isTextSelectionMode
+                            textSelectionTapStartX = touchX
+                            textSelectionTapStartY = touchY
                             beginSelectionHandleTransform(LassoHandle.MOVE, touchBitmap)
                             return true
                         }
@@ -4301,8 +4915,17 @@ class DrawingView @JvmOverloads constructor(
                     multiTouchStartX[pIdx] = event.getX(pIdx)
                     multiTouchStartY[pIdx] = event.getY(pIdx)
                 }
-                // Cancel any in-progress single-finger action
+                // Cancel any in-progress single-finger action. A second finger
+                // after the first finger already slid is navigation, not a tap-undo.
                 if (isDrawing) { isDrawing = false; currentPath.reset() }
+                val firstFingerTravelSq = let {
+                    val dx = event.getX(0) - multiTouchStartX.getOrElse(0) { event.getX(0) }
+                    val dy = event.getY(0) - multiTouchStartY.getOrElse(0) { event.getY(0) }
+                    dx * dx + dy * dy
+                }
+                if (firstFingerTravelSq > TWO_FINGER_MOVED_PX * TWO_FINGER_MOVED_PX) {
+                    multiTouchMoved = true
+                }
                 // Keep open polygon across multi-touch cancel only for freehand/geo.
                 if (isDrawingLasso && lassoShape != LassoShape.POLYGON) {
                     isDrawingLasso = false
@@ -4323,19 +4946,29 @@ class DrawingView @JvmOverloads constructor(
                 }
                 endSelectionMultiTransform()
                 activeHandle = LassoHandle.NONE
-                // Sprint1 D-24: reset two-finger gesture classification
+                // Re-seed every live pointer so a first-finger slide does not
+                // leak into pan/rotate/tap classification.
+                for (i in 0 until minOf(event.pointerCount, 5)) {
+                    multiTouchStartX[i] = event.getX(i)
+                    multiTouchStartY[i] = event.getY(i)
+                }
                 twoFingerGestureMode = TwoFingerGestureMode.UNDECIDED
-                historyScrubAccumPx = 0f
-                historyScrubStepsIssued = 0
-                historyScrubLastFocusX = getFocusX(event)
+                if (event.pointerCount >= 2) {
+                    twoFingerDownTimeMs = event.eventTime
+                }
                 isPanZooming = true
                 lastPanFocusX = getFocusX(event)
                 lastPanFocusY = getFocusY(event)
                 // D-29: seed twist rotation from current finger pair.
                 viewportRotateActive = false
+                viewportRotateCommitted = false
+                viewportRotateAccumDeg = 0f
                 if (event.pointerCount >= 2) {
                     lastViewportAngleDeg = pointerAngleDeg(event)
                     viewportRotateActive = true
+                    lastTwoFingerSpan = twoFingerSpan(event)
+                } else {
+                    lastTwoFingerSpan = 0f
                 }
                 // U-12: arm radial menu on two-finger hold without movement.
                 if (event.pointerCount == 2) {
@@ -4391,11 +5024,10 @@ class DrawingView @JvmOverloads constructor(
                     if (quickMenuFired) {
                         return true
                     }
-                    scaleDetector.onTouchEvent(event)
                     for (i in 0 until minOf(event.pointerCount, 5)) {
                         val dx = event.getX(i) - multiTouchStartX.getOrElse(i) { event.getX(i) }
                         val dy = event.getY(i) - multiTouchStartY.getOrElse(i) { event.getY(i) }
-                        if (dx*dx + dy*dy > tapThreshold * tapThreshold) {
+                        if (dx*dx + dy*dy > TWO_FINGER_MOVED_PX * TWO_FINGER_MOVED_PX) {
                             multiTouchMoved = true
                             cancelQuickMenuArm()
                         }
@@ -4405,7 +5037,6 @@ class DrawingView @JvmOverloads constructor(
                     val focusDx = fx - lastPanFocusX
                     val focusDy = fy - lastPanFocusY
 
-                    // Sprint1 D-24: classify 2-finger horizontal scrub vs pan/zoom/rotate.
                     if (event.pointerCount == 2 && twoFingerGestureMode == TwoFingerGestureMode.UNDECIDED) {
                         val startFx =
                             (multiTouchStartX[0] + multiTouchStartX.getOrElse(1) { multiTouchStartX[0] }) * 0.5f
@@ -4420,9 +5051,7 @@ class DrawingView @JvmOverloads constructor(
                             event.getY(0) - event.getY(1)
                         )
                         val spanDelta = abs(nowSpan - startSpan)
-                        val gdx = fx - startFx
-                        val gdy = fy - startFy
-                        val travelFromStart = hypot(gdx, gdy)
+                        val travelFromStart = hypot(fx - startFx, fy - startFy)
                         val startAngle = atan2(
                             multiTouchStartY.getOrElse(1) { multiTouchStartY[0] } - multiTouchStartY[0],
                             multiTouchStartX.getOrElse(1) { multiTouchStartX[0] } - multiTouchStartX[0]
@@ -4434,39 +5063,18 @@ class DrawingView @JvmOverloads constructor(
                         var dAngleDeg = Math.toDegrees((nowAngle - startAngle).toDouble()).toFloat()
                         if (dAngleDeg > 180f) dAngleDeg -= 360f
                         if (dAngleDeg < -180f) dAngleDeg += 360f
-                        if (travelFromStart >= historyScrubClassifyPx || abs(dAngleDeg) > 8f || spanDelta > 12f) {
-                            twoFingerGestureMode = if (
-                                abs(gdx) > abs(gdy) * 1.35f &&
-                                spanDelta < historyScrubClassifyPx * 0.55f &&
-                                abs(dAngleDeg) < 8f
-                            ) {
-                                historyScrubAccumPx = 0f
-                                historyScrubStepsIssued = 0
-                                TwoFingerGestureMode.HISTORY_SCRUB
-                            } else {
-                                TwoFingerGestureMode.PAN_ZOOM
-                            }
+                        if (travelFromStart >= TWO_FINGER_MOVED_PX ||
+                            abs(dAngleDeg) > 8f ||
+                            spanDelta > TWO_FINGER_PINCH_COMMIT_PX
+                        ) {
+                            multiTouchMoved = true
+                            cancelQuickMenuArm()
+                            twoFingerGestureMode = TwoFingerGestureMode.PAN_ZOOM
                         }
-                    }
-
-                    if (twoFingerGestureMode == TwoFingerGestureMode.HISTORY_SCRUB) {
-                        historyScrubAccumPx += focusDx
-                        while (historyScrubAccumPx <= -historyScrubStepPx) {
-                            onUndoRequested?.invoke()
-                            historyScrubAccumPx += historyScrubStepPx
-                            historyScrubStepsIssued++
-                        }
-                        while (historyScrubAccumPx >= historyScrubStepPx) {
-                            onRedoRequested?.invoke()
-                            historyScrubAccumPx -= historyScrubStepPx
-                            historyScrubStepsIssued++
-                        }
-                        lastPanFocusX = fx
-                        lastPanFocusY = fy
-                        return true
                     }
 
                     // D-29: two-finger twist → rotate viewport around focus.
+                    applyViewportPinchScale(twoFingerSpan(event), fx, fy)
                     applyViewportRotationDelta(event, fx, fy)
                     viewportMatrix.postTranslate(focusDx, focusDy)
                     updateInverse()
@@ -4491,8 +5099,7 @@ class DrawingView @JvmOverloads constructor(
                     val filteredPoint = filteredStrokePoint(rawPoint.x, rawPoint.y)
                     val pressure = ((lastDrawPressure + resolvePressure(event)) / 2f).coerceIn(0.05f, 1f)
 
-                    // Sprint1 D-21: path simplify — skip micro samples to reduce
-                    // jittery micro-segments (quad-ready spacing between points).
+                    // Skip only true micro-jitter; densify handles long jumps.
                     val dist = hypot(filteredPoint.x - lastDrawX, filteredPoint.y - lastDrawY)
                     if (dist < pathSimplifyMinDistancePx) {
                         lastRawDrawX = rawPoint.x
@@ -4506,49 +5113,8 @@ class DrawingView @JvmOverloads constructor(
                         invalidate(); return true
                     }
 
-                    // D-32: optional Catmull densify through recent samples
-                    if (pathSmoothAmount > 0.05f && strokeSmoothPoints.size >= 2) {
-                        strokeSmoothPoints.add(
-                            com.animation.libelulart.model.StrokePathMath.Pt(
-                                filteredPoint.x,
-                                filteredPoint.y
-                            )
-                        )
-                        val densify = (1 + (pathSmoothAmount * 4f).toInt()).coerceIn(1, 5)
-                        val tail = strokeSmoothPoints.takeLast(4)
-                        val sampled = com.animation.libelulart.model.StrokePathMath.catmullRomSample(
-                            tail,
-                            samplesPerSegment = densify
-                        )
-                        var prevX = lastDrawX
-                        var prevY = lastDrawY
-                        var prevP = lastDrawPressure
-                        for (i in 1 until sampled.size) {
-                            val p = sampled[i]
-                            val frac = i / sampled.lastIndex.toFloat()
-                            val pr = (lastDrawPressure + (pressure - lastDrawPressure) * frac)
-                                .coerceIn(0.05f, 1f)
-                            drawSegment(prevX, prevY, p.x, p.y, prevP, pr)
-                            prevX = p.x
-                            prevY = p.y
-                            prevP = pr
-                        }
-                    } else {
-                        drawSegment(
-                            lastDrawX,
-                            lastDrawY,
-                            filteredPoint.x,
-                            filteredPoint.y,
-                            lastDrawPressure,
-                            pressure
-                        )
-                        strokeSmoothPoints.add(
-                            com.animation.libelulart.model.StrokePathMath.Pt(
-                                filteredPoint.x,
-                                filteredPoint.y
-                            )
-                        )
-                    }
+                    // Adaptive densify (Catmull/linear) so fast strokes stay smooth.
+                    drawStrokeTo(filteredPoint.x, filteredPoint.y, pressure)
                     appendVectorSample(filteredPoint.x, filteredPoint.y, pressure)
 
                     currentPath = Path().apply { moveTo(filteredPoint.x, filteredPoint.y) }
@@ -4585,6 +5151,7 @@ class DrawingView @JvmOverloads constructor(
             MotionEvent.ACTION_POINTER_UP -> {
                 activePointerCount = event.pointerCount - 1
                 cancelQuickMenuArm()
+                scaleDetector.onTouchEvent(event)
                 // D-29: re-seed twist when a finger lifts mid-gesture.
                 viewportRotateActive = false
                 if (isSelectionMultiTransforming) {
@@ -4598,12 +5165,14 @@ class DrawingView @JvmOverloads constructor(
                 if (isPanZooming && activePointerCount >= 2) {
                     lastPanFocusX = getFocusXExcluding(event, event.actionIndex)
                     lastPanFocusY = getFocusYExcluding(event, event.actionIndex)
+                    lastTwoFingerSpan = 0f
                     if (activePointerCount >= 2) {
                         lastViewportAngleDeg = pointerAngleDeg(event)
                         viewportRotateActive = true
                     }
                 } else {
                     isPanZooming = false
+                    lastTwoFingerSpan = 0f
                 }
                 return true
             }
@@ -4612,8 +5181,56 @@ class DrawingView @JvmOverloads constructor(
                 cancelQuickMenuArm()
                 quickMenuFired = false
                 viewportRotateActive = false
+                scaleDetector.onTouchEvent(event)
                 if (isSelectionMultiTransforming) {
                     endSelectionMultiTransform()
+                }
+                // Text: re-bake after scale/stretch/rotate (quality). Pure MOVE keeps
+                // the floating selection matrix so drag stays precise. Single-tap
+                // on body (no drag) opens the editor.
+                if (isTextSelectionMode &&
+                    hasSelection &&
+                    activeHandle != LassoHandle.NONE &&
+                    activeHandle != LassoHandle.PIVOT
+                ) {
+                    val handle = activeHandle
+                    activeHandle = LassoHandle.NONE
+                    if (handle == LassoHandle.MOVE && textSelectionBodyTapCandidate) {
+                        val dx = event.x - textSelectionTapStartX
+                        val dy = event.y - textSelectionTapStartY
+                        if (hypot(dx, dy) <= textTapSlopPx) {
+                            textSelectionBodyTapCandidate = false
+                            onTextEditRequested?.invoke()
+                            activePointerCount = 0
+                            isPanZooming = false
+                            multiTouchMaxFingers = 0
+                            multiTouchMoved = false
+                            return true
+                        }
+                    }
+                    textSelectionBodyTapCandidate = false
+                    val needsCrispRebake = handle == LassoHandle.SCALE ||
+                        handle == LassoHandle.ROTATE ||
+                        handle == LassoHandle.TOP_LEFT ||
+                        handle == LassoHandle.TOP_RIGHT ||
+                        handle == LassoHandle.BOTTOM_LEFT ||
+                        handle == LassoHandle.BOTTOM_RIGHT ||
+                        handle == LassoHandle.TOP ||
+                        handle == LassoHandle.RIGHT ||
+                        handle == LassoHandle.BOTTOM ||
+                        handle == LassoHandle.LEFT
+                    if (needsCrispRebake) {
+                        stampSelection(forceTextCrispRebake = true)
+                    }
+                    // MOVE: leave selection floating — matrix already has the translate.
+                    activePointerCount = 0
+                    isPanZooming = false
+                    multiTouchMaxFingers = 0
+                    multiTouchMoved = false
+                    return true
+                }
+                if (activeHandle != LassoHandle.NONE) {
+                    activeHandle = LassoHandle.NONE
                 }
                 if (pendingOutsideSelectionTouch) {
                     if (hasSelection) {
@@ -4710,19 +5327,27 @@ class DrawingView @JvmOverloads constructor(
                         if (upPressure != null) (lastDrawPressure + upPressure) * 0.5f
                         else lastDrawPressure
                     ).coerceIn(0.05f, 1f)
-                    drawSegment(
-                        lastDrawX,
-                        lastDrawY,
-                        filteredEndPoint.x,
-                        filteredEndPoint.y,
-                        lastDrawPressure,
-                        endPressure
-                    )
+                    // Densify the final segment so lift-off stays smooth.
+                    val tipBeforeEndX = lastDrawX
+                    val tipBeforeEndY = lastDrawY
+                    drawStrokeTo(filteredEndPoint.x, filteredEndPoint.y, endPressure)
+                    lastDrawX = filteredEndPoint.x
+                    lastDrawY = filteredEndPoint.y
+                    lastDrawPressure = endPressure
                     if (hasCustomTexture() || effectiveBrushSpacing() > 0f) {
                         val paint = createDynamicPaint(endPressure)
-                        val stampAngle = atan2(bp.y - filteredEndPoint.y, bp.x - filteredEndPoint.x)
+                        val stampAngle = atan2(
+                            filteredEndPoint.y - tipBeforeEndY,
+                            filteredEndPoint.x - tipBeforeEndX
+                        )
                         currentLayerRaster?.let { raster ->
-                            drawStamp(raster, bp.x, bp.y, paint, stampAngle)
+                            drawStamp(
+                                raster,
+                                filteredEndPoint.x,
+                                filteredEndPoint.y,
+                                paint,
+                                stampAngle
+                            )
                         }
                     }
                     isDrawing = false
@@ -4733,10 +5358,11 @@ class DrawingView @JvmOverloads constructor(
                     strokeHasInitialStamp = false
                     restoreSideButtonToolIfNeeded()
                 } else if (multiTouchMaxFingers >= 2) {
-                    // Sprint1 D-24: if history scrub already issued steps, skip tap undo.
-                    val scrubbed = historyScrubStepsIssued > 0 ||
-                        twoFingerGestureMode == TwoFingerGestureMode.HISTORY_SCRUB
-                    if (!multiTouchMoved && !scrubbed) {
+                    val tapDurationMs = event.eventTime - twoFingerDownTimeMs
+                    if (!multiTouchMoved &&
+                        twoFingerGestureMode != TwoFingerGestureMode.PAN_ZOOM &&
+                        tapDurationMs <= TWO_FINGER_TAP_MAX_MS
+                    ) {
                         if (multiTouchMaxFingers == 2) onUndoRequested?.invoke()
                         else if (multiTouchMaxFingers >= 3) onRedoRequested?.invoke()
                     }
@@ -4744,8 +5370,7 @@ class DrawingView @JvmOverloads constructor(
                 activePointerCount = 0; isPanZooming = false
                 multiTouchMaxFingers = 0; multiTouchMoved = false
                 twoFingerGestureMode = TwoFingerGestureMode.UNDECIDED
-                historyScrubStepsIssued = 0
-                historyScrubAccumPx = 0f
+                twoFingerDownTimeMs = 0L
                 // Restore side-button tool if no stroke was drawn this gesture.
                 if (!isDrawing) restoreSideButtonToolIfNeeded()
                 return true
@@ -4754,6 +5379,7 @@ class DrawingView @JvmOverloads constructor(
             MotionEvent.ACTION_CANCEL -> {
                 cancelQuickMenuArm()
                 quickMenuFired = false
+                scaleDetector.onTouchEvent(event)
                 isDrawing = false
                 // Keep open polygon path so user can continue after an accidental cancel.
                 if (lassoShape != LassoShape.POLYGON) {
@@ -4771,8 +5397,7 @@ class DrawingView @JvmOverloads constructor(
                 multiTouchMaxFingers = 0
                 multiTouchMoved = false
                 twoFingerGestureMode = TwoFingerGestureMode.UNDECIDED
-                historyScrubStepsIssued = 0
-                historyScrubAccumPx = 0f
+                twoFingerDownTimeMs = 0L
                 restoreSideButtonToolIfNeeded()
                 clearLazyMouseGuide()
                 invalidate()
@@ -4930,6 +5555,105 @@ class DrawingView @JvmOverloads constructor(
         selectionMatrix = Matrix().apply { setTranslate(left.toFloat(), top.toFloat()) }
         resetRotationPivotToSelectionCenter()
         hasSelection = true
+    }
+
+    /**
+     * Lift every opaque pixel of the current layer raster into the floating
+     * selection so it can be moved/scaled/stretched with the existing handles
+     * (used for text layers after bake, and when re-selecting a text layer).
+     *
+     * Cuts the content out of the layer; [stampSelection] writes it back.
+     * Returns false when the layer is empty / locked.
+     */
+    fun liftOpaqueContentToSelection(alphaThreshold: Int = 10): Boolean {
+        if (layerLocked) return false
+        val raster = currentLayerRaster ?: return false
+        if (raster.isEmpty()) return false
+        // Commit any prior float first so we don't discard another selection.
+        if (hasSelection) {
+            stampSelection()
+        }
+
+        val bounds = computeOpaqueBounds(raster, alphaThreshold) ?: return false
+        // Pad 1px so soft AA edges aren't clipped when floating.
+        val left = (bounds.left - 1).coerceAtLeast(0)
+        val top = (bounds.top - 1).coerceAtLeast(0)
+        val right = (bounds.right + 1).coerceAtMost(workspaceWidth)
+        val bottom = (bounds.bottom + 1).coerceAtMost(workspaceHeight)
+        if (right <= left || bottom <= top) return false
+
+        val rect = Rect(left, top, right, bottom)
+        val piece = raster.snapshot(rect)
+        // Reject fully transparent snapshots.
+        if (!bitmapHasOpaquePixels(piece, alphaThreshold)) {
+            if (!piece.isRecycled) piece.recycle()
+            return false
+        }
+        raster.clearRect(rect)
+        installFloatingSelection(piece, left, top)
+        selectionTransformMode = CanvasSelectionTransformMode.NORMAL
+        activeHandle = LassoHandle.NONE
+        notifySelectionStateChanged()
+        notifySelectionBoundsChanged()
+        notifyDrawingFinished()
+        invalidate()
+        return true
+    }
+
+    private fun bitmapHasOpaquePixels(bitmap: Bitmap, alphaThreshold: Int): Boolean {
+        if (bitmap.isRecycled) return false
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return false
+        val row = IntArray(w)
+        for (y in 0 until h) {
+            bitmap.getPixels(row, 0, w, 0, y, w, 1)
+            for (x in 0 until w) {
+                if (((row[x] ushr 24) and 0xFF) > alphaThreshold) return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Tight axis-aligned bounds of pixels with alpha > [alphaThreshold]
+     * in workspace coordinates, or null if the raster is empty.
+     */
+    private fun computeOpaqueBounds(
+        raster: TiledLayerRaster,
+        alphaThreshold: Int
+    ): Rect? {
+        var minX = Int.MAX_VALUE
+        var minY = Int.MAX_VALUE
+        var maxX = Int.MIN_VALUE
+        var maxY = Int.MIN_VALUE
+        var found = false
+        raster.forEachTile { coord, bitmap ->
+            if (bitmap.isRecycled) return@forEachTile
+            val tileLeft = coord.column * raster.tileSize
+            val tileTop = coord.row * raster.tileSize
+            val w = bitmap.width
+            val h = bitmap.height
+            val pixels = IntArray(w * h)
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            for (y in 0 until h) {
+                val row = y * w
+                for (x in 0 until w) {
+                    val a = (pixels[row + x] ushr 24) and 0xFF
+                    if (a > alphaThreshold) {
+                        found = true
+                        val gx = tileLeft + x
+                        val gy = tileTop + y
+                        if (gx < minX) minX = gx
+                        if (gy < minY) minY = gy
+                        if (gx > maxX) maxX = gx
+                        if (gy > maxY) maxY = gy
+                    }
+                }
+            }
+        }
+        if (!found) return null
+        return Rect(minX, minY, maxX + 1, maxY + 1)
     }
 
     private fun mergeFloatingSelection(addBitmap: Bitmap, addLeft: Int, addTop: Int) {
@@ -5328,10 +6052,55 @@ class DrawingView @JvmOverloads constructor(
         notifySelectionBoundsChanged()
     }
 
-    /** Stamps (commits) the transformed selection onto the drawing canvas. */
-    fun stampSelection() {
+    /**
+     * Stamps (commits) the transformed selection onto the drawing canvas.
+     * @param forceTextCrispRebake when true, text layers re-bake glyphs at the
+     *   new size (scale/rotate). When false, pure moves stamp the matrix bitmap
+     *   in place for pixel-stable positioning.
+     */
+    fun stampSelection(forceTextCrispRebake: Boolean = false) {
         val sel = selectionBitmap ?: return
         if (sel.isRecycled) return
+        if (isTextSelectionMode &&
+            selectionTransformMode != CanvasSelectionTransformMode.FREE_DEFORM_4_POINT &&
+            onTextSelectionCommitted != null
+        ) {
+            val numeric = getSelectionNumericTransform()
+            if (numeric != null) {
+                val sx = numeric.scaleXPercent / 100f
+                val sy = numeric.scaleYPercent / 100f
+                val needsRebake = forceTextCrispRebake ||
+                    abs(sx - 1f) >= 0.03f ||
+                    abs(sy - 1f) >= 0.03f ||
+                    abs(numeric.rotationDeg) >= 0.5f
+                if (needsRebake) {
+                    val centerX = numeric.x + numeric.width * 0.5f
+                    val centerY = numeric.y + numeric.height * 0.5f
+                    onTextSelectionCommitted?.invoke(
+                        centerX,
+                        centerY,
+                        numeric.scaleXPercent,
+                        numeric.scaleYPercent,
+                        numeric.rotationDeg
+                    )
+                    clearSelection()
+                    notifyDrawingFinished()
+                    invalidate()
+                    return
+                }
+                // Pure translate: stamp the float bitmap with its matrix (precise).
+                currentLayerRaster?.drawBitmapTransformed(
+                    bitmap = sel,
+                    matrix = selectionMatrix,
+                    paint = selectionStampPaint
+                )
+                clearSelection()
+                isTextSelectionMode = false
+                notifyDrawingFinished()
+                invalidate()
+                return
+            }
+        }
         if (selectionTransformMode == CanvasSelectionTransformMode.FREE_DEFORM_4_POINT) {
             currentLayerRaster?.drawBitmapMeshTransformed(
                 bitmap = sel,
@@ -5352,11 +6121,15 @@ class DrawingView @JvmOverloads constructor(
         invalidate()
     }
 
+    /** Whether a floating selection is active (for lift-guard). */
+    fun hasActiveSelection(): Boolean = hasSelection
+
     /** Discards the current selection without stamping. */
     fun clearSelection(notify: Boolean = true) {
         selectionBitmap?.recycle()
         selectionBitmap = null
         hasSelection = false
+        liftedLayerId = null
         activeHandle = LassoHandle.NONE
         pendingOutsideSelectionTouch = false
         pendingOutsideSelectionMoved = false
@@ -5601,11 +6374,17 @@ class DrawingView @JvmOverloads constructor(
         val requestVersion = fillRequestVersion + 1
         fillRequestVersion = requestVersion
         fillInProgress = true
+        val isolated = runCatching { raster.deepCopy() }.getOrNull()
+        if (isolated == null) {
+            fillInProgress = false
+            return
+        }
 
-        fillExecutor.execute {
+        fillExecutorOrRecreate().execute {
             val result = runCatching {
-                computeFillResult(raster, tapX, tapY, stageRect)
+                computeFillResult(isolated, tapX, tapY, stageRect)
             }.getOrNull()
+            isolated.recycle()
             mainHandler.post {
                 if (fillRequestVersion != requestVersion || currentLayerRaster !== raster) {
                     result?.bitmap?.takeIf { !it.isRecycled }?.recycle()

@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -130,6 +131,7 @@ internal fun TimelineSurface(
     viewport: TimelineViewportState,
     overviewScaleX: Float,
     overviewScaleY: Float,
+    unitSlotWidthPx: Float,
     firstVisibleColumn: Int,
     lastVisibleColumn: Int,
     firstVisibleRow: Int,
@@ -284,6 +286,7 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
             gestureViewportHeightPx = viewportHeightPx,
             trackViewportHeightPx = viewportHeightPx,
             slotWidthPx = slotWidthPx,
+            unitSlotWidthPx = unitSlotWidthPx,
             rowHeightPx = rowHeightPx,
             rowSpacingPx = rowSpacingPx,
             totalColumns = totalColumns,
@@ -312,7 +315,6 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
         }
 
         val effectiveScrollX = viewport.scrollX - renderOffsetX
-        val playheadX = paddingPx + ((viewModel.getEffectivePlayheadSlot() + 0.5f) * slotWidthPx) - effectiveScrollX
         val rowStep = rowHeightPx + rowSpacingPx
         val activeDragSession = viewModel.timelineDragSession
 
@@ -546,7 +548,10 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
 
                         if (downHit != null) {
                             if (viewModel.activeTimelineInteraction != TimelineActiveInteraction.NONE) {
-                                return@awaitEachGesture
+                                viewModel.clearStaleTimelineInteractionLock()
+                                if (viewModel.activeTimelineInteraction != TimelineActiveInteraction.NONE) {
+                                    return@awaitEachGesture
+                                }
                             }
 
                             val pointerOffsetInBlock = Offset(
@@ -641,97 +646,243 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                                 }
                                 return@awaitEachGesture
                             }
-                            if (!viewModel.beginBlockDrag(downHit.blockId, pointerOffsetInBlock)) {
-                                viewModel.clearStaleTimelineInteractionLock()
-                                if (!viewModel.beginBlockDrag(downHit.blockId, pointerOffsetInBlock)) {
-                                    return@awaitEachGesture
-                                }
-                            }
-                            viewModel.selectBlock(downHit.blockId)
-                            var didMove = false
-                            try {
-                                down.consume()
+
+                            // ── Default mode on a block ─────────────────────────────
+                            // Swipe (1 finger) → pan the timeline (left/right/up/down).
+                            // Long-press still → drag the block.
+                            // Quick tap → select the block.
+                            // Previously any touch on a block stole the gesture for drag,
+                            // so pan only worked on empty gaps and felt "broken".
+                            viewModel.clearStaleTimelineInteractionLock()
+                            down.consume()
+                            val blockGestureKind = withTimeoutOrNull(TIMELINE_BLOCK_DRAG_LONG_PRESS_MS) {
                                 while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                                    if (!change.pressed) break
-                                    if (event.changes.count { it.pressed } >= 2) {
-                                        break
+                                    val poll = awaitPointerEvent(PointerEventPass.Initial)
+                                    val c = poll.changes.firstOrNull { it.id == pointerId }
+                                    if (c == null || !c.pressed) {
+                                        return@withTimeoutOrNull "tap"
                                     }
-
-                                    var liveViewport = currentViewportProvider()
-                                    val autoScroll = TimelineLayoutEngine.computeAutoScrollDelta(
-                                        pointerViewportX = change.position.x,
-                                        pointerViewportY = change.position.y,
-                                        viewportWidthPx = viewportWidthPx,
-                                        viewportHeightPx = viewportHeightPx,
-                                        edgeThresholdPx = autoScrollEdgePx,
-                                        maxStepPx = autoScrollStepPx,
-                                        allowVertical = true
-                                    )
-                                    if (autoScroll != Offset.Zero) {
-                                        val desired = TimelineViewportState(
-                                            scrollX = liveViewport.scrollX + autoScroll.x,
-                                            scrollY = liveViewport.scrollY + autoScroll.y,
-                                            zoom = liveViewport.zoom
-                                        )
-                                        val clamped = TimelineLayoutEngine.clampViewport(
-                                            viewport = desired,
-                                            contentWidthPx = contentWidthPx,
-                                            contentHeightPx = contentHeightPx,
-                                            viewportWidthPx = viewportWidthPx,
-                                            viewportHeightPx = viewportHeightPx
-                                        )
-                                        viewModel.updateTimelineViewport(
-                                            scrollX = clamped.scrollX,
-                                            scrollY = clamped.scrollY,
-                                            zoom = clamped.zoom
-                                        )
-                                        liveViewport = currentViewportProvider()
+                                    if (poll.changes.count { it.pressed } >= 2) {
+                                        return@withTimeoutOrNull "multi"
                                     }
-
-                                    val liveRenderOffsetX = currentRenderOffsetXProvider()
-                                    val pointerContentX =
-                                        liveViewport.scrollX + change.position.x - liveRenderOffsetX
-                                    val pointerContentY = liveViewport.scrollY + change.position.y
-                                    val targetLeft = pointerContentX - pointerOffsetInBlock.x
-                                    val targetTop = pointerContentY - pointerOffsetInBlock.y
-                                    val targetSlot = TimelineLayoutEngine.blockSlotFromContentX(targetLeft, geometry)
-                                    val targetLane = TimelineLayoutEngine.laneFromContentY(targetTop, geometry)
-                                        .coerceIn(0f, (totalRows - 1).coerceAtLeast(0).toFloat())
-                                    viewModel.updateBlockDrag(
-                                        pointerTimeSlot = targetSlot,
-                                        pointerLane = targetLane,
-                                        hoveredTargetBlockId = null
-                                    )
-
-                                    if (!didMove &&
-                                        (change.position - startViewportPosition).getDistance() >
-                                        TIMELINE_BLOCK_DRAG_SLOP_PX
-                                    ) {
-                                        didMove = true
+                                    val dist = (c.position - startViewportPosition).getDistance()
+                                    if (dist > TIMELINE_ONE_FINGER_PAN_START_THRESHOLD_PX) {
+                                        return@withTimeoutOrNull "pan"
                                     }
-                                    if (autoScroll != Offset.Zero) {
-                                        didMove = true
-                                    }
-                                    change.consume()
+                                    c.consume()
                                 }
-                            } finally {
-                                val activeDragBlock = viewModel.timelineDragSession?.draggedBlockId
-                                if (activeDragBlock == downHit.blockId) {
-                                    if (didMove) {
-                                        viewModel.endBlockDrag()
-                                    } else {
-                                        viewModel.cancelBlockDrag()
-                                        viewModel.selectBlock(downHit.blockId)
+                                @Suppress("UNREACHABLE_CODE")
+                                "tap"
+                            }
+
+                            when (blockGestureKind) {
+                                null -> {
+                                    // Held still long enough → drag the block.
+                                    if (!viewModel.beginBlockDrag(downHit.blockId, pointerOffsetInBlock)) {
+                                        viewModel.clearStaleTimelineInteractionLock()
+                                        if (!viewModel.beginBlockDrag(downHit.blockId, pointerOffsetInBlock)) {
+                                            return@awaitEachGesture
+                                        }
                                     }
+                                    viewModel.selectBlock(downHit.blockId)
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    var didMove = false
+                                    try {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val change =
+                                                event.changes.firstOrNull { it.id == pointerId } ?: break
+                                            if (!change.pressed) break
+                                            if (event.changes.count { it.pressed } >= 2) break
+
+                                            var liveViewport = currentViewportProvider()
+                                            val autoScroll = TimelineLayoutEngine.computeAutoScrollDelta(
+                                                pointerViewportX = change.position.x,
+                                                pointerViewportY = change.position.y,
+                                                viewportWidthPx = viewportWidthPx,
+                                                viewportHeightPx = viewportHeightPx,
+                                                edgeThresholdPx = autoScrollEdgePx,
+                                                maxStepPx = autoScrollStepPx,
+                                                allowVertical = true
+                                            )
+                                            if (autoScroll != Offset.Zero) {
+                                                val desired = TimelineViewportState(
+                                                    scrollX = liveViewport.scrollX + autoScroll.x,
+                                                    scrollY = liveViewport.scrollY + autoScroll.y,
+                                                    zoom = liveViewport.zoom
+                                                )
+                                                val clamped = TimelineLayoutEngine.clampViewport(
+                                                    viewport = desired,
+                                                    contentWidthPx = contentWidthPx,
+                                                    contentHeightPx = contentHeightPx,
+                                                    viewportWidthPx = viewportWidthPx,
+                                                    viewportHeightPx = viewportHeightPx
+                                                )
+                                                viewModel.updateTimelineViewport(
+                                                    scrollX = clamped.scrollX,
+                                                    scrollY = clamped.scrollY,
+                                                    zoom = clamped.zoom
+                                                )
+                                                liveViewport = currentViewportProvider()
+                                            }
+
+                                            val liveRenderOffsetX = currentRenderOffsetXProvider()
+                                            val pointerContentX =
+                                                liveViewport.scrollX + change.position.x - liveRenderOffsetX
+                                            val pointerContentY =
+                                                liveViewport.scrollY + change.position.y
+                                            val targetLeft = pointerContentX - pointerOffsetInBlock.x
+                                            val targetTop = pointerContentY - pointerOffsetInBlock.y
+                                            val targetSlot =
+                                                TimelineLayoutEngine.blockSlotFromContentX(targetLeft, geometry)
+                                            val targetLane = TimelineLayoutEngine.laneFromContentY(
+                                                targetTop,
+                                                geometry
+                                            ).coerceIn(
+                                                0f,
+                                                (totalRows - 1).coerceAtLeast(0).toFloat()
+                                            )
+                                            viewModel.updateBlockDrag(
+                                                pointerTimeSlot = targetSlot,
+                                                pointerLane = targetLane,
+                                                hoveredTargetBlockId = null
+                                            )
+                                            if (!didMove &&
+                                                (change.position - startViewportPosition).getDistance() >
+                                                TIMELINE_BLOCK_DRAG_SLOP_PX
+                                            ) {
+                                                didMove = true
+                                            }
+                                            if (autoScroll != Offset.Zero) didMove = true
+                                            change.consume()
+                                        }
+                                    } finally {
+                                        val activeDragBlock =
+                                            viewModel.timelineDragSession?.draggedBlockId
+                                        if (activeDragBlock == downHit.blockId) {
+                                            if (didMove) {
+                                                viewModel.endBlockDrag()
+                                            } else {
+                                                viewModel.cancelBlockDrag()
+                                                viewModel.selectBlock(downHit.blockId)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                "pan", "multi" -> {
+                                    // 1-finger swipe (even starting on a block) pans the timeline.
+                                    var didPan = false
+                                    var panViewport = currentViewportProvider()
+                                    var lastPanPosition = startViewportPosition
+                                    val motionSamples = ArrayDeque<TimelineMotionSample>()
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val change =
+                                            event.changes.firstOrNull { it.id == pointerId } ?: break
+                                        if (event.changes.count { it.pressed } >= 2) {
+                                            if (didPan) {
+                                                onPreviewRenderOffsetX(0f)
+                                                onCommitViewport(panViewport)
+                                            }
+                                            break
+                                        }
+                                        if (!change.pressed) {
+                                            if (didPan) {
+                                                val velocityX =
+                                                    estimateTimelineHorizontalVelocityPxPerSecond(
+                                                        motionSamples
+                                                    )
+                                                onPreviewRenderOffsetX(0f)
+                                                if (abs(velocityX) >=
+                                                    TIMELINE_FLING_MIN_SPEED_PX_PER_SEC
+                                                ) {
+                                                    onStartPanFling(
+                                                        panViewport,
+                                                        velocityX,
+                                                        contentWidthPx,
+                                                        contentHeightPx,
+                                                        viewportWidthPx,
+                                                        viewportHeightPx
+                                                    )
+                                                } else {
+                                                    onCommitViewport(panViewport)
+                                                }
+                                            }
+                                            break
+                                        }
+                                        val shouldStartPan = hasMeaningfulOneFingerPan(
+                                            startPosition = startViewportPosition,
+                                            currentPosition = change.position,
+                                            allowVerticalPan = true,
+                                            thresholdPx = TIMELINE_ONE_FINGER_PAN_START_THRESHOLD_PX
+                                        )
+                                        if (!didPan && shouldStartPan) {
+                                            didPan = true
+                                            lastPanPosition = change.position
+                                            motionSamples.clear()
+                                            recordTimelineMotionSample(
+                                                motionSamples,
+                                                SystemClock.uptimeMillis(),
+                                                change.position
+                                            )
+                                        }
+                                        if (didPan) {
+                                            val panDeltaX = applyPanDeadzone(
+                                                change.position.x - lastPanPosition.x,
+                                                TIMELINE_PAN_X_STEP_DEADZONE_PX
+                                            )
+                                            val panDeltaY = applyPanDeadzone(
+                                                change.position.y - lastPanPosition.y,
+                                                TIMELINE_PAN_Y_STEP_DEADZONE_PX
+                                            )
+                                            lastPanPosition = change.position
+                                            val targetViewport = TimelineLayoutEngine.clampViewport(
+                                                viewport = TimelineViewportState(
+                                                    scrollX = panViewport.scrollX - panDeltaX,
+                                                    scrollY = panViewport.scrollY - panDeltaY,
+                                                    zoom = panViewport.zoom
+                                                ),
+                                                contentWidthPx = contentWidthPx,
+                                                contentHeightPx = contentHeightPx,
+                                                viewportWidthPx = viewportWidthPx,
+                                                viewportHeightPx = viewportHeightPx
+                                            )
+                                            val updatedViewport = smoothTimelineViewportStep(
+                                                previous = panViewport,
+                                                target = targetViewport,
+                                                allowVerticalPan = true
+                                            )
+                                            if (updatedViewport != panViewport) {
+                                                panViewport = updatedViewport
+                                                recordTimelineMotionSample(
+                                                    motionSamples,
+                                                    SystemClock.uptimeMillis(),
+                                                    change.position
+                                                )
+                                                onPreviewViewport(updatedViewport)
+                                                onPreviewRenderOffsetX(0f)
+                                            }
+                                            change.consume()
+                                        }
+                                    }
+                                }
+
+                                else -> {
+                                    // Quick tap → focus the block (no drag).
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.selectBlock(downHit.blockId)
                                 }
                             }
                             return@awaitEachGesture
                         }
 
+                        // Stale locks (aborted drag/resize) must not block pan.
                         if (viewModel.activeTimelineInteraction != TimelineActiveInteraction.NONE) {
-                            return@awaitEachGesture
+                            viewModel.clearStaleTimelineInteractionLock()
+                            if (viewModel.activeTimelineInteraction != TimelineActiveInteraction.NONE) {
+                                return@awaitEachGesture
+                            }
                         }
 
                         if (viewModel.isTimelineSelectionMode) {
@@ -1044,7 +1195,12 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
             }
 
             Box(
-                modifier = Modifier.offset { IntOffset((playheadX - 1f).roundToInt(), 0) }
+                modifier = Modifier.offset {
+                    val playheadX = paddingPx +
+                        ((viewModel.getEffectivePlayheadSlot() + 0.5f) * slotWidthPx) -
+                        effectiveScrollX
+                    IntOffset((playheadX - 1f).roundToInt(), 0)
+                }
                     .width(2.dp).fillMaxSize().background(AccentPink.copy(alpha = 0.95f)).zIndex(1f)
             )
 
@@ -1305,56 +1461,72 @@ BoxWithConstraints(modifier = modifier.clipToBounds().testTag(UiTestTags.TIMELIN
                 }
             }
 
-            // Sprint2 T-21: find-playhead arrows when playhead is off the viewport edges.
-            val playheadScreenX = paddingPx +
-                ((viewModel.getEffectivePlayheadSlot() + 0.5f) * slotWidthPx) -
-                effectiveScrollX
-            val margin = 8f
-            if (playheadScreenX < margin) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .padding(start = 4.dp)
-                        .size(36.dp)
-                        .zIndex(12f)
-                        .clip(CircleShape)
-                        .background(DarkSurfaceVariant.copy(alpha = 0.92f))
-                        .border(1.dp, AccentPink.copy(alpha = 0.7f), CircleShape)
-                        .testTag(UiTestTags.TIMELINE_FIND_PLAYHEAD_LEFT)
-                        .clickable {
-                            viewModel.scrollPlayheadIntoView(
-                                viewportWidthPx = viewportWidthPx,
-                                slotWidthPx = slotWidthPx,
-                                paddingPx = paddingPx
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("◀", color = AccentPink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                }
-            } else if (playheadScreenX > viewportWidthPx - margin) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 4.dp)
-                        .size(36.dp)
-                        .zIndex(12f)
-                        .clip(CircleShape)
-                        .background(DarkSurfaceVariant.copy(alpha = 0.92f))
-                        .border(1.dp, AccentPink.copy(alpha = 0.7f), CircleShape)
-                        .testTag(UiTestTags.TIMELINE_FIND_PLAYHEAD_RIGHT)
-                        .clickable {
-                            viewModel.scrollPlayheadIntoView(
-                                viewportWidthPx = viewportWidthPx,
-                                slotWidthPx = slotWidthPx,
-                                paddingPx = paddingPx
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("▶", color = AccentPink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                }
-            }
+            TimelineFindPlayheadButtons(
+                viewModel = viewModel,
+                paddingPx = paddingPx,
+                slotWidthPx = slotWidthPx,
+                effectiveScrollX = effectiveScrollX,
+                viewportWidthPx = viewportWidthPx
+            )
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.TimelineFindPlayheadButtons(
+    viewModel: AnimationViewModel,
+    paddingPx: Float,
+    slotWidthPx: Float,
+    effectiveScrollX: Float,
+    viewportWidthPx: Float
+) {
+    val playheadScreenX = paddingPx +
+        ((viewModel.getEffectivePlayheadSlot() + 0.5f) * slotWidthPx) -
+        effectiveScrollX
+    val margin = 8f
+    if (playheadScreenX < margin) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 4.dp)
+                .size(36.dp)
+                .zIndex(12f)
+                .clip(CircleShape)
+                .background(DarkSurfaceVariant.copy(alpha = 0.92f))
+                .border(1.dp, AccentPink.copy(alpha = 0.7f), CircleShape)
+                .testTag(UiTestTags.TIMELINE_FIND_PLAYHEAD_LEFT)
+                .clickable {
+                    viewModel.scrollPlayheadIntoView(
+                        viewportWidthPx = viewportWidthPx,
+                        slotWidthPx = slotWidthPx,
+                        paddingPx = paddingPx
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Text("◀", color = AccentPink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+    } else if (playheadScreenX > viewportWidthPx - margin) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 4.dp)
+                .size(36.dp)
+                .zIndex(12f)
+                .clip(CircleShape)
+                .background(DarkSurfaceVariant.copy(alpha = 0.92f))
+                .border(1.dp, AccentPink.copy(alpha = 0.7f), CircleShape)
+                .testTag(UiTestTags.TIMELINE_FIND_PLAYHEAD_RIGHT)
+                .clickable {
+                    viewModel.scrollPlayheadIntoView(
+                        viewportWidthPx = viewportWidthPx,
+                        slotWidthPx = slotWidthPx,
+                        paddingPx = paddingPx
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Text("▶", color = AccentPink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

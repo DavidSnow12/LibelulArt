@@ -279,6 +279,92 @@ class TimelineLayoutEngineTest {
     }
 
     @Test
+    fun scaleHorizontallyAroundMovingFocus_keepsInitialContentUnderLiveCentroid() {
+        val currentScale = 0.7f
+        val requestedScale = 1.4f
+        val scrollX = 420f
+        val initialFocusX = 160f
+        val liveFocusX = 214f
+        val paddingPx = 12f
+        val currentSlotWidthPx = 48f
+
+        val initialContentX = scrollX + initialFocusX
+        val result = TimelineLayoutEngine.scaleHorizontallyAroundViewportFocus(
+            currentScale = currentScale,
+            requestedScale = requestedScale,
+            scrollX = scrollX,
+            focusViewportX = initialFocusX,
+            viewportWidthPx = 720f,
+            paddingPx = paddingPx,
+            currentSlotWidthPx = currentSlotWidthPx,
+            totalColumns = 80,
+            minScale = 0.05f,
+            maxScale = 6f,
+            liveFocusViewportX = liveFocusX
+        )
+
+        val newSlotWidthPx = currentSlotWidthPx * (result.scale / currentScale)
+        val expectedContentX = paddingPx + ((initialContentX - paddingPx) * (newSlotWidthPx / currentSlotWidthPx))
+        assertEquals(expectedContentX, result.scrollX + liveFocusX, 0.05f)
+    }
+
+    @Test
+    fun scaleHorizontallyAroundMovingFocus_doesNotShiftWhenRenderedSlotStaysTheSame() {
+        val scrollX = 300f
+        val initialFocusX = 120f
+        val liveFocusX = 150f
+        val result = TimelineLayoutEngine.scaleHorizontallyAroundViewportFocus(
+            currentScale = 4f,
+            requestedScale = 5.5f,
+            scrollX = scrollX,
+            focusViewportX = initialFocusX,
+            viewportWidthPx = 640f,
+            paddingPx = 12f,
+            currentSlotWidthPx = 120f,
+            totalColumns = 40,
+            minScale = 0.05f,
+            maxScale = 6f,
+            liveFocusViewportX = liveFocusX,
+            renderedNewSlotWidthPx = 120f
+        )
+
+        // Visual size unchanged: only the centroid translation should move scroll.
+        assertEquals(scrollX - (liveFocusX - initialFocusX), result.scrollX, 0.05f)
+        assertEquals(5.5f, result.scale, 0f)
+    }
+
+    @Test
+    fun scaleVerticallyAroundMovingFocus_keepsInitialContentUnderLiveCentroid() {
+        val currentScale = 0.6f
+        val requestedScale = 1.2f
+        val scrollY = 180f
+        val initialFocusY = 90f
+        val liveFocusY = 130f
+        val paddingPx = 12f
+        val rowHeight = 64f * currentScale
+        val rowSpacing = 8f * currentScale
+
+        val initialContentY = scrollY + initialFocusY
+        val result = TimelineLayoutEngine.scaleVerticallyAroundViewportFocus(
+            currentScale = currentScale,
+            requestedScale = requestedScale,
+            scrollY = scrollY,
+            focusViewportY = initialFocusY,
+            viewportHeightPx = 400f,
+            paddingPx = paddingPx,
+            currentRowHeightPx = rowHeight,
+            currentRowSpacingPx = rowSpacing,
+            totalRows = 12,
+            minScale = 0.25f,
+            maxScale = 4f,
+            liveFocusViewportY = liveFocusY
+        )
+
+        val expectedContentY = paddingPx + ((initialContentY - paddingPx) * (requestedScale / currentScale))
+        assertEquals(expectedContentY, result.scrollY + liveFocusY, 0.05f)
+    }
+
+    @Test
     fun scaleHorizontallyAroundViewportFocus_preservesSlotUnderGestureCentroid() {
         val currentScale = 0.62f
         val requestedScale = 0.91f

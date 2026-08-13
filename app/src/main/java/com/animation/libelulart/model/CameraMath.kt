@@ -259,5 +259,41 @@ object CameraMath {
         rotationDeg = rotationDeg
     )
 
+    /**
+     * Wraps an angle delta into (-180, 180] so a 359°→1° pinch does not
+     * apply a 358° jump.
+     */
+    fun wrapDegrees(delta: Float): Float {
+        var d = delta
+        while (d > 180f) d -= 360f
+        while (d <= -180f) d += 360f
+        return d
+    }
+
+    /**
+     * New camera pan so a workspace point [focusX],[focusY] stays fixed in
+     * the framing window when zoom is multiplied by [zoomFactor].
+     */
+    fun panAfterZoomAroundFocus(
+        panX: Float,
+        panY: Float,
+        zoom: Float,
+        zoomFactor: Float,
+        focusX: Float,
+        focusY: Float,
+        stageCenterX: Float,
+        stageCenterY: Float
+    ): Pair<Float, Float> {
+        val z0 = zoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        val z1 = (z0 * zoomFactor).coerceIn(MIN_ZOOM, MAX_ZOOM)
+        val actual = if (z0 <= 1e-6f) 1f else z1 / z0
+        if (abs(actual - 1f) < 1e-6f) return panX to panY
+        val winX = stageCenterX + panX
+        val winY = stageCenterY + panY
+        val newWinX = focusX - (focusX - winX) / actual
+        val newWinY = focusY - (focusY - winY) / actual
+        return (newWinX - stageCenterX) to (newWinY - stageCenterY)
+    }
+
     private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 }

@@ -127,8 +127,7 @@ class ProjectFileRepository(private val context: Context) {
             val dirs = projectsRoot.listFiles()?.filter { it.isDirectory } ?: emptyList()
             val corrupted = mutableListOf<ProjectCorruptionSummary>()
             val ok = dirs.mapNotNull { dir ->
-                val jsonFile = File(dir, PROJECT_JSON)
-                if (!jsonFile.exists()) return@mapNotNull null
+                val jsonFile = resolveProjectManifest(dir) ?: return@mapNotNull null
                 try {
                     val obj = JSONObject(jsonFile.readText())
                     val scenesArray = obj.optJSONArray("scenes")
@@ -142,7 +141,7 @@ class ProjectFileRepository(private val context: Context) {
                     ProjectSummary(
                         id = dir.name,
                         name = obj.optString("name", dir.name),
-                        fps = obj.optInt("fps", 8),
+                        fps = obj.optInt("fps", 8).coerceAtLeast(1),
                         canvasColor = obj.optInt("canvasColor", DEFAULT_CANVAS_COLOR),
                         activeSceneId = activeSceneId,
                         activeSceneName = activeSceneName,
@@ -214,7 +213,7 @@ class ProjectFileRepository(private val context: Context) {
             val scene = SceneSelectionResolver.resolveActiveScene(project) ?: return emptyList()
             val timeIndices = scene.blocks.map { it.timeIndex }.distinct().sorted()
 
-            timeIndices.mapNotNull { timeIndex ->
+            timeIndices.take(HOME_PREVIEW_FRAME_CAP).mapNotNull { timeIndex ->
                 val cacheKey = "project_frame_${projectId}_${updatedAt}_$timeIndex"
                 PreviewBitmapCache.get(cacheKey)?.let { return@mapNotNull it }
 
@@ -261,6 +260,11 @@ class ProjectFileRepository(private val context: Context) {
                 val projectDir = File(projectsRoot, projectId)
                 val framesDir = File(projectDir, "frames")
                 framesDir.mkdirs()
+                // Autosave tiles live under autosave_frames/. Reusing those
+                // sourceRef paths here would leave project.json pointing at
+                // files that restore then deletes. Decode any off-dir source
+                // into memory so layerToJson rewrites tiles under frames/.
+                materializeExternalLayerSources(project, framesDir)
 
                 val projectJson = JSONObject().apply {
                     put("schemaVersion", CURRENT_SCHEMA_VERSION)
@@ -280,6 +284,7 @@ class ProjectFileRepository(private val context: Context) {
                     put("brushToolSettings", brushSettingsToJson(project.brushToolSettings))
                     put("eraserToolSettings", brushSettingsToJson(project.eraserToolSettings))
                     put("metadata", projectMetadataToJson(project.metadata))
+                    put("referenceOverlay", referenceOverlayToJson(project.referenceOverlay))
                     put("scenes", JSONArray().apply {
                         project.scenes.forEachIndexed { sceneIndex, scene ->
                             put(sceneToJson(scene, sceneIndex, framesDir, project))
@@ -299,14 +304,47 @@ class ProjectFileRepository(private val context: Context) {
         }
     }
 
+    /**
+     * If a layer still points at tiles outside [framesDir] (typically
+     * `autosave_frames/` after crash restore), decode them now and drop
+     * [Layer.sourceRef] so [layerToJson] writes a fresh copy under `frames/`.
+     */
+    private fun materializeExternalLayerSources(project: AnimationProject, framesDir: File) {
+        val destPrefix = "${framesDir.name}/"
+        project.scenes.forEach { scene ->
+            scene.blocks.forEach { block ->
+                block.frame.layers.forEach { layer ->
+                    if (layerSourceLivesUnder(layer.sourceRef, destPrefix)) return@forEach
+                    if (layer.sourceRef == null && layer.raster == null && layer.bitmap == null) {
+                        return@forEach
+                    }
+                    WorkspaceCompositor.ensureLayerRaster(layer, project)
+                    layer.sourceRef = null
+                }
+            }
+        }
+    }
+
+    private fun layerSourceLivesUnder(sourceRef: LayerSourceRef?, destPrefix: String): Boolean {
+        return when (sourceRef) {
+            is LayerTileSource -> sourceRef.tiles.isNotEmpty() &&
+                sourceRef.tiles.all { tile ->
+                    tile.relativePath.startsWith(destPrefix) && tile.file.isFile
+                }
+            is LayerBitmapSource ->
+                sourceRef.relativePath.startsWith(destPrefix) && sourceRef.file.isFile
+            else -> true
+        }
+    }
+
     fun loadProject(projectId: String): AnimationProject? {
         return withProjectIoLock {
             runCatching {
                 val projectDir = File(projectsRoot, projectId)
-                val jsonFile = File(projectDir, PROJECT_JSON)
-                if (!jsonFile.exists()) return@withProjectIoLock null
+                val jsonFile = resolveProjectManifest(projectDir)
+                    ?: return@withProjectIoLock null
 
-                val obj = JSONObject(jsonFile.readText())
+                val obj = parseProjectManifest(jsonFile, projectDir) ?: return@withProjectIoLock null
                 val schemaVersion = obj.optInt("schemaVersion", 0)
                 if (schemaVersion > CURRENT_SCHEMA_VERSION) {
                     Log.w(TAG, "Project schemaVersion=$schemaVersion is newer than supported=$CURRENT_SCHEMA_VERSION, attempting best-effort load")
@@ -341,7 +379,7 @@ class ProjectFileRepository(private val context: Context) {
                     name = obj.optString("name", "Proyecto"),
                     scenes = if (scenes.isEmpty()) mutableListOf(Scene()) else scenes,
                     activeSceneId = obj.optLong("activeSceneId").takeIf { it != 0L },
-                    fps = obj.optInt("fps", 8),
+                    fps = obj.optInt("fps", 8).coerceAtLeast(1),
                     canvasColor = obj.optInt("canvasColor", DEFAULT_CANVAS_COLOR),
                     canvasWidth = geometry.canvasWidth,
                     canvasHeight = geometry.canvasHeight,
@@ -353,7 +391,8 @@ class ProjectFileRepository(private val context: Context) {
                     penToolSettings = penToolSettings,
                     brushToolSettings = brushToolSettings,
                     eraserToolSettings = eraserToolSettings,
-                    metadata = projectMetadataFromJson(obj.optJSONObject("metadata"))
+                    metadata = projectMetadataFromJson(obj.optJSONObject("metadata")),
+                    referenceOverlay = referenceOverlayFromJson(obj.optJSONObject("referenceOverlay"))
                 )
             }.getOrNull()
         }
@@ -724,6 +763,9 @@ class ProjectFileRepository(private val context: Context) {
             put("maxLines", content.maxLines)
             put("tailAnchorXRatio", content.tailAnchor.xRatio)
             put("tailAnchorYRatio", content.tailAnchor.yRatio)
+            put("scaleX", content.scaleX.toDouble())
+            put("scaleY", content.scaleY.toDouble())
+            put("rotationDeg", content.rotationDeg.toDouble())
         }
     }
 
@@ -756,7 +798,10 @@ class ProjectFileRepository(private val context: Context) {
                 xRatio = obj.optDouble("tailAnchorXRatio", 0.5).toFloat(),
                 yRatio = obj.optDouble("tailAnchorYRatio", 1.0).toFloat()
             ),
-            maxLines = obj.optInt("maxLines", 0)
+            maxLines = obj.optInt("maxLines", 0),
+            scaleX = obj.optDouble("scaleX", 1.0).toFloat().coerceIn(0.05f, 8f),
+            scaleY = obj.optDouble("scaleY", 1.0).toFloat().coerceIn(0.05f, 8f),
+            rotationDeg = obj.optDouble("rotationDeg", 0.0).toFloat()
         )
     }
 
@@ -1143,6 +1188,7 @@ class ProjectFileRepository(private val context: Context) {
     }
 
     private fun saveBitmapPng(bitmap: Bitmap, outFile: File) {
+        if (bitmap.isRecycled) return
         FileOutputStream(outFile).use { fos ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
             fos.flush()
@@ -1358,11 +1404,24 @@ class ProjectFileRepository(private val context: Context) {
         return prefs.getBoolean("dirty_$projectId", false)
     }
 
+    /**
+     * Process-lifetime editor lock. Written with [commit] so a crash mid-session
+     * is still visible on the next launch. A leftover dirty flag without this
+     * lock is a stale false-positive, not a crash.
+     */
+    fun setEditorSessionOpen(projectId: String, open: Boolean) {
+        if (projectId.isBlank()) return
+        prefs.edit().putBoolean("session_$projectId", open).commit()
+    }
+
+    fun isEditorSessionOpen(projectId: String): Boolean {
+        if (projectId.isBlank()) return false
+        return prefs.getBoolean("session_$projectId", false)
+    }
+
     fun hasAutosaveBackup(projectId: String): Boolean {
         val projectDir = File(projectsRoot, projectId)
-        if (File(projectDir, "project_autosave.json").exists()) return true
-        // Sprint3 E-22: any history slot counts as recovery available.
-        return listAutosaveHistory(projectId).isNotEmpty()
+        return File(projectDir, "project_autosave.json").exists()
     }
 
     fun deleteAutosaveBackup(projectId: String) {
@@ -1461,6 +1520,7 @@ class ProjectFileRepository(private val context: Context) {
                     put("brushToolSettings", brushSettingsToJson(project.brushToolSettings))
                     put("eraserToolSettings", brushSettingsToJson(project.eraserToolSettings))
                     put("metadata", projectMetadataToJson(project.metadata))
+                    put("referenceOverlay", referenceOverlayToJson(project.referenceOverlay))
                     put("scenes", JSONArray().apply {
                         project.scenes.forEachIndexed { sceneIndex, scene ->
                             put(sceneToJson(scene, sceneIndex, autosaveFramesDir, project))
@@ -1522,7 +1582,7 @@ class ProjectFileRepository(private val context: Context) {
             name = obj.optString("name", "Proyecto"),
             scenes = if (scenes.isEmpty()) mutableListOf(Scene()) else scenes,
             activeSceneId = obj.optLong("activeSceneId").takeIf { it != 0L },
-            fps = obj.optInt("fps", 8),
+            fps = obj.optInt("fps", 8).coerceAtLeast(1),
             canvasColor = obj.optInt("canvasColor", DEFAULT_CANVAS_COLOR),
             canvasWidth = geometry.canvasWidth,
             canvasHeight = geometry.canvasHeight,
@@ -1534,7 +1594,62 @@ class ProjectFileRepository(private val context: Context) {
             penToolSettings = penToolSettings,
             brushToolSettings = brushToolSettings,
             eraserToolSettings = eraserToolSettings,
-            metadata = projectMetadataFromJson(obj.optJSONObject("metadata"))
+            metadata = projectMetadataFromJson(obj.optJSONObject("metadata")),
+            referenceOverlay = referenceOverlayFromJson(obj.optJSONObject("referenceOverlay"))
+        )
+    }
+
+    private fun referenceOverlayToJson(
+        state: com.animation.libelulart.model.ReferenceOverlayState
+    ): JSONObject {
+        return JSONObject().apply {
+            put("enabled", state.enabled)
+            put("opacity", state.opacity.toDouble())
+            put("onTop", state.onTop)
+            put("displayMode", state.displayMode.name)
+            put("floatLeftFrac", state.floatLeftFrac.toDouble())
+            put("floatTopFrac", state.floatTopFrac.toDouble())
+            put("floatWidthFrac", state.floatWidthFrac.toDouble())
+            put("floatHeightFrac", state.floatHeightFrac.toDouble())
+            put("floatZoom", state.floatZoom.toDouble())
+            put("floatPanX", state.floatPanX.toDouble())
+            put("floatPanY", state.floatPanY.toDouble())
+            put("canvasOffsetX", state.canvasOffsetX.toDouble())
+            put("canvasOffsetY", state.canvasOffsetY.toDouble())
+            put("canvasScale", state.canvasScale.toDouble())
+        }
+    }
+
+    /**
+     * Missing field (legacy projects) → enabled=true so an existing
+     * `reference_overlay.jpg` still appears after reopen.
+     */
+    private fun referenceOverlayFromJson(
+        obj: JSONObject?
+    ): com.animation.libelulart.model.ReferenceOverlayState {
+        if (obj == null) {
+            return com.animation.libelulart.model.ReferenceOverlayState(enabled = true)
+        }
+        val mode = runCatching {
+            com.animation.libelulart.model.ReferenceDisplayMode.valueOf(
+                obj.optString("displayMode", "FLOATING")
+            )
+        }.getOrDefault(com.animation.libelulart.model.ReferenceDisplayMode.FLOATING)
+        return com.animation.libelulart.model.ReferenceOverlayState(
+            enabled = obj.optBoolean("enabled", true),
+            opacity = obj.optDouble("opacity", 0.45).toFloat().coerceIn(0.05f, 1f),
+            onTop = obj.optBoolean("onTop", false),
+            displayMode = mode,
+            floatLeftFrac = obj.optDouble("floatLeftFrac", 0.56).toFloat(),
+            floatTopFrac = obj.optDouble("floatTopFrac", 0.06).toFloat(),
+            floatWidthFrac = obj.optDouble("floatWidthFrac", 0.40).toFloat(),
+            floatHeightFrac = obj.optDouble("floatHeightFrac", 0.44).toFloat(),
+            floatZoom = obj.optDouble("floatZoom", 1.0).toFloat().coerceIn(0.5f, 8f),
+            floatPanX = obj.optDouble("floatPanX", 0.0).toFloat(),
+            floatPanY = obj.optDouble("floatPanY", 0.0).toFloat(),
+            canvasOffsetX = obj.optDouble("canvasOffsetX", 0.0).toFloat(),
+            canvasOffsetY = obj.optDouble("canvasOffsetY", 0.0).toFloat(),
+            canvasScale = obj.optDouble("canvasScale", 1.0).toFloat().coerceIn(0.1f, 8f)
         )
     }
 
@@ -1606,8 +1721,35 @@ class ProjectFileRepository(private val context: Context) {
         const val PROJECT_JSON_BAK = "project.json.bak"
         const val PROJECT_JSON_TMP = "project.json.tmp"
         const val CURRENT_SCHEMA_VERSION = 1
+        /** Home cards must not composite every slot of a long timeline. */
+        private const val HOME_PREVIEW_FRAME_CAP = 12
         private const val TAG = "ProjectFileRepository"
         private val sharedProjectIoLock = Any()
+    }
+
+    /**
+     * Prefer the live manifest; if a crash left only the `.bak`, recover it.
+     */
+    private fun resolveProjectManifest(projectDir: File): File? {
+        val jsonFile = File(projectDir, PROJECT_JSON)
+        if (jsonFile.exists()) return jsonFile
+        val bak = File(projectDir, PROJECT_JSON_BAK)
+        return bak.takeIf { it.exists() }
+    }
+
+    /**
+     * Parse [primary]; if it is truncated, fall back to the sibling `.bak`.
+     */
+    private fun parseProjectManifest(primary: File, projectDir: File): JSONObject? {
+        runCatching { JSONObject(primary.readText()) }.getOrNull()?.let { return it }
+        if (primary.name == PROJECT_JSON) {
+            val bak = File(projectDir, PROJECT_JSON_BAK)
+            if (bak.exists() && bak != primary) {
+                Log.w(TAG, "project.json unreadable, falling back to ${bak.name}")
+                return runCatching { JSONObject(bak.readText()) }.getOrNull()
+            }
+        }
+        return null
     }
 
     private inline fun <T> withProjectIoLock(action: () -> T): T = synchronized(sharedProjectIoLock, action)
@@ -1627,6 +1769,7 @@ class ProjectFileRepository(private val context: Context) {
         val parent = target.parentFile ?: return false
         parent.mkdirs()
         val tmp = File(parent, target.name + ".tmp")
+        val bak = File(parent, target.name + ".bak")
         return try {
             FileOutputStream(tmp).use { fos ->
                 fos.write(text.toByteArray())
@@ -1635,9 +1778,10 @@ class ProjectFileRepository(private val context: Context) {
             }
             // Back up the previous version (best-effort) for recovery.
             if (target.exists()) {
-                val bak = File(parent, target.name + ".bak")
                 if (bak.exists()) bak.delete()
-                target.renameTo(bak)
+                if (!target.renameTo(bak)) {
+                    target.copyTo(bak, overwrite = true)
+                }
             }
             // POSIX rename guarantees atomicity within the same filesystem.
             if (!tmp.renameTo(target)) {
@@ -1649,6 +1793,10 @@ class ProjectFileRepository(private val context: Context) {
         } catch (e: Exception) {
             Log.w(TAG, "writeJsonAtomic failed for ${target.name}: ${e.message}")
             tmp.delete()
+            // Never leave the user with neither live nor backup manifest.
+            if (!target.exists() && bak.exists()) {
+                runCatching { bak.copyTo(target, overwrite = true) }
+            }
             false
         }
     }

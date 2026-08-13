@@ -2,6 +2,7 @@ package com.animation.libelulart.viewmodel
 
 import com.animation.libelulart.model.Layer
 import com.animation.libelulart.model.Scene
+import com.animation.libelulart.model.TextLayerContent
 import com.animation.libelulart.model.TiledLayerRaster
 import com.animation.libelulart.model.TimelineBlock
 
@@ -11,7 +12,8 @@ internal data class RasterHistoryEntry(
     val sceneId: Long,
     val blockId: Long,
     val layerId: Long,
-    val snapshot: TiledLayerRaster
+    val snapshot: TiledLayerRaster,
+    val textContent: TextLayerContent? = null
 ) : EditorHistoryEntry
 
 internal data class TimelineBlockLayoutState(

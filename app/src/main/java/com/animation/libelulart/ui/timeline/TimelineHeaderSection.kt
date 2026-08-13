@@ -64,6 +64,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -114,14 +117,46 @@ import android.graphics.Paint as AndroidPaint
 import android.graphics.Typeface
 import android.os.SystemClock
 @Composable
-internal fun TimelineResizeHandle(onHeightChange: (Float) -> Unit) {
+internal fun TimelineResizeHandle(
+    onHeightChange: (Float) -> Unit,
+    onHeightChangeFinished: () -> Unit = {}
+) {
+    val handleCoordinates = remember { arrayOfNulls<LayoutCoordinates>(1) }
     Box(
-        modifier = Modifier.fillMaxWidth().height(12.dp).pointerInput(Unit) {
-            detectDragGestures { change, dragAmount ->
-                change.consume()
-                if (dragAmount.y != 0f) onHeightChange(-dragAmount.y)
-            }
-        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(28.dp)
+            .onGloballyPositioned { handleCoordinates[0] = it }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    fun fingerWindowY(localY: Float): Float? {
+                        val coords = handleCoordinates[0] ?: return null
+                        if (!coords.isAttached) return null
+                        return timelineFingerWindowY(coords.positionInWindow().y, localY)
+                    }
+                    val startFingerY = fingerWindowY(down.position.y) ?: return@awaitEachGesture
+                    var appliedDelta = 0f
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            onHeightChangeFinished()
+                            break
+                        }
+                        val nowY = fingerWindowY(change.position.y)
+                        if (nowY != null) {
+                            val totalDelta = timelineHeightDeltaFromFingerWindow(startFingerY, nowY)
+                            val step = totalDelta - appliedDelta
+                            appliedDelta = totalDelta
+                            if (step != 0f) onHeightChange(step)
+                        }
+                        change.consume()
+                    }
+                }
+            },
         contentAlignment = Alignment.Center
     ) {
         Box(
@@ -350,25 +385,11 @@ internal fun TimelineHeader(
                         }
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    // Sprint2 T-10: copy/paste block attributes (name/color/duration)
-                    TimelineHeaderActionChip(
-                        label = "Copiar attr",
-                        testTag = UiTestTags.TIMELINE_COPY_BLOCK_ATTRS,
-                        onClick = { viewModel.copyBlockAttributes() }
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    TimelineHeaderActionChip(
-                        label = "Pegar attr",
-                        testTag = UiTestTags.TIMELINE_PASTE_BLOCK_ATTRS,
-                        active = viewModel.hasBlockAttributeClipboard,
-                        onClick = { viewModel.pasteBlockAttributes() }
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    // Sprint2 T-8: add chapter marker at playhead
                     TimelineHeaderActionChip(
                         label = "Marcador",
                         testTag = UiTestTags.TIMELINE_ADD_MARKER,
-                        onClick = { viewModel.addMarkerAtPlayhead() }
+                        active = viewModel.isMarkerPlacementMode,
+                        onClick = viewModel::toggleMarkerPlacementMode
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                 }

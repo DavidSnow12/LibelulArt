@@ -10,6 +10,8 @@ import com.squareup.gifencoder.MedianCutQuantizer
 import com.squareup.gifencoder.NearestColorDitherer
 import com.squareup.gifencoder.TransparentGifEncoder
 import com.squareup.gifencoder.UniformQuantizer
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
@@ -19,9 +21,18 @@ class GifExporter(
 ) {
 
     fun export(request: ExportRequest, frames: List<Bitmap>): ExportResult {
+        return export(request, bitmapListAsFrameProvider(frames), ownsFrames = false)
+    }
+
+    fun export(
+        request: ExportRequest,
+        provider: ExportFrameProvider,
+        ownsFrames: Boolean = true,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ): ExportResult {
         val destination = request.destination as? ExportDestination.Document
             ?: return ExportResult(success = false, errorMessage = "El GIF requiere elegir un archivo de destino")
-        if (frames.isEmpty()) {
+        if (provider.frameCount <= 0) {
             return ExportResult(success = false, errorMessage = "No hay frames para exportar")
         }
 
@@ -50,8 +61,10 @@ class GifExporter(
             var encodedFrames = 0
             var pendingDelayMs = 0L
             var hasPendingFrame = false
+            val tempFile = File(context.cacheDir, "gif_export_${System.nanoTime()}.gif")
 
-            documentGateway.openOutputStream(context, destination.uri).use { output ->
+            try {
+            FileOutputStream(tempFile).use { output ->
                 val useTransparentBackground = request.backgroundMode == ExportBackgroundMode.TRANSPARENT
                 val loopCount = request.gifLoopCount.coerceAtLeast(0)
                 val opaqueEncoder = if (useTransparentBackground) null else GifEncoder(output, targetWidth, targetHeight, loopCount)
@@ -61,7 +74,8 @@ class GifExporter(
                     null
                 }
 
-                frames.forEach { sourceFrame ->
+                for (frameIndex in 0 until provider.frameCount) {
+                    val sourceFrame = provider.createFrame(frameIndex)
                     val normalizedFrame = normalizeFrame(
                         frame = sourceFrame,
                         targetWidth = targetWidth,
@@ -76,18 +90,22 @@ class GifExporter(
                         if (normalizedFrame !== sourceFrame && !normalizedFrame.isRecycled) {
                             normalizedFrame.recycle()
                         }
+                        if (ownsFrames && !sourceFrame.isRecycled) {
+                            sourceFrame.recycle()
+                        }
                     }
+                    onProgress(frameIndex + 1, provider.frameCount)
 
                     if (!hasPendingFrame) {
                         System.arraycopy(frameBuffer, 0, pendingBuffer, 0, frameBuffer.size)
                         pendingDelayMs = frameDelayMs
                         hasPendingFrame = true
-                        return@forEach
+                        continue
                     }
 
                     if (isSameFrame(pendingBuffer, frameBuffer)) {
                         pendingDelayMs += frameDelayMs
-                        return@forEach
+                        continue
                     }
 
                     val options = createImageOptions(qualityProfile, pendingDelayMs)
@@ -118,10 +136,18 @@ class GifExporter(
                 }
             }
 
+            if (encodedFrames <= 0) {
+                throw IllegalStateException("El GIF no contiene fotogramas")
+            }
+            ExportDocumentPublisher.requireLocalFile(tempFile)
+            documentGateway.openOutputStream(context, destination.uri).use { dest ->
+                tempFile.inputStream().use { input -> input.copyTo(dest) }
+            }
+
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
             Log.i(
                 TAG,
-                "GIF export done: inFrames=${frames.size} encodedFrames=$encodedFrames " +
+                "GIF export done: inFrames=${provider.frameCount} encodedFrames=$encodedFrames " +
                     "size=${targetWidth}x${targetHeight} profile=$qualityProfile timeMs=$elapsedMs"
             )
 
@@ -130,7 +156,11 @@ class GifExporter(
                 outputUri = destination.uri.toString(),
                 displayName = request.suggestedName
             )
+            } finally {
+                tempFile.delete()
+            }
         }.getOrElse {
+            if (it is ExportCancelledException) throw it
             ExportResult(success = false, errorMessage = it.message)
         }
     }

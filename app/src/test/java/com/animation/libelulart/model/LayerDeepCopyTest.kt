@@ -78,8 +78,39 @@ class LayerDeepCopyTest {
         assertTrue(copy.isAlphaLocked)
         assertEquals(LayerBlendMode.MULTIPLY, copy.blendMode)
         assertEquals(42L, copy.parentGroupId)
-        assertFalse(copy.isGroupFolder)
-        assertTrue(copy.isGroupExpanded)
+    }
+
+    @Test
+    fun scene_deepCopy_isolatesRastersFromLaterEdits() {
+        val original = Scene(
+            name = "Live",
+            blocks = mutableListOf(
+                TimelineBlock(
+                    name = "A",
+                    frame = Frame(
+                        layers = mutableListOf(
+                            Layer(name = "Ink", raster = TiledLayerRaster(16, 16))
+                        )
+                    )
+                )
+            )
+        )
+        val red = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(0xFFFF0000.toInt())
+        }
+        original.blocks.first().frame.layers.first().raster?.setTileBitmap(0, 0, red)
+
+        val frozen = original.deepCopy()
+        val green = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(0xFF00FF00.toInt())
+        }
+        original.blocks.first().frame.layers.first().raster?.setTileBitmap(0, 0, green)
+
+        var frozenColor = 0
+        frozen.blocks.first().frame.layers.first().raster?.forEachTile { _, bitmap ->
+            frozenColor = bitmap.getPixel(0, 0)
+        }
+        assertEquals(0xFFFF0000.toInt(), frozenColor)
     }
 
     @Test

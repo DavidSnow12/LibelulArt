@@ -1,6 +1,5 @@
 package com.animation.libelulart.ui
 
-import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,10 +47,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableStateMapOf
+
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.Alignment
@@ -74,7 +74,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.asImageBitmap
+
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -85,7 +85,6 @@ import androidx.compose.ui.zIndex
 import com.animation.libelulart.R
 import com.animation.libelulart.model.DrawingTool
 import com.animation.libelulart.ui.canvas.DrawingCanvas
-import com.animation.libelulart.ui.canvas.VectorStrokeEditorDialog
 import com.animation.libelulart.ui.dnd.DroppedFileKind
 import com.animation.libelulart.ui.dnd.FileDropHoverBanner
 import com.animation.libelulart.ui.dnd.fileDropTarget
@@ -98,14 +97,15 @@ import com.animation.libelulart.ui.theme.TextDimmed
 import com.animation.libelulart.ui.theme.TextPrimary
 import com.animation.libelulart.ui.timeline.CameraEaseEditorDialog
 import com.animation.libelulart.ui.timeline.Timeline
+import com.animation.libelulart.ui.timeline.coerceTimelineHeightPx
 import com.animation.libelulart.ui.toolbar.BrushSliders
 import com.animation.libelulart.ui.toolbar.TopToolbar
 import com.animation.libelulart.viewmodel.AnimationViewModel
 import com.animation.libelulart.model.LayerBlendMode
 import com.animation.libelulart.model.LayerFilterType
-import com.animation.libelulart.model.TextLayerContent
 import com.animation.libelulart.ui.onboarding.OnboardingOverlay
 import com.animation.libelulart.ui.project.RestoreDialog
+import com.animation.libelulart.ui.canvas.VectorStrokeEditorDialog
 import com.animation.libelulart.ui.toolbar.TextLayerEditorDialog
 import kotlin.math.roundToInt
 
@@ -140,11 +140,16 @@ fun AnimationScreen(
     onHomeClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var timelineHeightDp by remember { mutableStateOf(TIMELINE_DEFAULT_HEIGHT) }
     var showLayersPanel by remember { mutableStateOf(false) }
     var isFileDropHover by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val context = LocalContext.current
+    val defaultTimelineHeightPx = with(density) { TIMELINE_DEFAULT_HEIGHT.toPx() }
+    var timelineHeightPx by remember { mutableFloatStateOf(defaultTimelineHeightPx) }
+    var canvasExcludeHeightDp by remember { mutableStateOf(TIMELINE_DEFAULT_HEIGHT) }
+    val minTimelineHeightPx = with(density) { TIMELINE_MIN_HEIGHT.toPx() }
+    val maxTimelineHeightPx = with(density) { TIMELINE_MAX_HEIGHT.toPx() }
+    val timelineHeightDp = with(density) { timelineHeightPx.toDp() }
     // U-17: keyboard shortcuts (Ctrl+Z/Y, B/E/G/L/I, Space play).
     val editorFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -200,17 +205,17 @@ fun AnimationScreen(
                     !event.isCtrlPressed && event.key == Key.B -> {
                         viewModel.selectTool(DrawingTool.BRUSH); true
                     }
-                    !event.isCtrlPressed && event.key == Key.E -> {
-                        viewModel.selectTool(DrawingTool.ERASER); true
-                    }
                     !event.isCtrlPressed && event.key == Key.S -> {
                         viewModel.selectTool(DrawingTool.SMUDGE); true
                     }
-                    !event.isCtrlPressed && event.key == Key.G -> {
-                        viewModel.selectTool(DrawingTool.FILL); true
-                    }
                     !event.isCtrlPressed && event.key == Key.W -> {
                         viewModel.selectTool(DrawingTool.MAGIC_WAND); true
+                    }
+                    !event.isCtrlPressed && event.key == Key.E -> {
+                        viewModel.selectTool(DrawingTool.ERASER); true
+                    }
+                    !event.isCtrlPressed && event.key == Key.G -> {
+                        viewModel.selectTool(DrawingTool.FILL); true
                     }
                     !event.isCtrlPressed && event.key == Key.L -> {
                         viewModel.selectTool(DrawingTool.LASSO); true
@@ -304,7 +309,7 @@ fun AnimationScreen(
                 // Center: Drawing canvas (with touch exclusion for timeline area)
                 DrawingCanvas(
                     viewModel = viewModel,
-                    timelineHeight = timelineHeightDp,
+                    timelineHeight = canvasExcludeHeightDp,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -316,9 +321,14 @@ fun AnimationScreen(
                 viewModel = viewModel,
                 timelineHeight = timelineHeightDp,
                 onHeightChange = { deltaPx ->
-                    val deltaDp = with(density) { deltaPx.toDp() }
-                    timelineHeightDp = (timelineHeightDp + deltaDp)
-                        .coerceIn(TIMELINE_MIN_HEIGHT, TIMELINE_MAX_HEIGHT)
+                    timelineHeightPx = coerceTimelineHeightPx(
+                        heightPx = timelineHeightPx + deltaPx,
+                        minPx = minTimelineHeightPx,
+                        maxPx = maxTimelineHeightPx
+                    )
+                },
+                onHeightChangeFinished = {
+                    canvasExcludeHeightDp = timelineHeightDp
                 },
                 showLayersPanel = showLayersPanel,
                 onToggleLayersPanel = { showLayersPanel = !showLayersPanel },
@@ -457,16 +467,25 @@ fun AnimationScreen(
             .zIndex(20f)
             .testTag(UiTestTags.EDITOR_FILE_DROP_BANNER)
     )
-    } // Box root (U-15 drop target)
 
+    // Crash-recovery notice: small bottom-end banner (no blocking dialog).
     val restoreInfo = viewModel.pendingRestoreProjectInfo
     if (restoreInfo != null && !restoreInfo.isStartupRestore) {
-        RestoreDialog(
-            projectName = restoreInfo.projectName,
-            onRestore = { viewModel.restoreProjectAutosave(restoreInfo.projectId) },
-            onDiscard = { viewModel.discardProjectAutosave(restoreInfo.projectId) }
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(30f)
+                .align(Alignment.BottomEnd),
+            contentAlignment = Alignment.BottomEnd
+        ) {
+            RestoreDialog(
+                projectName = restoreInfo.projectName,
+                onRestore = { viewModel.restoreProjectAutosave(restoreInfo.projectId) },
+                onDiscard = { viewModel.discardProjectAutosave(restoreInfo.projectId) }
+            )
+        }
     }
+    } // Box root (U-15 drop target)
 
     if (viewModel.showEditorOnboarding) {
         OnboardingOverlay(
@@ -477,39 +496,25 @@ fun AnimationScreen(
     if (viewModel.showTextLayerDialog) {
         TextLayerEditorDialog(
             viewModel = viewModel,
-            onImportCustomFont = { uri ->
-                val relative = viewModel.importCustomFont(uri)
-                if (relative != null) {
-                    val base = viewModel.getCurrentLayer()?.textContent
-                        ?: TextLayerContent(text = context.getString(R.string.editor_default_text))
-                    val updated = base.copy(fontPathRelativeToProject = relative)
-                    if (viewModel.getCurrentLayer()?.textContent == null) {
-                        viewModel.addTextLayer(updated)
-                    } else {
-                        viewModel.updateCurrentTextLayerContent(updated)
-                    }
-                    true
-                } else {
-                    false
-                }
-            }
+            onImportCustomFont = { uri -> viewModel.importCustomFont(uri) }
         )
     }
 
-    // D-22: re-edit last vector stroke
-    if (viewModel.showVectorStrokeEditor) {
-        val stroke = viewModel.lastVectorStroke
-        if (stroke != null) {
-            VectorStrokeEditorDialog(
-                stroke = stroke,
-                onDismiss = viewModel::dismissVectorStrokeEditor,
-                onApply = { color, size, opacity ->
-                    viewModel.applyVectorStrokeEdit(color, size, opacity)
-                }
-            )
-        } else {
+    val showVectorEditor = viewModel.showVectorStrokeEditor
+    val vectorStroke = viewModel.lastVectorStroke
+    LaunchedEffect(showVectorEditor, vectorStroke) {
+        if (showVectorEditor && vectorStroke == null) {
             viewModel.dismissVectorStrokeEditor()
         }
+    }
+    if (showVectorEditor && vectorStroke != null) {
+        VectorStrokeEditorDialog(
+            stroke = vectorStroke,
+            onDismiss = viewModel::dismissVectorStrokeEditor,
+            onApply = { color, size, opacity ->
+                viewModel.applyVectorStrokeEdit(color, size, opacity)
+            }
+        )
     }
 
     // T-6: cubic-bezier ease editor for camera keyframe segments.
@@ -562,7 +567,7 @@ private fun FloatingLayersPanel(
     // Sprint4 U-5: multi-select layer indices (additive with long-press / checkbox mode)
     var multiSelectMode by remember(viewModel.currentProjectId) { mutableStateOf(false) }
     var selectedLayerIds by remember(viewModel.currentProjectId) { mutableStateOf(setOf<Long>()) }
-    val thumbnailCache = remember(viewModel.currentProjectId) { mutableStateMapOf<String, androidx.compose.ui.graphics.ImageBitmap>() }
+    val thumbnailCache = remember(viewModel.currentProjectId) { LayerThumbnailCache() }
     val hideLayerDesc = stringResource(R.string.layer_hide)
     val showLayerDesc = stringResource(R.string.layer_show)
     val lockLayerDesc = stringResource(R.string.layer_lock)
@@ -574,6 +579,7 @@ private fun FloatingLayersPanel(
     val filterBrightLabel = stringResource(R.string.layer_filter_brightness)
     val filterPixelLabel = stringResource(R.string.layer_filter_pixelate)
     val filterBlurLabel = stringResource(R.string.layer_filter_blur)
+    thumbnailCache.retain(layers.map { it.id }.toSet())
 
     Column(
         modifier = modifier
@@ -637,10 +643,13 @@ private fun FloatingLayersPanel(
             LayerIconButton(
                 Icons.Default.Close,
                 stringResource(R.string.layer_delete),
-                enabled = layers.size > 1,
+                enabled = layers.size > 1 || viewModel.referenceLayerSelected,
                 modifier = Modifier.testTag(UiTestTags.LAYER_PANEL_DELETE),
                 onClick = {
-                    if (multiSelectMode && selectedLayerIds.size > 1) {
+                    if (viewModel.referenceLayerSelected) {
+                        // Wipe reference from disk + UI + both display modes.
+                        viewModel.clearReferenceImage()
+                    } else if (multiSelectMode && selectedLayerIds.size > 1) {
                         // Delete multi-selected from top indices down
                         layers.mapIndexedNotNull { i, l -> if (l.id in selectedLayerIds) i else null }
                             .sortedDescending()
@@ -692,8 +701,64 @@ private fun FloatingLayersPanel(
             if (parent != null && parent in collapsedGroupIds) null else index to layer
         }
 
+        // Virtual dedicated reference layer (not part of frame.layers / export).
+        if (viewModel.hasReferenceLayer) {
+            val refSelected = viewModel.referenceLayerSelected
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(rowHeight)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (refSelected) AccentPink.copy(alpha = 0.18f)
+                        else Color.White.copy(alpha = 0.03f)
+                    )
+                    .border(
+                        width = if (refSelected) 1.5.dp else 1.dp,
+                        color = if (refSelected) AccentPink.copy(alpha = 0.85f)
+                        else Color.White.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .testTag(UiTestTags.LAYER_PANEL_REFERENCE_ROW)
+                    .clickable {
+                        viewModel.selectReferenceLayer()
+                    }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = if (compactMode) 28.dp else 34.dp, height = if (compactMode) 22.dp else 26.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(AccentPink.copy(alpha = 0.2f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("⬚", color = AccentPink, fontSize = 12.sp)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Referencia",
+                    color = TextPrimary,
+                    fontSize = if (compactMode) 9.sp else 10.sp,
+                    fontWeight = if (refSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    modifier = Modifier.weight(1f)
+                )
+                Checkbox(
+                    checked = viewModel.referenceImageEnabled,
+                    onCheckedChange = { viewModel.updateReferenceImageEnabled(it) },
+                    modifier = Modifier.size(24.dp),
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = AccentPink,
+                        uncheckedColor = TextDimmed,
+                        checkmarkColor = Color.White
+                    )
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+
         visibleLayerEntries.forEach { (index, layer) ->
-            val isActive = index == viewModel.currentLayerIndex
+            val isActive = index == viewModel.currentLayerIndex && !viewModel.referenceLayerSelected
             val isMultiSelected = layer.id in selectedLayerIds
             val isSelected = if (multiSelectMode) isMultiSelected else isActive
             val isBeingDragged = isDragging && draggedLayerIndex == index
@@ -790,6 +855,7 @@ private fun FloatingLayersPanel(
                         )
                         .testTag(UiTestTags.layerRow(index))
                         .clickable {
+                            viewModel.deselectReferenceLayer()
                             if (layer.isGroupFolder) {
                                 // Tap folder: select + toggle expand
                                 viewModel.selectLayer(index)
@@ -834,20 +900,12 @@ private fun FloatingLayersPanel(
                             )
                         }
                     } else {
-                        val thumb = layer.bitmap
-                        val thumbKey = "${layer.id}_${System.identityHashCode(thumb)}_${thumb?.width ?: 0}x${thumb?.height ?: 0}"
-                        val thumbPreview = remember(thumbKey) {
-                            if (thumb != null && !thumb.isRecycled) {
-                                val targetW = if (compactMode) 48 else 64
-                                val targetH = if (compactMode) 36 else 42
-                                val scaled = Bitmap.createScaledBitmap(thumb, targetW, targetH, true)
-                                val img = scaled.asImageBitmap()
-                                thumbnailCache[thumbKey] = img
-                                img
-                            } else {
-                                null
-                            }
-                        } ?: thumbnailCache[thumbKey]
+                        val thumbPreview = thumbnailCache.preview(
+                            layerId = layer.id,
+                            source = layer.bitmap,
+                            targetWidth = if (compactMode) 48 else 64,
+                            targetHeight = if (compactMode) 36 else 42
+                        )
                         Box(
                             modifier = Modifier
                                 .size(width = if (compactMode) 28.dp else 34.dp, height = if (compactMode) 22.dp else 26.dp)

@@ -103,7 +103,8 @@ object FrameRenderUtils {
                 val sourceSlot = sourceSlotFloat.toInt().coerceIn(safeStart, safeEnd)
                 val span = spans.firstOrNull { s ->
                     sourceSlot >= s.globalStart && sourceSlot < s.globalStart + s.slots
-                } ?: spans.last()
+                } ?: spans.lastOrNull()
+                    ?: return fallbackExportBitmap(project)
                 val localSlot = (sourceSlot - span.globalStart).coerceIn(0, span.slots - 1)
                 val localSlotFloat = (sourceSlotFloat - span.globalStart)
                     .coerceIn(0f, (span.slots - 1).toFloat() + 0.999f)
@@ -115,14 +116,19 @@ object FrameRenderUtils {
                     backgroundMode = backgroundMode,
                     backgroundColor = backgroundColor,
                     cameraFrameSlot = localSlotFloat
-                ) ?: Bitmap.createBitmap(
-                    project.canvasWidth.coerceAtLeast(1),
-                    project.canvasHeight.coerceAtLeast(1),
-                    Bitmap.Config.ARGB_8888
+                ) ?: return fallbackExportBitmap(project)
+                // Prefer the composed bitmap when already immutable ARGB to
+                // avoid a second full-canvas allocation. On copy failure keep
+                // `out` so the original is not leaked.
+                val copy = com.animation.libelulart.model.TiledLayerRaster.copyBitmap(
+                    source = out,
+                    config = Bitmap.Config.ARGB_8888,
+                    isMutable = false
                 )
-                // Defensive copy so compositor internals can recycle freely later.
-                val copy = out.copy(Bitmap.Config.ARGB_8888, false)
-                if (copy !== out && !out.isRecycled) out.recycle()
+                if (copy == null || copy === out) {
+                    return out
+                }
+                if (!out.isRecycled) out.recycle()
                 return copy
             }
         }
@@ -157,6 +163,13 @@ object FrameRenderUtils {
                 frames = frames
             )
         }
+    }
+
+    private fun fallbackExportBitmap(project: AnimationProject): Bitmap {
+        return com.animation.libelulart.model.TiledLayerRaster.createArgbBitmap(
+            project.canvasWidth.coerceAtLeast(1),
+            project.canvasHeight.coerceAtLeast(1)
+        ) ?: Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
     }
 
     fun getTotalSlots(project: AnimationProject): Int {

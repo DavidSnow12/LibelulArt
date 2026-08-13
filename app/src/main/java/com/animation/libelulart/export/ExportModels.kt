@@ -84,6 +84,12 @@ interface ExportFrameProvider {
     fun createFrame(index: Int): android.graphics.Bitmap
 }
 
+fun bitmapListAsFrameProvider(frames: List<android.graphics.Bitmap>): ExportFrameProvider =
+    object : ExportFrameProvider {
+        override val frameCount: Int = frames.size
+        override fun createFrame(index: Int): android.graphics.Bitmap = frames[index]
+    }
+
 enum class ExportFormat(
     val label: String,
     val mimeType: String?,
@@ -253,7 +259,7 @@ data class PendingExportRequest(
     val metadataDescription: String = "",
     val metadataCopyright: String = "",
     /** Sprint3 E-25: prefer Surface input path when the encoder supports it. */
-    val preferSurfaceInput: Boolean = true
+    val preferSurfaceInput: Boolean = false
 )
 
 data class PreparedExportRequest(
@@ -291,7 +297,7 @@ data class PreparedExportRequest(
     val metadataLicense: String = "",
     val metadataDescription: String = "",
     val metadataCopyright: String = "",
-    val preferSurfaceInput: Boolean = true
+    val preferSurfaceInput: Boolean = false
 )
 
 data class ExportRequest(
@@ -330,7 +336,7 @@ data class ExportRequest(
     val metadataLicense: String = "",
     val metadataDescription: String = "",
     val metadataCopyright: String = "",
-    val preferSurfaceInput: Boolean = true
+    val preferSurfaceInput: Boolean = false
 )
 
 object ExportRequestValidator {

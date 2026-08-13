@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.animation.libelulart.model.TimelineMarker
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -115,6 +116,43 @@ class TimelineMarkerTest {
         val scene1Markers = viewModel.getMarkersForCurrentScene()
         assertEquals(1, scene1Markers.size)
         assertEquals("Scene1Marker", scene1Markers[0].name)
+    }
+
+    @Test
+    fun markerPlacementMode_startsOff() {
+        assertFalse(viewModel.isMarkerPlacementMode)
+    }
+
+    @Test
+    fun toggleMarkerPlacementMode_flipsOnAndOff() {
+        viewModel.toggleMarkerPlacementMode()
+        assertTrue(viewModel.isMarkerPlacementMode)
+        viewModel.toggleMarkerPlacementMode()
+        assertFalse(viewModel.isMarkerPlacementMode)
+    }
+
+    @Test
+    fun tryPlaceMarkerAtSlot_doesNothingWhenModeOff() {
+        assertFalse(viewModel.tryPlaceMarkerAtSlot(3))
+        assertTrue(viewModel.getMarkersForCurrentScene().isEmpty())
+    }
+
+    @Test
+    fun tryPlaceMarkerAtSlot_placesWhenModeOn() {
+        viewModel.toggleMarkerPlacementMode()
+        assertTrue(viewModel.tryPlaceMarkerAtSlot(3))
+        val markers = viewModel.getMarkersForCurrentScene()
+        assertEquals(1, markers.size)
+        assertEquals(3, markers[0].timeSlot)
+        assertEquals("Marcador 4", markers[0].name)
+    }
+
+    @Test
+    fun tryPlaceMarkerAtSlot_skipsOccupiedSlot() {
+        viewModel.toggleMarkerPlacementMode()
+        assertTrue(viewModel.tryPlaceMarkerAtSlot(3))
+        assertFalse(viewModel.tryPlaceMarkerAtSlot(3))
+        assertEquals(1, viewModel.getMarkersForCurrentScene().size)
     }
 
     @Test

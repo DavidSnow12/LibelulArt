@@ -50,6 +50,7 @@ import com.animation.libelulart.model.LayerBlendMode
 import com.animation.libelulart.model.SelectionCombineMode
 import androidx.compose.foundation.horizontalScroll
 import com.animation.libelulart.ui.theme.AccentPink
+import com.animation.libelulart.ui.theme.DarkPanel
 import com.animation.libelulart.ui.theme.DarkSurfaceVariant
 import com.animation.libelulart.ui.theme.DividerColor
 import com.animation.libelulart.ui.theme.SliderThumb
@@ -68,26 +69,71 @@ internal fun BrushTuningPanel(
     modifier: Modifier = Modifier
 ) {
     var dynamicsChannel by remember { mutableStateOf(DynamicsChannel.SIZE) }
+    var showAdvanced by remember { mutableStateOf(false) }
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF2A2B2E))
-            .border(1.dp, DividerColor.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
-            .padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(DarkPanel)
+            .border(1.dp, DividerColor.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text("Ajustes tecnicos", color = TextPrimary, fontSize = 11.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-        Text(
-            if (tool == DrawingTool.PEN) "Presion, suavizado y forma para lineart" else "Presion y dinamica para brochas",
-            color = TextSecondary,
-            fontSize = 9.sp
+        Text("Ajustes", color = TextPrimary, fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+
+        Text("Forma", color = TextSecondary, fontSize = 11.sp)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            BrushShapeButton(label = "Red.", shape = BrushShape.ROUND, selected = viewModel.brushSettings.shape == BrushShape.ROUND, onClick = { viewModel.setBrushShape(BrushShape.ROUND) }, modifier = Modifier.weight(1f))
+            BrushShapeButton(label = "Cua.", shape = BrushShape.SQUARE, selected = viewModel.brushSettings.shape == BrushShape.SQUARE, onClick = { viewModel.setBrushShape(BrushShape.SQUARE) }, modifier = Modifier.weight(1f))
+            BrushShapeButton(label = "Cal.", shape = BrushShape.CALLIGRAPHY, selected = viewModel.brushSettings.shape == BrushShape.CALLIGRAPHY, onClick = { viewModel.setBrushShape(BrushShape.CALLIGRAPHY) }, modifier = Modifier.weight(1f))
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            BrushShapeButton(label = "Mar.", shape = BrushShape.MARKER, selected = viewModel.brushSettings.shape == BrushShape.MARKER, onClick = { viewModel.setBrushShape(BrushShape.MARKER) }, modifier = Modifier.weight(1f))
+            BrushShapeButton(label = "Graf.", shape = BrushShape.PENCIL, selected = viewModel.brushSettings.shape == BrushShape.PENCIL, onClick = { viewModel.setBrushShape(BrushShape.PENCIL) }, modifier = Modifier.weight(1f))
+            BrushShapeButton(label = "Aero", shape = BrushShape.AIRBRUSH, selected = viewModel.brushSettings.shape == BrushShape.AIRBRUSH, onClick = { viewModel.setBrushShape(BrushShape.AIRBRUSH) }, modifier = Modifier.weight(1f))
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            BrushToggleRow(
+                title = "Presión tamaño",
+                checked = viewModel.brushSettings.pressureSizeEnabled,
+                onToggle = { viewModel.setPressureSizeEnabled(!viewModel.brushSettings.pressureSizeEnabled) },
+                modifier = Modifier.weight(1f)
+            )
+            BrushToggleRow(
+                title = "Presión opacidad",
+                checked = viewModel.brushSettings.pressureOpacityEnabled,
+                onToggle = { viewModel.setPressureOpacityEnabled(!viewModel.brushSettings.pressureOpacityEnabled) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        BrushSliderRow(
+            label = "Suavizado",
+            value = viewModel.brushSettings.smoothing,
+            onValueChange = viewModel::updateBrushSmoothing
+        )
+        BrushSliderRow(
+            label = "Estabilización",
+            value = viewModel.brushSettings.stabilization,
+            onValueChange = viewModel::updateBrushStabilization
+        )
+        BrushSliderRow(
+            label = "Espaciado",
+            value = viewModel.brushSettings.spacing,
+            onValueChange = viewModel::updateBrushSpacing
         )
 
-        Column(
+        BrushActionChip(
+            label = if (showAdvanced) "Avanzado ▴" else "Avanzado ▾",
+            accent = showAdvanced,
+            onClick = { showAdvanced = !showAdvanced }
+        )
+
+        if (showAdvanced) Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             BrushActionChip(label = "Importar textura", onClick = onImportTexture)
             if (viewModel.brushSettings.customTexturePath != null) {
@@ -101,19 +147,7 @@ internal fun BrushTuningPanel(
 
             HorizontalDivider(color = DividerColor.copy(alpha = 0.35f))
 
-            BrushToggleRow(
-                title = "Presion en tamano",
-                checked = viewModel.brushSettings.pressureSizeEnabled,
-                onToggle = { viewModel.setPressureSizeEnabled(!viewModel.brushSettings.pressureSizeEnabled) }
-            )
-            BrushToggleRow(
-                title = "Presion en opacidad",
-                checked = viewModel.brushSettings.pressureOpacityEnabled,
-                onToggle = { viewModel.setPressureOpacityEnabled(!viewModel.brushSettings.pressureOpacityEnabled) }
-            )
-
-            // Sprint5 D-8: multi-channel dynamics curve editor
-            Text("Dinamicas (Sprint 5)", color = TextPrimary, fontSize = 11.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            Text("Dinámicas", color = TextPrimary, fontSize = 11.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -249,63 +283,36 @@ internal fun BrushTuningPanel(
                 }
             }
 
-            // Sprint5 D-14: smudge strength
-            if (tool == DrawingTool.SMUDGE) {
-                BrushSliderRow(
-                    label = "Fuerza smudge",
-                    value = viewModel.brushSettings.smudgeStrength,
-                    onValueChange = viewModel::updateSmudgeStrength
-                )
-            }
-
-            BrushSliderRow(
-                label = "Stabilization (Lazy Mouse)",
-                value = viewModel.brushSettings.stabilization,
-                onValueChange = viewModel::updateBrushStabilization
-            )
-            BrushSliderRow(
-                label = "Smoothing",
-                value = viewModel.brushSettings.smoothing,
-                onValueChange = viewModel::updateBrushSmoothing
-            )
-            BrushSliderRow(
-                label = "Spacing",
-                value = viewModel.brushSettings.spacing,
-                onValueChange = viewModel::updateBrushSpacing
-            )
-
             // Sprint1 D-2 / D-7 + Sprint5 D-18: fill controls
-            if (tool == DrawingTool.FILL || tool == DrawingTool.MAGIC_WAND) {
-                if (tool == DrawingTool.FILL) {
-                    Text("Estilo de relleno", color = TextSecondary, fontSize = 11.sp)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        FillStyle.entries.forEach { style ->
-                            BrushActionChip(
-                                label = style.labelEs,
-                                accent = viewModel.brushSettings.fillStyle == style,
-                                onClick = { viewModel.setFillStyle(style) }
-                            )
-                        }
-                    }
-                    if (viewModel.brushSettings.fillStyle != FillStyle.SOLID) {
-                        Text(
-                            "Arrastra en el lienzo · fin = color actual del picker como final",
-                            color = TextSecondary,
-                            fontSize = 9.sp
-                        )
+            if (tool == DrawingTool.FILL) {
+                Text("Estilo de relleno", color = TextSecondary, fontSize = 11.sp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FillStyle.entries.forEach { style ->
                         BrushActionChip(
-                            label = "Fin = color actual",
-                            accent = true,
-                            onClick = {
-                                viewModel.setGradientColorEnd(viewModel.brushSettings.color)
-                            }
+                            label = style.labelEs,
+                            accent = viewModel.brushSettings.fillStyle == style,
+                            onClick = { viewModel.setFillStyle(style) }
                         )
                     }
+                }
+                if (viewModel.brushSettings.fillStyle != FillStyle.SOLID) {
+                    Text(
+                        "Arrastra en el lienzo · fin = color actual del picker como final",
+                        color = TextSecondary,
+                        fontSize = 9.sp
+                    )
+                    BrushActionChip(
+                        label = "Fin = color actual",
+                        accent = true,
+                        onClick = {
+                            viewModel.setGradientColorEnd(viewModel.brushSettings.color)
+                        }
+                    )
                 }
                 BrushSliderRow(
                     label = "Fill Tolerance",
@@ -341,8 +348,8 @@ internal fun BrushTuningPanel(
                 )
             }
 
-            // Sprint5 D-16: selection combine (lasso + wand)
-            if (tool == DrawingTool.LASSO || tool == DrawingTool.MAGIC_WAND) {
+            // Sprint5 D-16: selection combine (lasso)
+            if (tool == DrawingTool.LASSO) {
                 Text("Combinar selección", color = TextSecondary, fontSize = 11.sp)
                 Row(
                     modifier = Modifier
@@ -393,19 +400,6 @@ internal fun BrushTuningPanel(
                 }
             }
 
-            Text("Forma del brush", color = TextSecondary, fontSize = 11.sp)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BrushShapeButton(label = "Round", shape = BrushShape.ROUND, selected = viewModel.brushSettings.shape == BrushShape.ROUND, onClick = { viewModel.setBrushShape(BrushShape.ROUND) }, modifier = Modifier.weight(1f))
-                BrushShapeButton(label = "Square", shape = BrushShape.SQUARE, selected = viewModel.brushSettings.shape == BrushShape.SQUARE, onClick = { viewModel.setBrushShape(BrushShape.SQUARE) }, modifier = Modifier.weight(1f))
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BrushShapeButton(label = "Calligraphy", shape = BrushShape.CALLIGRAPHY, selected = viewModel.brushSettings.shape == BrushShape.CALLIGRAPHY, onClick = { viewModel.setBrushShape(BrushShape.CALLIGRAPHY) }, modifier = Modifier.weight(1f))
-                BrushShapeButton(label = "Marker", shape = BrushShape.MARKER, selected = viewModel.brushSettings.shape == BrushShape.MARKER, onClick = { viewModel.setBrushShape(BrushShape.MARKER) }, modifier = Modifier.weight(1f))
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BrushShapeButton(label = "Pencil", shape = BrushShape.PENCIL, selected = viewModel.brushSettings.shape == BrushShape.PENCIL, onClick = { viewModel.setBrushShape(BrushShape.PENCIL) }, modifier = Modifier.weight(1f))
-                BrushShapeButton(label = "Airbrush", shape = BrushShape.AIRBRUSH, selected = viewModel.brushSettings.shape == BrushShape.AIRBRUSH, onClick = { viewModel.setBrushShape(BrushShape.AIRBRUSH) }, modifier = Modifier.weight(1f))
-            }
         }
     }
 }
@@ -414,15 +408,15 @@ internal fun BrushTuningPanel(
 internal fun BrushToggleRow(
     title: String,
     checked: Boolean,
-    onToggle: () -> Unit
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .background(DarkSurfaceVariant.copy(alpha = 0.6f))
             .clickable(onClick = onToggle)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(title, color = TextPrimary, fontSize = 11.sp, modifier = Modifier.weight(1f))
@@ -438,7 +432,7 @@ internal fun BrushSliderRow(
 ) {
     val normalizedValue = if (value < 0.02f) 0f else value
     val animatedValue by animateFloatAsState(targetValue = normalizedValue, label = "brushSliderValue:$label")
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, color = TextPrimary, fontSize = 11.sp, modifier = Modifier.weight(1f))
             Text(String.format("%.0f%%", animatedValue * 100f), color = TextSecondary, fontSize = 10.sp)
@@ -446,6 +440,7 @@ internal fun BrushSliderRow(
         Slider(
             value = animatedValue,
             onValueChange = onValueChange,
+            modifier = Modifier.height(28.dp),
             colors = SliderDefaults.colors(
                 thumbColor = SliderThumb,
                 activeTrackColor = AccentPink,
@@ -497,12 +492,12 @@ internal fun BrushShapeButton(
             .background(backgroundColor)
             .border(width = if (selected) 1.dp else 0.dp, color = borderColor, shape = RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 10.dp),
+            .padding(horizontal = 4.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             BrushPresetShapeIcon(shape = shape, tint = if (selected) AccentPink else TextSecondary)
-            Text(label, color = if (selected) AccentPink else TextPrimary, fontSize = 11.sp)
+            Text(label, color = if (selected) AccentPink else TextPrimary, fontSize = 10.sp)
         }
     }
 }
@@ -596,9 +591,9 @@ internal fun BrushActionChip(
             .background(if (accent) AccentPink.copy(alpha = 0.18f) else DarkSurfaceVariant.copy(alpha = 0.75f))
             .border(1.dp, if (accent) AccentPink else DividerColor.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 4.dp)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
     ) {
-        Text(text = label, color = if (accent) AccentPink else TextPrimary, fontSize = 9.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+        Text(text = label, color = if (accent) AccentPink else TextPrimary, fontSize = 11.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
     }
 }
 

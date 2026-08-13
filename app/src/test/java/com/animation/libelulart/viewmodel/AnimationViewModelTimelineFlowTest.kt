@@ -505,6 +505,28 @@ class AnimationViewModelTimelineFlowTest {
     }
 
     @Test
+    fun playheadScrub_sameFrame_doesNotBumpTimelineVersion() {
+        assertTrue(viewModel.beginPlayheadScrub(0f))
+        val afterBegin = viewModel.timelineVersion
+        viewModel.updatePlayheadScrub(0.2f)
+        viewModel.updatePlayheadScrub(0.45f)
+        assertEquals(afterBegin, viewModel.timelineVersion)
+        assertEquals(0, viewModel.currentFrameIndex)
+        viewModel.endPlayheadScrub()
+    }
+
+    @Test
+    fun playheadScrub_tracksFractionalSlotUntilRelease() {
+        assertTrue(viewModel.beginPlayheadScrub(0f))
+        viewModel.updatePlayheadScrub(2.4f)
+        assertEquals(2.4f, viewModel.getEffectivePlayheadSlot(), 0.001f)
+        assertEquals(2, viewModel.currentFrameIndex)
+        viewModel.endPlayheadScrub()
+        assertEquals(2, viewModel.currentFrameIndex)
+        assertNull(viewModel.timelineScrubSession)
+    }
+
+    @Test
     fun addFrame_inEmptySlot_insertsAtSelectedTimeUsingLastFocusedLane() {
         viewModel.selectBlock(companion.id)
         viewModel.selectFrameAtSlot(4f)

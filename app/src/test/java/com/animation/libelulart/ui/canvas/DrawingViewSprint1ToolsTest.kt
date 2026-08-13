@@ -180,9 +180,10 @@ class DrawingViewSprint1ToolsTest {
     }
 
     @Test
-    fun twoFingerHorizontalScrub_requestsUndo() {
+    fun twoFingerHorizontalDrag_pansWithoutUndo() {
         var undoCount = 0
         view.onUndoRequested = { undoCount++ }
+        val before = view.getViewportTranslationForTesting()
 
         view.setToolConfig(
             tool = DrawingTool.PEN,
@@ -197,7 +198,6 @@ class DrawingViewSprint1ToolsTest {
             spacing = 0f
         )
 
-        // Two-finger horizontal drag across the canvas (history scrub, not pinch).
         val down1 = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 200f, 300f, 0)
         view.onTouchEvent(down1)
         down1.recycle()
@@ -209,7 +209,6 @@ class DrawingViewSprint1ToolsTest {
         view.onTouchEvent(p2Down)
         p2Down.recycle()
 
-        // Horizontal move large enough to classify as scrub and fire undo steps.
         for (i in 1..6) {
             val move = obtainTwoFinger(
                 action = MotionEvent.ACTION_MOVE,
@@ -229,7 +228,12 @@ class DrawingViewSprint1ToolsTest {
         view.onTouchEvent(up)
         up.recycle()
 
-        assertTrue("expected at least one undo from scrub, got $undoCount", undoCount >= 1)
+        val after = view.getViewportTranslationForTesting()
+        assertTrue(
+            "two-finger drag should pan the canvas, before=$before after=$after",
+            after.x != before.x || after.y != before.y
+        )
+        assertEquals("two-finger drag must not undo", 0, undoCount)
     }
 
     private fun dispatchDrag(start: PointF, points: List<PointF>) {

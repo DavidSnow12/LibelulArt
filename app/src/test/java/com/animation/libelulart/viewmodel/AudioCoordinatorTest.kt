@@ -144,6 +144,35 @@ class AudioCoordinatorTest {
     }
 
     @Test
+    fun syncAudioClipFromBlock_leftEdgeShrink_advancesStartOffset() {
+        addClip(id = 32, startSlot = 0, durationMs = 5000L, loop = false)
+        // 12 fps, pull left edge from 0 → 12 and shrink 60 slots to 48.
+        coordinator.syncAudioClipFromBlock(audioClipId = 32, startSlot = 12, durationSlots = 48)
+        assertEquals(12, scene.audioClips[0].startSlot)
+        assertEquals(1000L, scene.audioClips[0].startOffsetMs)
+        assertEquals(4000L, scene.audioClips[0].durationMs)
+    }
+
+    @Test
+    fun syncAudioClipFromBlock_moveKeepsStartOffset() {
+        addClip(id = 33, startSlot = 0, durationMs = 2000L, loop = false)
+        // Same visual length (24 slots at 12 fps) — this is a drag, not a trim.
+        coordinator.syncAudioClipFromBlock(audioClipId = 33, startSlot = 6, durationSlots = 24)
+        assertEquals(6, scene.audioClips[0].startSlot)
+        assertEquals(0L, scene.audioClips[0].startOffsetMs)
+        assertEquals(2000L, scene.audioClips[0].durationMs)
+    }
+
+    @Test
+    fun syncAudioClipFromBlock_shrinkTrimsDuration() {
+        addClip(id = 31, startSlot = 0, durationMs = 5000L, loop = false)
+        // 12 fps → 12 slots = 1000ms
+        coordinator.syncAudioClipFromBlock(audioClipId = 31, startSlot = 0, durationSlots = 12)
+        assertEquals(0, scene.audioClips[0].startSlot)
+        assertEquals(1000L, scene.audioClips[0].durationMs)
+    }
+
+    @Test
     fun syncAudioClipFromBlock_nonLoopPreservesDuration() {
         val clip = addClip(id = 30, startSlot = 0, durationMs = 5000L, loop = false)
         coordinator.syncAudioClipFromBlock(audioClipId = 30, startSlot = 3, durationSlots = 100)
@@ -208,6 +237,17 @@ class AudioCoordinatorTest {
     @Test
     fun onPlaybackStopped_isSafeWhenNoPlayers() {
         coordinator.onPlaybackStopped()
+    }
+
+    @Test
+    fun onScrubbedFrame_isSafeWithMutedAndMissingFiles() {
+        addClip(id = 80, muted = true, durationMs = 1500L)
+        coordinator.onScrubbedFrame(0)
+        coordinator.onScrubbedFrame(12)
+        coordinator.onScrubbedSlot(12.5f)
+        coordinator.setAudioScrubAuditionEnabled(false)
+        coordinator.onScrubbedFrame(3)
+        coordinator.setAudioScrubAuditionEnabled(true)
     }
 
     @Test

@@ -223,7 +223,7 @@ class BrushStateCoordinator(
     fun normalizeBrushDefaults(settings: BrushSettings): BrushSettings {
         return settings.copy(
             tool = when (settings.tool) {
-                DrawingTool.BRUSH -> DrawingTool.BRUSH
+                DrawingTool.BRUSH, DrawingTool.SMUDGE -> settings.tool
                 DrawingTool.ERASER -> DrawingTool.ERASER
                 else -> DrawingTool.PEN
             },
@@ -283,7 +283,7 @@ class BrushStateCoordinator(
 
     fun syncCurrentToolSettingsToProject() {
         val normalized = normalizeBrushDefaults(
-            brushSettings.copy(tool = normalizePersistentBrushTool(currentTool))
+            brushSettings.copy(tool = currentTool)
         )
         brushSettings = normalized
         brushSize = normalized.size
@@ -295,7 +295,7 @@ class BrushStateCoordinator(
 
     fun updateCurrentToolSettings(transform: (BrushSettings) -> BrushSettings) {
         val next = normalizeBrushDefaults(
-            transform(brushSettings).copy(tool = normalizePersistentBrushTool(currentTool))
+            transform(brushSettings).copy(tool = currentTool)
         )
         brushSettings = next
         brushSize = next.size
@@ -372,13 +372,6 @@ class BrushStateCoordinator(
     }
 
     fun selectTool(tool: DrawingTool) {
-        val normalizedTool = when (tool) {
-            DrawingTool.BRUSH -> DrawingTool.BRUSH
-            DrawingTool.PEN -> DrawingTool.PEN
-            DrawingTool.ERASER -> DrawingTool.ERASER
-            DrawingTool.SMUDGE -> DrawingTool.SMUDGE
-            else -> tool
-        }
         val previousBrushTool = currentTool
         if (
             previousBrushTool == DrawingTool.PEN ||
@@ -388,14 +381,14 @@ class BrushStateCoordinator(
         ) {
             persistToolSettings(previousBrushTool, brushSettings.copy(tool = previousBrushTool))
         }
-        currentTool = normalizedTool
+        currentTool = tool
         if (
-            normalizedTool == DrawingTool.PEN ||
-            normalizedTool == DrawingTool.BRUSH ||
-            normalizedTool == DrawingTool.ERASER ||
-            normalizedTool == DrawingTool.SMUDGE
+            tool == DrawingTool.PEN ||
+            tool == DrawingTool.BRUSH ||
+            tool == DrawingTool.ERASER ||
+            tool == DrawingTool.SMUDGE
         ) {
-            val toolSettings = settingsForTool(normalizedTool).copy(tool = normalizedTool)
+            val toolSettings = settingsForTool(tool).copy(tool = tool)
             brushSettings = normalizeBrushDefaults(toolSettings)
             brushSize = brushSettings.size
             brushOpacity = brushSettings.opacity
@@ -407,10 +400,6 @@ class BrushStateCoordinator(
 
     fun setStrokeBlendMode(mode: LayerBlendMode) {
         updateCurrentToolSettings { it.copy(strokeBlendMode = mode) }
-    }
-
-    fun updateSmudgeStrength(value: Float) {
-        updateCurrentToolSettings { it.copy(smudgeStrength = value.coerceIn(0.05f, 1f)) }
     }
 
     fun getSuggestedBrushPresetName(): String {

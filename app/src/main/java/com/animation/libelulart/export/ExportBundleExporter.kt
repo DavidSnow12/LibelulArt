@@ -39,20 +39,26 @@ class ExportBundleExporter(
         val destination = request.destination as? ExportDestination.Directory
             ?: return ExportResult(success = false, errorMessage = "El bundle requiere una carpeta de destino")
 
-        return runCatching {
+        val janitor = CreatedDocumentJanitor(context, documentGateway)
+        return try {
+        runCatching {
             onProgress(0.05f, "Creando bundle…")
             val rootName = request.suggestedName
                 .removeSuffix(".libelulart-export")
                 .ifBlank { "${request.projectName}_bundle" }
-            val root = documentGateway.createDirectory(
-                context = context,
-                parentTreeUri = destination.uri,
-                displayName = rootName
+            val root = janitor.track(
+                documentGateway.createDirectory(
+                    context = context,
+                    parentTreeUri = destination.uri,
+                    displayName = rootName
+                )
             )
-            val scenesRoot = documentGateway.createChildDirectory(
-                context = context,
-                parentDocumentUri = root,
-                displayName = "scenes"
+            val scenesRoot = janitor.track(
+                documentGateway.createChildDirectory(
+                    context = context,
+                    parentDocumentUri = root,
+                    displayName = "scenes"
+                )
             )
 
             val scenes = when (request.sceneScope) {
@@ -78,15 +84,19 @@ class ExportBundleExporter(
 
                 val folderName = "${(index + 1).toString().padStart(pad, '0')}_" +
                     ExportRequestValidator.sanitizeFileName(scene.name).ifBlank { "scene" }
-                val sceneDir = documentGateway.createChildDirectory(
-                    context = context,
-                    parentDocumentUri = scenesRoot,
-                    displayName = folderName
+                val sceneDir = janitor.track(
+                    documentGateway.createChildDirectory(
+                        context = context,
+                        parentDocumentUri = scenesRoot,
+                        displayName = folderName
+                    )
                 )
-                val framesDir = documentGateway.createChildDirectory(
-                    context = context,
-                    parentDocumentUri = sceneDir,
-                    displayName = "frames"
+                val framesDir = janitor.track(
+                    documentGateway.createChildDirectory(
+                        context = context,
+                        parentDocumentUri = sceneDir,
+                        displayName = "frames"
+                    )
                 )
 
                 val singleSceneProject = project.copy(
@@ -128,13 +138,13 @@ class ExportBundleExporter(
                     val frame = provider.createFrame(i)
                     try {
                         if (written == 0) {
-                            writePng(sceneDir, "thumbnail.png", frame)
+                            writePng(sceneDir, "thumbnail.png", frame, janitor)
                         }
                         if (stripSources.size < 12) {
                             stripSources += frame.copy(Bitmap.Config.ARGB_8888, false)
                         }
                         val name = "frame_${(written + 1).toString().padStart(4, '0')}.png"
-                        writePng(framesDir, name, frame)
+                        writePng(framesDir, name, frame, janitor)
                         written++
                     } finally {
                         if (!frame.isRecycled) frame.recycle()
@@ -144,7 +154,7 @@ class ExportBundleExporter(
 
                 try {
                     val strip = buildStrip(stripSources, maxCell = 160)
-                    writePng(sceneDir, "strip.png", strip)
+                    writePng(sceneDir, "strip.png", strip, janitor)
                     if (!strip.isRecycled) strip.recycle()
                 } finally {
                     stripSources.forEach { if (!it.isRecycled) it.recycle() }
@@ -176,17 +186,20 @@ class ExportBundleExporter(
                 put("exportedAt", System.currentTimeMillis())
                 put("scenes", manifestScenes)
             }
-            val manifestDoc = documentGateway.createDocument(
-                context = context,
-                parentDocumentUri = root,
-                mimeType = "application/json",
-                displayName = "manifest.json"
+            val manifestDoc = janitor.track(
+                documentGateway.createDocument(
+                    context = context,
+                    parentDocumentUri = root,
+                    mimeType = "application/json",
+                    displayName = "manifest.json"
+                )
             )
             documentGateway.openOutputStream(context, manifestDoc).use { out ->
                 out.write(manifest.toString(2).toByteArray(Charsets.UTF_8))
             }
 
             onProgress(1f, "Listo")
+            janitor.commit()
             ExportResult(
                 success = true,
                 outputUri = root.toString(),
@@ -197,14 +210,24 @@ class ExportBundleExporter(
             if (it is ExportCancelledException) throw it
             ExportResult(success = false, errorMessage = it.message)
         }
+        } finally {
+            janitor.rollbackIfNeeded()
+        }
     }
 
-    private fun writePng(parent: android.net.Uri, name: String, bitmap: Bitmap) {
-        val doc = documentGateway.createDocument(
-            context = context,
-            parentDocumentUri = parent,
-            mimeType = "image/png",
-            displayName = name
+    private fun writePng(
+        parent: android.net.Uri,
+        name: String,
+        bitmap: Bitmap,
+        janitor: CreatedDocumentJanitor
+    ) {
+        val doc = janitor.track(
+            documentGateway.createDocument(
+                context = context,
+                parentDocumentUri = parent,
+                mimeType = "image/png",
+                displayName = name
+            )
         )
         documentGateway.openOutputStream(context, doc).use { out ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)

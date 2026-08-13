@@ -163,72 +163,69 @@ class Mp4Exporter(private val context: Context) {
         return runCatching {
             val requestWidth = (request.outputWidth ?: request.width).coerceAtLeast(1)
             val requestHeight = (request.outputHeight ?: request.height).coerceAtLeast(1)
-            val (width, height) = ExportSettingsResolver.normalizedEvenDimensions(requestWidth, requestHeight)
             val fps = request.fps.coerceAtLeast(1)
             val frameCount = provider.frameCount
-            val totalDurationMs = (frameCount * 1000L) / fps
             val destinationUri = destination.uri
             val collectedWarnings = extraWarnings.toMutableList()
-
-            context.contentResolver.openFileDescriptor(destinationUri, "rwt")?.use { pfd ->
-                val muxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-                runEncodingLoop(
+            val tempFile = File(context.cacheDir, "mp4_export_${System.nanoTime()}.mp4")
+            try {
+                val pass = encodeToFilePath(
                     request = request,
                     provider = provider,
                     ownsFrames = ownsFrames,
-                    muxer = muxer,
-                    width = width,
-                    height = height,
-                    requestWidth = requestWidth,
-                    requestHeight = requestHeight,
-                    fps = fps,
+                    outFile = tempFile,
                     bitrate = bitrate,
-                    frameCount = frameCount,
-                    totalDurationMs = totalDurationMs,
-                    warnings = collectedWarnings,
                     onProgress = onProgress,
                     isCancelled = isCancelled
                 )
-            } ?: throw IllegalStateException("No se pudo abrir el archivo MP4 de destino")
-
-            val totalDurationUs = (frameCount * 1_000_000L) / fps
-            val meta = ExportSettingsResolver.resolvedExportMetadata(request, request.projectName)
-            if (request.chapters.isNotEmpty() || meta.title.isNotBlank() || meta.author.isNotBlank()) {
-                val sidecar = Mp4ChapterSidecarWriter.write(
-                    context = context,
-                    videoUri = destinationUri,
-                    suggestedVideoName = request.suggestedName,
-                    chapters = request.chapters,
-                    totalDurationUs = totalDurationUs,
-                    metadata = meta
-                )
-                if (sidecar != null) {
-                    collectedWarnings.add(
-                        "Capítulos/meta: ${sidecar.chapterCount} → ${sidecar.displayPath}"
-                    )
+                collectedWarnings.addAll(pass.warnings)
+                if (pass.bytesWritten < ExportDocumentPublisher.MIN_VALID_MEDIA_BYTES) {
+                    throw IllegalStateException("El MP4 quedó vacío o incompleto")
                 }
-            }
+                val published = ExportDocumentPublisher.publishOrFallbackToMovies(
+                    context = context,
+                    destinationUri = destinationUri,
+                    source = tempFile,
+                    displayName = request.suggestedName,
+                    mimeType = "video/mp4"
+                )
+                collectedWarnings.addAll(published.warnings)
 
-            ExportResult(
-                success = true,
-                outputUri = destination.uri.toString(),
-                displayName = request.suggestedName,
-                warnings = collectedWarnings.toList()
-            )
+                val totalDurationUs = (frameCount * 1_000_000L) / fps
+                val meta = ExportSettingsResolver.resolvedExportMetadata(request, request.projectName)
+                val publishedUri = android.net.Uri.parse(published.uri)
+                if (request.chapters.isNotEmpty() || meta.title.isNotBlank() || meta.author.isNotBlank()) {
+                    runCatching {
+                        Mp4ChapterSidecarWriter.write(
+                            context = context,
+                            videoUri = publishedUri,
+                            suggestedVideoName = request.suggestedName,
+                            chapters = request.chapters,
+                            totalDurationUs = totalDurationUs,
+                            metadata = meta
+                        )
+                    }.onSuccess { sidecar ->
+                        if (sidecar != null) {
+                            collectedWarnings.add(
+                                "Capítulos/meta: ${sidecar.chapterCount} → ${sidecar.displayPath}"
+                            )
+                        }
+                    }
+                }
+
+                ExportResult(
+                    success = true,
+                    outputUri = published.uri,
+                    displayName = request.suggestedName,
+                    warnings = collectedWarnings.toList()
+                )
+            } finally {
+                tempFile.delete()
+            }
         }.getOrElse { error ->
             if (error is ExportCancelledException) throw error
-            runCatching {
-                android.provider.DocumentsContract.deleteDocument(
-                    context.contentResolver,
-                    destination.uri
-                )
-            }.onFailure { delErr ->
-                android.util.Log.w(
-                    "Mp4Exporter",
-                    "No se pudo borrar MP4 parcial tras error: ${delErr.message}"
-                )
-            }
-            ExportResult(success = false, errorMessage = error.message)
+            android.util.Log.e("Mp4Exporter", "Fallo exportando MP4", error)
+            ExportResult(success = false, errorMessage = error.message ?: error.javaClass.simpleName)
         }
     }
 
@@ -274,6 +271,8 @@ class Mp4Exporter(private val context: Context) {
                 var muxerStarted = false
                 var videoTrackIndex = -1
                 var audioTrackIndex = -1
+                var videoSamplesWritten = 0
+                var muxerStopError: Throwable? = null
                 var inputSurface: android.view.Surface? = null
 
                 val audioMuxer = AudioTrackMuxer(fps = fps, totalDurationMs = totalDurationMs)
@@ -332,6 +331,7 @@ class Mp4Exporter(private val context: Context) {
                                     }
                                     if (state.hasData && muxerStarted && videoTrackIndex >= 0) {
                                         muxer.writeSampleData(videoTrackIndex, state.buffer!!, state.info!!)
+                                        videoSamplesWritten++
                                     }
                                     continue
                                 }
@@ -353,17 +353,23 @@ class Mp4Exporter(private val context: Context) {
                         frameIndex++
                         onProgress(frameIndex, frameCount)
 
-                        val state = drainEncoder(codec, muxer, bufferInfo)
-                        if (state.newTrack != null && videoTrackIndex < 0) {
-                            videoTrackIndex = state.newTrack
-                        }
-                        if (!muxerStarted) {
-                            muxerStarted = tryStartMuxer(
-                                muxer, audioMuxer, videoTrackIndex, audioTrackIndex, muxerStarted
-                            )
-                        }
-                        if (state.hasData && muxerStarted && videoTrackIndex >= 0) {
-                            muxer.writeSampleData(videoTrackIndex, state.buffer!!, state.info!!)
+                        while (true) {
+                            val state = drainEncoder(codec, muxer, bufferInfo)
+                            if (state.newTrack != null && videoTrackIndex < 0) {
+                                videoTrackIndex = state.newTrack
+                            }
+                            if (!muxerStarted) {
+                                muxerStarted = tryStartMuxer(
+                                    muxer, audioMuxer, videoTrackIndex, audioTrackIndex, muxerStarted
+                                )
+                            }
+                            if (state.hasData && muxerStarted && videoTrackIndex >= 0) {
+                                muxer.writeSampleData(videoTrackIndex, state.buffer!!, state.info!!)
+                                videoSamplesWritten++
+                            }
+                            if (state.tryAgainLater || (!state.hasData && state.newTrack == null)) {
+                                break
+                            }
                         }
                     }
 
@@ -396,33 +402,44 @@ class Mp4Exporter(private val context: Context) {
                     var done = false
                     var idleIterations = 0
                     while (!done) {
-                        // BUG-18.8: drain every pending output buffer in a single
-                        // sweep so back-to-back packets from the codec are
-                        // processed before checking for TRY_AGAIN_LATER.
-                        val state = drainEncoder(codec, muxer, bufferInfo)
-                        if (state.newTrack != null && videoTrackIndex < 0) {
-                            videoTrackIndex = state.newTrack
-                        }
-                        if (videoTrackIndex >= 0 && audioTrackIndex >= 0 && !muxerStarted) {
-                            muxer.start()
-                            muxerStarted = true
-                            audioMuxer.flushPending(muxer)
-                        } else if (videoTrackIndex >= 0 && audioTrackIndex < 0 && !muxerStarted) {
-                            muxer.start()
-                            muxerStarted = true
-                        }
-                        if (state.hasData && muxerStarted && videoTrackIndex >= 0) {
-                            muxer.writeSampleData(videoTrackIndex, state.buffer!!, state.info!!)
-                            if (state.info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                                done = true
+                        var drainedAny = false
+                        while (true) {
+                            val state = drainEncoder(codec, muxer, bufferInfo)
+                            if (state.newTrack != null && videoTrackIndex < 0) {
+                                videoTrackIndex = state.newTrack
                             }
+                            if (!muxerStarted) {
+                                muxerStarted = tryStartMuxer(
+                                    muxer, audioMuxer, videoTrackIndex, audioTrackIndex, muxerStarted
+                                )
+                            }
+                            if (state.hasData && muxerStarted && videoTrackIndex >= 0) {
+                                muxer.writeSampleData(videoTrackIndex, state.buffer!!, state.info!!)
+                                videoSamplesWritten++
+                                drainedAny = true
+                                if (state.info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                                    done = true
+                                }
+                            }
+                            if (state.tryAgainLater || !state.hasData && state.newTrack == null) {
+                                break
+                            }
+                        }
+                        if (done) break
+                        if (drainedAny) {
                             idleIterations = 0
+                            continue
                         }
-                        if (state.tryAgainLater && !state.hasData) {
-                            idleIterations++
-                            if (idleIterations > MAX_IDLE_ITERATIONS) {
-                                throw IllegalStateException("Timeout drenando codificador MP4")
+                        idleIterations++
+                        if (idleIterations > MAX_IDLE_ITERATIONS) {
+                            if (videoSamplesWritten > 0 && muxerStarted) {
+                                android.util.Log.w(
+                                    "Mp4Exporter",
+                                    "EOS no llegó; se cierra con $videoSamplesWritten muestras"
+                                )
+                                break
                             }
+                            throw IllegalStateException("Timeout drenando codificador MP4")
                         }
                     }
 
@@ -432,6 +449,12 @@ class Mp4Exporter(private val context: Context) {
                     if (muxerStarted && audioTrackIndex >= 0) {
                         audioMuxer.muxAll(muxer)
                     }
+                    if (!muxerStarted) {
+                        throw IllegalStateException("El muxer MP4 no inició (sin pista de video)")
+                    }
+                    if (videoSamplesWritten <= 0) {
+                        throw IllegalStateException("El MP4 no contiene fotogramas")
+                    }
                 } finally {
                     audioMuxer.release()
                     if (codecStarted) {
@@ -439,10 +462,13 @@ class Mp4Exporter(private val context: Context) {
                     }
                     runCatching { codec.release() }
                     if (muxerStarted) {
-                        runCatching { muxer.stop() }
+                        muxerStopError = runCatching { muxer.stop() }.exceptionOrNull()
                     }
                     runCatching { muxer.release() }
                     runCatching { inputSurface?.release() }
+                }
+                muxerStopError?.let { error ->
+                    throw IllegalStateException("No se pudo finalizar el MP4: ${error.message}", error)
                 }
     }
 
@@ -520,6 +546,7 @@ class Mp4Exporter(private val context: Context) {
         val capabilities = codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
         val supportedFormats = capabilities.colorFormats.toSet()
         val preferred = listOf(
+            MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
             MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar,
             MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
         )
@@ -652,7 +679,7 @@ class Mp4Exporter(private val context: Context) {
     }
 
     private companion object {
-        const val TIMEOUT_US = 10_000L
-        const val MAX_IDLE_ITERATIONS = 300
+        const val TIMEOUT_US = 20_000L
+        const val MAX_IDLE_ITERATIONS = 800
     }
 }

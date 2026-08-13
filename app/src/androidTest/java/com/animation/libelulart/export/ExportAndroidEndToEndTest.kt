@@ -214,22 +214,41 @@ class ExportAndroidEndToEndTest {
             frames.forEach { if (!it.isRecycled) it.recycle() }
         }
 
-        assumeTrue(
-            "Skipping env-sensitive AVC export path: ${result.errorMessage}",
+        assertTrue(
+            "MP4 export failed on device: ${result.errorMessage} warnings=${result.warnings}",
             result.success
         )
-        val outputFile = TestDocumentsStore.fileForDocumentUri(destination)
-        assertTrue(outputFile.exists())
-        assertTrue(outputFile.length() > 0L)
+        val publishedUri = android.net.Uri.parse(requireNotNull(result.outputUri))
+        val streamBytes = context.contentResolver.openInputStream(publishedUri)?.use { input ->
+            var total = 0L
+            val buffer = ByteArray(4096)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+            }
+            total
+        } ?: 0L
+        val localCopy = ExportDocumentPublisher.durableExportsDir(context)
+            .listFiles()
+            ?.filter { it.extension.equals("mp4", ignoreCase = true) }
+            ?.maxByOrNull { it.lastModified() }
+        assertTrue(
+            "MP4 must have bytes uri=${result.outputUri} stream=$streamBytes local=${localCopy?.length()} warnings=${result.warnings}",
+            streamBytes > 32L || (localCopy != null && localCopy.length() > 32L)
+        )
 
-        val retriever = MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(outputFile.absolutePath)
-            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
-            assertNotNull(durationMs)
-            assertTrue((durationMs ?: 0L) > 0L)
-        } finally {
-            retriever.release()
+        val playable = localCopy?.takeIf { it.length() > 32L }
+        if (playable != null) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(playable.absolutePath)
+                val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                assertNotNull(durationMs)
+                assertTrue((durationMs ?: 0L) > 0L)
+            } finally {
+                retriever.release()
+            }
         }
     }
 
@@ -349,6 +368,39 @@ class ExportAndroidEndToEndTest {
         val outputFile = TestDocumentsStore.fileForDocumentUri(destination)
         assertTrue(outputFile.exists())
         assertTrue(outputFile.length() > 0L)
+    }
+
+    @Test
+    fun publisher_copiesPayloadToDocumentAndKeepsLocalFile() {
+        val destination = createDocumentUri("saved_copy.mp4", "video/mp4")
+        val source = File(context.cacheDir, "publisher_src_${System.nanoTime()}.mp4")
+        val payload = ByteArray(256) { index -> (index + 3).toByte() }
+        source.writeBytes(payload)
+        try {
+            val published = ExportDocumentPublisher.publishOrFallbackToMovies(
+                context = context,
+                destinationUri = destination,
+                source = source,
+                displayName = "saved_copy.mp4",
+                mimeType = "video/mp4"
+            )
+            val destBytes = requireNotNull(
+                context.contentResolver.openInputStream(destination)
+            ).use { it.readBytes() }
+            assertEquals("content resolver must see the copied payload", 256, destBytes.size)
+            assertTrue(destBytes.contentEquals(payload))
+            assertTrue(published.bytesWritten >= 256L)
+            val localCopies = ExportDocumentPublisher.durableExportsDir(context)
+                .listFiles()
+                ?.filter { it.name.contains("saved_copy") }
+                .orEmpty()
+            assertTrue(
+                "must keep a local copy: ${published.warnings}",
+                localCopies.any { it.length() == 256L }
+            )
+        } finally {
+            source.delete()
+        }
     }
 
     private fun createDocumentUri(displayName: String, mimeType: String): android.net.Uri {

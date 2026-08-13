@@ -33,6 +33,8 @@ interface DocumentExportGateway {
         documentUri: Uri,
         mode: String = "w"
     ): OutputStream
+
+    fun deleteDocument(context: Context, documentUri: Uri): Boolean = false
 }
 
 object DocumentExportUtils : DocumentExportGateway {
@@ -90,5 +92,11 @@ object DocumentExportUtils : DocumentExportGateway {
     ): OutputStream {
         return context.contentResolver.openOutputStream(documentUri, mode)
             ?: throw IllegalStateException("No se pudo abrir el destino de exportacion")
+    }
+
+    override fun deleteDocument(context: Context, documentUri: Uri): Boolean {
+        return runCatching {
+            DocumentsContract.deleteDocument(context.contentResolver, documentUri)
+        }.getOrDefault(false)
     }
 }

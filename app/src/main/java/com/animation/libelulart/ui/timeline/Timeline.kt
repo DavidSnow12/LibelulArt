@@ -123,6 +123,7 @@ fun Timeline(
     viewModel: AnimationViewModel,
     timelineHeight: Dp,
     onHeightChange: (Float) -> Unit,
+    onHeightChangeFinished: () -> Unit = {},
     showLayersPanel: Boolean = false,
     onToggleLayersPanel: () -> Unit = {},
     onImportAudio: () -> Unit = {},
@@ -152,7 +153,6 @@ fun Timeline(
         }
     )
     val displayViewport = flingController.displayViewport
-    val timelineStructureState = viewModel.getTimelineRenderState(viewport = displayViewport)
     val displayRenderOffsetX = 0f
     val overviewScaleX = viewModel.timelineOverviewScaleX.coerceIn(
         TIMELINE_MIN_OVERVIEW_SCALE_X,
@@ -163,10 +163,12 @@ fun Timeline(
         TIMELINE_MAX_OVERVIEW_SCALE_Y
     )
     // Sprint2 T-12: compute raw slot width then clamp to TimelineZoomLimits.
-    val rawFrameSlotWidth = BASE_FRAME_WIDTH * timelineFrameSlotMultiplier(
+    val unitFrameSlotWidth = BASE_FRAME_WIDTH * timelineFrameSlotMultiplier(
         fps = viewModel.project.fps,
         zoom = displayViewport.zoom
-    ) * overviewScaleX
+    )
+    val rawFrameSlotWidth = unitFrameSlotWidth * overviewScaleX
+    val unitSlotWidthPx = with(density) { unitFrameSlotWidth.toPx() }
     val frameSlotWidth = with(density) {
         TimelineZoomLimits.clampSlotWidthPx(rawFrameSlotWidth.toPx()).toDp()
     }
@@ -224,7 +226,10 @@ fun Timeline(
             .height(timelineHeight)
             .background(DarkBackground)
     ) {
-        TimelineResizeHandle(onHeightChange = onHeightChange)
+        TimelineResizeHandle(
+            onHeightChange = onHeightChange,
+            onHeightChangeFinished = onHeightChangeFinished
+        )
         TimelineHeader(
             viewModel = viewModel,
             showLayersPanel = showLayersPanel,
@@ -279,6 +284,7 @@ fun Timeline(
                     surfaceViewportHeightPx = surfaceViewportHeightPx,
                     overviewScaleX = overviewScaleX,
                     overviewScaleY = overviewScaleY,
+                    unitSlotWidthPx = unitSlotWidthPx,
                     firstVisibleColumn = renderState.firstVisibleColumn,
                     lastVisibleColumn = renderState.lastVisibleColumn,
                     currentViewportProvider = currentViewportProvider,
@@ -292,7 +298,6 @@ fun Timeline(
                     dualRowTimecode = dualRuler,
                     modifier = Modifier.fillMaxWidth().height(rulerHeight).background(DarkBackground)
                 )
-                // Sprint2 T-8/T-17: chapter markers lane (tap empty slot / long-press edit).
                 TimelineMarkerLane(
                     viewModel = viewModel,
                     frameSlotWidth = frameSlotWidth,
@@ -303,7 +308,13 @@ fun Timeline(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(MARKER_LANE_HEIGHT)
-                        .background(DarkBackground.copy(alpha = 0.92f))
+                        .background(
+                            if (viewModel.isMarkerPlacementMode) {
+                                AccentPink.copy(alpha = 0.14f)
+                            } else {
+                                DarkBackground.copy(alpha = 0.92f)
+                            }
+                        )
                 )
                 // Sprint2 T-23: camera lane always visible (collapsed invite strip when empty).
                 TimelineCameraLane(
@@ -344,6 +355,7 @@ fun Timeline(
                         viewport = displayViewport,
                         overviewScaleX = overviewScaleX,
                         overviewScaleY = overviewScaleY,
+                        unitSlotWidthPx = unitSlotWidthPx,
                         firstVisibleColumn = renderState.firstVisibleColumn,
                         lastVisibleColumn = renderState.lastVisibleColumn,
                         firstVisibleRow = renderState.firstVisibleRow,

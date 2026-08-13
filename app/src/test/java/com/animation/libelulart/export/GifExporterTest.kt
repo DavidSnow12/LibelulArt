@@ -107,6 +107,93 @@ class GifExporterTest {
         assertTrue(result.errorMessage?.contains("failure", ignoreCase = true) == true)
     }
 
+    @Test
+    fun export_cancelDoesNotWriteDestination() {
+        val destinationUri = gateway.createDocument(
+            context = context,
+            parentDocumentUri = gateway.rootTreeUri(),
+            mimeType = "image/gif",
+            displayName = "cancelled.gif"
+        )
+        val destFile = gateway.fileFor(destinationUri)
+        destFile.writeText("keep-me")
+
+        val frames = listOf(solidBitmap(0xFFFF0000.toInt()), solidBitmap(0xFF00FF00.toInt()))
+        try {
+            exporter.export(
+                request = ExportRequest(
+                    format = ExportFormat.GIF,
+                    projectName = "Test",
+                    sceneScope = ExportSceneScope.CURRENT_SCENE,
+                    backgroundMode = ExportBackgroundMode.TRANSPARENT,
+                    backgroundColor = DEFAULT_EXPORT_BACKGROUND_COLOR,
+                    videoCodecName = null,
+                    videoColorFormat = null,
+                    fps = 8,
+                    width = 4,
+                    height = 4,
+                    quality = ExportQualityPreset.MEDIUM,
+                    rangeStart = 0,
+                    rangeEnd = 1,
+                    destination = ExportDestination.Document(destinationUri),
+                    suggestedName = "cancelled.gif"
+                ),
+                provider = bitmapListAsFrameProvider(frames),
+                ownsFrames = false,
+                onProgress = { done, _ ->
+                    if (done >= 1) throw ExportCancelledException()
+                }
+            )
+            org.junit.Assert.fail("Expected ExportCancelledException")
+        } catch (_: ExportCancelledException) {
+        }
+
+        assertEquals("keep-me", destFile.readText())
+    }
+
+    @Test
+    fun export_fromProvider_recyclesOwnedFrames() {
+        val destinationUri = gateway.createDocument(
+            context = context,
+            parentDocumentUri = gateway.rootTreeUri(),
+            mimeType = "image/gif",
+            displayName = "stream.gif"
+        )
+        val frames = listOf(solidBitmap(0xFFFF0000.toInt()), solidBitmap(0xFF00FF00.toInt()))
+        var created = 0
+        val provider = object : ExportFrameProvider {
+            override val frameCount: Int = frames.size
+            override fun createFrame(index: Int): Bitmap {
+                created++
+                return frames[index]
+            }
+        }
+        val result = exporter.export(
+            request = ExportRequest(
+                format = ExportFormat.GIF,
+                projectName = "Test",
+                sceneScope = ExportSceneScope.CURRENT_SCENE,
+                backgroundMode = ExportBackgroundMode.SOLID_COLOR,
+                backgroundColor = DEFAULT_EXPORT_BACKGROUND_COLOR,
+                videoCodecName = null,
+                videoColorFormat = null,
+                fps = 8,
+                width = 4,
+                height = 4,
+                quality = ExportQualityPreset.LOW,
+                rangeStart = 0,
+                rangeEnd = 1,
+                destination = ExportDestination.Document(destinationUri),
+                suggestedName = "stream.gif"
+            ),
+            provider = provider,
+            ownsFrames = true
+        )
+        assertTrue(result.success)
+        assertEquals(2, created)
+        assertTrue(frames.all { it.isRecycled })
+    }
+
     private fun solidBitmap(color: Int): Bitmap {
         return Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).also { it.eraseColor(color) }
     }

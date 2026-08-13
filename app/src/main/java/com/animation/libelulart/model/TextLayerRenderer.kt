@@ -11,6 +11,9 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import java.io.File
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Pure, Side-effect-free renderer for [TextLayerContent] (Fase 17).
@@ -65,41 +68,72 @@ object TextLayerRenderer {
         else family
     }
 
+    /** Convert editor "sp" sizes to canvas pixels (density-aware when [context] is set). */
+    fun textSizePx(sizeSp: Float, context: Context? = null): Float {
+        val density = context?.resources?.displayMetrics?.scaledDensity?.takeIf { it > 0f } ?: 1f
+        return (sizeSp.coerceAtLeast(4f) * density).coerceIn(4f, 512f)
+    }
+
+    private fun buildTextPaint(
+        content: TextLayerContent,
+        typeface: Typeface,
+        context: Context? = null
+    ): TextPaint {
+        return TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = content.color
+            this.typeface = typeface
+            textSize = textSizePx(content.sizeSp, context)
+            isFakeBoldText = (content.fontStyle and Typeface.BOLD) != 0
+            isUnderlineText = false
+            isStrikeThruText = false
+        }
+    }
+
     /**
      * Measures the natural bounds (without bubble) of [content] at its current
      * size, returning [TextMetrics] used by [render] for the bubble wrapping.
      *
      * Uses [StaticLayout] so multi-line text with embedded newlines wraps the
-     * same way the final bake does.
+     * same way the final bake does. Width is the **intrinsic** text width
+     * (max line), not the layout max-width — otherwise every bake was 4096px
+     * wide and got stretched across the stage.
      */
     fun measureText(
         content: TextLayerContent,
         typeface: Typeface,
-        maxCanvasWidth: Int = 4096
+        maxCanvasWidth: Int = 4096,
+        context: Context? = null
     ): TextMetrics {
-        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = content.color
-            this.typeface = typeface
-            textSize = content.sizeSp
-            isFakeBoldText = (content.fontStyle and Typeface.BOLD) != 0
-            isUnderlineText = false
-            isStrikeThruText = false
-        }
-        val layout = StaticLayout.Builder.obtain(
-            content.text.ifEmpty { " " },
-            0,
-            content.text.ifEmpty { " " }.length,
-            textPaint,
-            maxCanvasWidth
-        )
+        val text = content.text.ifBlank { " " }
+        val textPaint = buildTextPaint(content, typeface, context)
+        // Prefer measureText / getDesiredWidth for intrinsic width. Never use
+        // StaticLayout.getWidth() — that returns the *max* wrap width (e.g. 4096).
+        val desired = max(
+            Layout.getDesiredWidth(text, textPaint),
+            textPaint.measureText(text.take(256))
+        ).coerceAtLeast(textPaint.textSize * 0.5f)
+        val wrapWidth = min(
+            ceil(desired).toInt().coerceAtLeast(1),
+            maxCanvasWidth.coerceAtLeast(1)
+        ).coerceAtLeast(1)
+        val layout = StaticLayout.Builder.obtain(text, 0, text.length, textPaint, wrapWidth)
             .setAlignment(layoutAlignmentFor(content.align))
-            .setLineSpacing(0f, 1f)
+            .setLineSpacing(0f, 1.05f)
             .setIncludePad(true)
             .build()
+        var maxLineW = 0f
+        for (i in 0 until layout.lineCount) {
+            maxLineW = max(maxLineW, layout.getLineMax(i))
+            maxLineW = max(maxLineW, layout.getLineWidth(i))
+        }
+        // Robolectric / some backends report 0 line metrics — fall back to desired.
+        if (maxLineW < 1f) maxLineW = desired
+        // Include a little slack so anti-alias fringes aren't clipped.
+        val height = layout.height.toFloat().coerceAtLeast(textPaint.textSize * 1.2f)
         return TextMetrics(
-            width = layout.width.toFloat(),
-            height = layout.height.toFloat(),
-            lineCount = layout.lineCount
+            width = ceil(maxLineW + 2f),
+            height = height,
+            lineCount = layout.lineCount.coerceAtLeast(1)
         )
     }
 
@@ -117,17 +151,34 @@ object TextLayerRenderer {
         projectDir: File? = null,
         maxCanvasWidth: Int = 4096
     ): Bitmap {
-        val textMetrics = measureText(content, typeface, maxCanvasWidth)
-        val pad = content.bubblePadding
-        val stroke = content.bubbleStrokeWidth
+        val text = content.text.ifBlank { " " }
+        // Measure in unscaled space; stretch is applied via canvas.scale so
+        // glyphs are re-rasterized at the final size (crisp deform).
+        val sx = content.scaleX.coerceIn(0.05f, 8f)
+        val sy = content.scaleY.coerceIn(0.05f, 8f)
+        val textMetrics = measureText(content, typeface, maxCanvasWidth, context)
+        val pad = content.bubblePadding.coerceAtLeast(0f)
+        val stroke = content.bubbleStrokeWidth.coerceAtLeast(0f)
         val textW = textMetrics.width.coerceAtLeast(1f)
         val textH = textMetrics.height.coerceAtLeast(1f)
         val bubbleW = textW + pad * 2f
         val bubbleH = textH + pad * 2f
-        val bitmapW = (bubbleW + stroke * 2f).toInt().coerceAtLeast(1)
-        val bitmapH = (bubbleH + stroke * 2f).toInt().coerceAtLeast(1)
-        val bitmap = Bitmap.createBitmap(bitmapW, bitmapH, Bitmap.Config.ARGB_8888)
+        // Speech/thought tails extend below the body — reserve vertical room.
+        val tailExtra = when (content.backgroundBubble) {
+            BubbleShape.SPEECH -> min(bubbleW * 0.28f, 48f) + stroke
+            BubbleShape.THOUGHT -> min(bubbleW, bubbleH) * 0.4f + stroke
+            BubbleShape.SHOUT -> min(bubbleW, bubbleH) * 0.08f
+            BubbleShape.NONE -> 0f
+        }
+        val localW = bubbleW + stroke * 2f
+        val localH = bubbleH + stroke * 2f + tailExtra
+        val maxSide = maxCanvasWidth.coerceAtLeast(1)
+        val bitmapW = ceil(localW * sx).toInt().coerceIn(1, maxSide)
+        val bitmapH = ceil(localH * sy).toInt().coerceIn(1, maxSide)
+        val bitmap = TiledLayerRaster.createArgbBitmap(bitmapW, bitmapH)
+            ?: return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
+        canvas.scale(sx, sy)
 
         val bubble = content.backgroundBubble
         val bubbleRect = RectF(stroke, stroke, stroke + bubbleW, stroke + bubbleH)
@@ -140,21 +191,16 @@ object TextLayerRenderer {
             )
         }
 
-        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = content.color
-            this.typeface = typeface
-            textSize = content.sizeSp
-            isFakeBoldText = (content.fontStyle and Typeface.BOLD) != 0
-        }
+        val textPaint = buildTextPaint(content, typeface, context)
         val layout = StaticLayout.Builder.obtain(
-            content.text.ifEmpty { " " },
+            text,
             0,
-            content.text.ifEmpty { " " }.length,
+            text.length,
             textPaint,
             textW.toInt().coerceAtLeast(1)
         )
             .setAlignment(layoutAlignmentFor(content.align))
-            .setLineSpacing(0f, 1f)
+            .setLineSpacing(0f, 1.05f)
             .setIncludePad(true)
             .build()
         canvas.save()

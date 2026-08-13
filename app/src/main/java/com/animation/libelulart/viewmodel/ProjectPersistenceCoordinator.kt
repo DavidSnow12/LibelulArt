@@ -44,7 +44,19 @@ class ProjectPersistenceCoordinator(
     var currentProjectId by mutableStateOf("")
         internal set
 
+    /**
+     * True only after [createNewProject] or [applyLoadedProject] in this
+     * process. Home may remember [currentProjectId] for highlighting
+     * without hydrating rasters — persist/exit must not write that empty
+     * in-memory model over the last official file.
+     */
+    var hasActiveEditorSession: Boolean = false
+        internal set
+
     var availableProjects by mutableStateOf<List<ProjectSummary>>(emptyList())
+        internal set
+
+    var isOpeningProject by mutableStateOf(false)
         internal set
 
     var packageExportFeedback by mutableStateOf<String?>(null)
@@ -86,8 +98,11 @@ class ProjectPersistenceCoordinator(
         incrementTimelineVersion()
         incrementContentVersion()
         currentProjectId = projectRepository.generateProjectId()
+        hasActiveEditorSession = true
         @Suppress("DEPRECATION") saveProjectNow()
+        projectRepository.setEditorSessionOpen(currentProjectId, true)
         getAutosaveCoordinator().markProjectDirty(currentProjectId)
+        getAutosaveCoordinator().clearPendingRestore()
         refreshProjectList()
     }
 
@@ -380,33 +395,40 @@ class ProjectPersistenceCoordinator(
     }
 
     fun loadProject(projectId: String): Boolean {
-        val loadedProject = projectRepository.loadProject(projectId) ?: return false
-        val applied = applyLoadedProject(projectId, loadedProject)
-        if (applied) {
-            getAutosaveCoordinator().checkForPendingRestore(projectId, loadedProject.name)
-        }
-        return applied
+        val loadedProject = resolveProjectForOpen(projectId) ?: return false
+        return applyLoadedProject(projectId, loadedProject)
     }
 
     fun loadProjectAsync(
         projectId: String,
         onCompleted: ((Boolean) -> Unit)? = null
     ) {
+        isOpeningProject = true
         coroutineScope.launch {
             val loadedProject = withContext(Dispatchers.IO) {
-                projectRepository.loadProject(projectId)
+                resolveProjectForOpen(projectId)
             }
             val ok = if (loadedProject != null) {
-                val applied = applyLoadedProject(projectId, loadedProject)
-                if (applied) {
-                    getAutosaveCoordinator().checkForPendingRestore(projectId, loadedProject.name)
-                }
-                applied
+                applyLoadedProject(projectId, loadedProject)
             } else {
                 false
             }
+            isOpeningProject = false
             onCompleted?.invoke(ok)
         }
+    }
+
+    /**
+     * Load the official file. A leftover crash autosave is offered via
+     * [AutosaveCoordinator.checkForPendingRestore] — never overwrite
+     * official until the user confirms Restore.
+     */
+    private fun resolveProjectForOpen(projectId: String): AnimationProject? {
+        projectRepository.loadProject(projectId)?.let { return it }
+        if (projectRepository.hasAutosaveBackup(projectId)) {
+            return projectRepository.loadProjectAutosave(projectId)
+        }
+        return null
     }
 
     fun applyLoadedProject(projectId: String, loadedProject: AnimationProject): Boolean {
@@ -417,6 +439,7 @@ class ProjectPersistenceCoordinator(
         setProject(loadedProject)
         getSceneCoordinator().ensureProjectScenesInitialized()
         currentProjectId = projectId
+        hasActiveEditorSession = true
         setCanvasWidth(loadedProject.canvasWidth)
         setCanvasHeight(loadedProject.canvasHeight)
         getBrushCoordinator().syncBrushFromProject(loadedProject)
@@ -424,13 +447,15 @@ class ProjectPersistenceCoordinator(
         incrementFrameVersion()
         incrementTimelineVersion()
         incrementContentVersion()
+        // Inspect the previous session lock before marking this one open.
+        getAutosaveCoordinator().checkForPendingRestore(projectId, loadedProject.name)
         projectRepository.setLastOpenedProjectId(projectId)
-        refreshProjectList()
-        getAutosaveCoordinator().markProjectDirty(projectId)
+        projectRepository.setEditorSessionOpen(projectId, true)
         return true
     }
 
     fun persistProjectSnapshot(projectToSave: AnimationProject): Boolean {
+        if (!hasActiveEditorSession) return false
         if (currentProjectId.isBlank()) {
             currentProjectId = projectRepository.generateProjectId()
         }

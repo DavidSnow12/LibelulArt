@@ -138,16 +138,18 @@ internal enum class TimelinePinchAxis {
 
 /** 2-finger session: tracks span for multiplicative pinch (Dreams-like). */
 internal data class TimelineTwoFingerNavSession(
-    val initialScaleX: Float,
-    val initialScaleY: Float,
-    val initialScrollX: Float,
-    val initialScrollY: Float,
-    val initialSpan: Float,
-    val initialHorizontalSpan: Float,
-    val initialVerticalSpan: Float,
-    val initialSlotWidthPx: Float,
-    val initialRowHeightPx: Float,
-    val initialRowSpacingPx: Float,
+    var initialScaleX: Float,
+    var initialScaleY: Float,
+    var initialScrollX: Float,
+    var initialScrollY: Float,
+    var initialSpan: Float,
+    var initialHorizontalSpan: Float,
+    var initialVerticalSpan: Float,
+    var initialSlotWidthPx: Float,
+    var initialRowHeightPx: Float,
+    var initialRowSpacingPx: Float,
+    var initialFocusX: Float,
+    var initialFocusY: Float,
     var lockedToPinch: Boolean = false,
     var axis: TimelinePinchAxis = TimelinePinchAxis.BOTH
 )
@@ -163,6 +165,7 @@ internal fun rememberTimelineNavigationModifier(
     gestureViewportHeightPx: Float,
     trackViewportHeightPx: Float,
     slotWidthPx: Float,
+    unitSlotWidthPx: Float,
     rowHeightPx: Float,
     rowSpacingPx: Float,
     totalColumns: Int,
@@ -184,6 +187,7 @@ internal fun rememberTimelineNavigationModifier(
     val currentGestureViewportHeightPx by rememberUpdatedState(gestureViewportHeightPx)
     val currentTrackViewportHeightPx by rememberUpdatedState(trackViewportHeightPx)
     val currentSlotWidthPx by rememberUpdatedState(slotWidthPx)
+    val currentUnitSlotWidthPx by rememberUpdatedState(unitSlotWidthPx)
     val currentRowHeightPx by rememberUpdatedState(rowHeightPx)
     val currentRowSpacingPx by rememberUpdatedState(rowSpacingPx)
     val currentTotalColumns by rememberUpdatedState(totalColumns)
@@ -264,11 +268,14 @@ internal fun rememberTimelineNavigationModifier(
                         val span = averageDistanceToCentroid(activePointers.values)
                         val currentSpanH = calculateHorizontalSpan(activePointers.values)
                         val currentSpanV = calculateVerticalSpan(activePointers.values)
+                        val liveFocusY = mapGestureViewportYToTrackViewport(
+                            gestureViewportY = centroid.y,
+                            gestureViewportHeightPx = currentGestureViewportHeightPx,
+                            trackViewportHeightPx = currentTrackViewportHeightPx
+                        )
                         val session = twoFingerSession ?: TimelineTwoFingerNavSession(
                             initialScaleX = gestureScaleX,
                             initialScaleY = gestureScaleY,
-                            // Freeze scroll at pinch start so focus stays under the fingers
-                            // even as gestureViewport.scrollX is rewritten each frame.
                             initialScrollX = gestureViewport.scrollX,
                             initialScrollY = gestureViewport.scrollY,
                             initialSpan = span.coerceAtLeast(1f),
@@ -276,7 +283,9 @@ internal fun rememberTimelineNavigationModifier(
                             initialVerticalSpan = currentSpanV.coerceAtLeast(1f),
                             initialSlotWidthPx = currentSlotWidthPx,
                             initialRowHeightPx = currentRowHeightPx,
-                            initialRowSpacingPx = currentRowSpacingPx
+                            initialRowSpacingPx = currentRowSpacingPx,
+                            initialFocusX = centroid.x,
+                            initialFocusY = liveFocusY
                         ).also { twoFingerSession = it }
 
                         // Lock to pinch once span ratio moves past threshold (Dreams-like).
@@ -284,6 +293,20 @@ internal fun rememberTimelineNavigationModifier(
                             val ratio = span / session.initialSpan
                             if (abs(ratio - 1f) >= TIMELINE_PINCH_ZOOM_LOCK_THRESHOLD) {
                                 session.lockedToPinch = true
+                                // Re-anchor at lock time so a prior two-finger pan
+                                // does not steal the content under the fingers.
+                                session.initialScaleX = gestureScaleX
+                                session.initialScaleY = gestureScaleY
+                                session.initialScrollX = gestureViewport.scrollX
+                                session.initialScrollY = gestureViewport.scrollY
+                                session.initialSpan = span.coerceAtLeast(1f)
+                                session.initialHorizontalSpan = currentSpanH.coerceAtLeast(1f)
+                                session.initialVerticalSpan = currentSpanV.coerceAtLeast(1f)
+                                session.initialSlotWidthPx = currentSlotWidthPx
+                                session.initialRowHeightPx = currentRowHeightPx
+                                session.initialRowSpacingPx = currentRowSpacingPx
+                                session.initialFocusX = centroid.x
+                                session.initialFocusY = liveFocusY
                                 // Resolve the dominant gesture axis (Callipeg-like):
                                 // a near-horizontal pinch (wide / tall >= 1.6)
                                 // scales X-only; a near-vertical one scales Y;
@@ -326,38 +349,43 @@ internal fun rememberTimelineNavigationModifier(
                                 .coerceIn(TIMELINE_MIN_OVERVIEW_SCALE_X, TIMELINE_MAX_OVERVIEW_SCALE_X)
                             val requestedScaleY = (session.initialScaleY * yRatio)
                                 .coerceIn(TIMELINE_MIN_OVERVIEW_SCALE_Y, TIMELINE_MAX_OVERVIEW_SCALE_Y)
-                            val focusX = centroid.x.coerceIn(0f, currentViewportWidthPx)
-                            val focusY = mapGestureViewportYToTrackViewport(
-                                gestureViewportY = centroid.y,
-                                gestureViewportHeightPx = currentGestureViewportHeightPx,
-                                trackViewportHeightPx = currentTrackViewportHeightPx
-                            )
-                            // Always anchor from the scroll captured at gesture start +
-                            // the live centroid so the content under the fingers stays put.
+                            val liveFocusX = centroid.x.coerceIn(0f, currentViewportWidthPx)
+                            val renderedNewSlotWidthPx = if (currentUnitSlotWidthPx > 0f) {
+                                TimelineZoomLimits.clampSlotWidthPx(
+                                    currentUnitSlotWidthPx * requestedScaleX
+                                )
+                            } else {
+                                null
+                            }
+                            // Anchor the content that was under the fingers at pinch
+                            // lock; follow the live centroid so a drifting pinch pans.
                             val horizontalResult = TimelineLayoutEngine.scaleHorizontallyAroundViewportFocus(
                                 currentScale = session.initialScaleX,
                                 requestedScale = requestedScaleX,
                                 scrollX = session.initialScrollX,
-                                focusViewportX = focusX,
+                                focusViewportX = session.initialFocusX,
                                 viewportWidthPx = currentViewportWidthPx,
                                 paddingPx = currentPaddingPx,
                                 currentSlotWidthPx = session.initialSlotWidthPx,
                                 totalColumns = currentTotalColumns,
                                 minScale = TIMELINE_MIN_OVERVIEW_SCALE_X,
-                                maxScale = TIMELINE_MAX_OVERVIEW_SCALE_X
+                                maxScale = TIMELINE_MAX_OVERVIEW_SCALE_X,
+                                liveFocusViewportX = liveFocusX,
+                                renderedNewSlotWidthPx = renderedNewSlotWidthPx
                             )
                             val verticalResult = TimelineLayoutEngine.scaleVerticallyAroundViewportFocus(
                                 currentScale = session.initialScaleY,
                                 requestedScale = requestedScaleY,
                                 scrollY = session.initialScrollY,
-                                focusViewportY = focusY,
+                                focusViewportY = session.initialFocusY,
                                 viewportHeightPx = currentTrackViewportHeightPx,
                                 paddingPx = currentPaddingPx,
                                 currentRowHeightPx = session.initialRowHeightPx,
                                 currentRowSpacingPx = session.initialRowSpacingPx,
                                 totalRows = currentTotalRows,
                                 minScale = TIMELINE_MIN_OVERVIEW_SCALE_Y,
-                                maxScale = TIMELINE_MAX_OVERVIEW_SCALE_Y
+                                maxScale = TIMELINE_MAX_OVERVIEW_SCALE_Y,
+                                liveFocusViewportY = liveFocusY
                             )
                             val updatedViewport = TimelineLayoutEngine.clampViewport(
                                 viewport = gestureViewport.copy(
@@ -460,24 +488,39 @@ internal fun rememberTimelineNavigationModifier(
                         val requestedScaleY = (session.initialScaleY + verticalScaleDelta)
                             .coerceIn(TIMELINE_MIN_OVERVIEW_SCALE_Y, TIMELINE_MAX_OVERVIEW_SCALE_Y)
 
+                        val liveFocusX = centroid.x.coerceIn(0f, currentViewportWidthPx)
+                        val liveFocusY = mapGestureViewportYToTrackViewport(
+                            gestureViewportY = centroid.y,
+                            gestureViewportHeightPx = currentGestureViewportHeightPx,
+                            trackViewportHeightPx = currentTrackViewportHeightPx
+                        )
+                        val renderedNewSlotWidthPx = if (currentUnitSlotWidthPx > 0f) {
+                            TimelineZoomLimits.clampSlotWidthPx(
+                                currentUnitSlotWidthPx * requestedScaleX
+                            )
+                        } else {
+                            null
+                        }
                         val horizontalResult = TimelineLayoutEngine.scaleHorizontallyAroundViewportFocus(
                             currentScale = session.initialScaleX,
                             requestedScale = requestedScaleX,
                             scrollX = session.initialViewport.scrollX,
-                            focusViewportX = centroid.x.coerceIn(0f, currentViewportWidthPx),
+                            focusViewportX = session.initialCentroid.x.coerceIn(0f, currentViewportWidthPx),
                             viewportWidthPx = currentViewportWidthPx,
                             paddingPx = currentPaddingPx,
                             currentSlotWidthPx = session.initialSlotWidthPx,
                             totalColumns = currentTotalColumns,
                             minScale = TIMELINE_MIN_OVERVIEW_SCALE_X,
-                            maxScale = TIMELINE_MAX_OVERVIEW_SCALE_X
+                            maxScale = TIMELINE_MAX_OVERVIEW_SCALE_X,
+                            liveFocusViewportX = liveFocusX,
+                            renderedNewSlotWidthPx = renderedNewSlotWidthPx
                         )
                         val verticalResult = TimelineLayoutEngine.scaleVerticallyAroundViewportFocus(
                             currentScale = session.initialScaleY,
                             requestedScale = requestedScaleY,
                             scrollY = session.initialViewport.scrollY,
                             focusViewportY = mapGestureViewportYToTrackViewport(
-                                gestureViewportY = centroid.y,
+                                gestureViewportY = session.initialCentroid.y,
                                 gestureViewportHeightPx = currentGestureViewportHeightPx,
                                 trackViewportHeightPx = currentTrackViewportHeightPx
                             ),
@@ -487,7 +530,8 @@ internal fun rememberTimelineNavigationModifier(
                             currentRowSpacingPx = session.initialRowSpacingPx,
                             totalRows = currentTotalRows,
                             minScale = TIMELINE_MIN_OVERVIEW_SCALE_Y,
-                            maxScale = TIMELINE_MAX_OVERVIEW_SCALE_Y
+                            maxScale = TIMELINE_MAX_OVERVIEW_SCALE_Y,
+                            liveFocusViewportY = liveFocusY
                         )
                         val updatedViewport = TimelineLayoutEngine.clampViewport(
                             viewport = gestureViewport.copy(

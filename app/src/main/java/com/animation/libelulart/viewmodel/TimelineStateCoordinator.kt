@@ -371,6 +371,7 @@ internal class TimelineStateCoordinator(
     fun updatePlayheadScrub(slot: Float) {
         val clampedSlot = slot.coerceIn(0f, (getFrameCount() - 1).coerceAtLeast(0).toFloat())
         val previousSession = timelineScrubSession
+        if (previousSession != null && previousSession.scrubSlot == clampedSlot) return
         timelineScrubSession = TimelineScrubSession(
             scrubSlot = clampedSlot,
             playheadDragAnchorPx = previousSession?.playheadDragAnchorPx ?: 0f,

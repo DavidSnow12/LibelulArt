@@ -12,6 +12,7 @@ internal val MARKER_LANE_HEIGHT = 16.dp
 internal val CAMERA_LANE_HEIGHT = 18.dp
 /** Sprint2 T-23: collapsed camera lane when empty (invite / always visible). */
 internal val CAMERA_LANE_COLLAPSED_HEIGHT = 5.dp
+/** Unused header strip. Waveform lives on the imported audio block. */
 internal val AUDIO_LANE_HEIGHT = 0.dp
 /** Sprint2 T-25: minimum range-handle touch target (Material / a11y). */
 internal val TIMELINE_MIN_TOUCH_TARGET = 44.dp
@@ -44,8 +45,15 @@ internal val TIMELINE_GRID_PADDING = 6.dp
 internal val TIMELINE_VERTICAL_SPACING = 4.dp
 /** Empty-surface long-press → Camera/Audio menu. Faster than system default. */
 internal const val TIMELINE_ADD_TRACK_LONG_PRESS_MS = 320L
+/**
+ * Hold still on a block this long to start moving the block.
+ * A quicker swipe pans the timeline instead (1-finger navigation).
+ */
+internal const val TIMELINE_BLOCK_DRAG_LONG_PRESS_MS = 300L
 /** Finger can drift this far (px) without cancelling the long-press. */
 internal const val TIMELINE_LONG_PRESS_SLOP_PX = 22f
+/** Empty marker-lane tap: ignore if the finger slid this far. */
+internal const val MARKER_PLACE_TAP_SLOP_PX = 16f
 internal val FPS_PRESETS = listOf(8, 12, 24, 30)
 internal val TIMELINE_BUTTON_SIZE = 40.dp
 internal val PLAYHEAD_HIT_WIDTH = 32.dp
@@ -74,11 +82,28 @@ internal const val TIMELINE_MIN_OVERVIEW_SCALE_Y = 0.25f
 internal const val TIMELINE_MAX_OVERVIEW_SCALE_Y = 4.0f
 internal const val TIMELINE_PAN_X_STEP_DEADZONE_PX = 0f
 internal const val TIMELINE_PAN_Y_STEP_DEADZONE_PX = 0f
-internal const val TIMELINE_ONE_FINGER_PAN_START_THRESHOLD_PX = 2.5f
+/** How far a finger must move before 1-finger pan engages (snappy but not accidental). */
+internal const val TIMELINE_ONE_FINGER_PAN_START_THRESHOLD_PX = 4f
 internal const val TIMELINE_SCROLL_X_SMOOTHING = 1f
 internal const val TIMELINE_SCROLL_Y_SMOOTHING = 1f
 internal const val TIMELINE_PINCH_ZOOM_LOCK_THRESHOLD = 0.015f
 internal const val TIMELINE_BLOCK_DRAG_SLOP_PX = 6f
+
+/** Window Y of a pointer from the handle's window top + local Y. */
+internal fun timelineFingerWindowY(handleWindowTop: Float, localY: Float): Float =
+    handleWindowTop + localY
+
+/**
+ * Height delta so the timeline top follows the finger. Finger moving up
+ * (smaller window Y) increases height. Independent of the handle moving.
+ */
+internal fun timelineHeightDeltaFromFingerWindow(
+    previousFingerWindowY: Float,
+    currentFingerWindowY: Float
+): Float = previousFingerWindowY - currentFingerWindowY
+
+internal fun coerceTimelineHeightPx(heightPx: Float, minPx: Float, maxPx: Float): Float =
+    heightPx.coerceIn(minPx, maxPx)
 
 /**
  * Sprint2 T-12: single source of truth for horizontal slot-width zoom clamps.

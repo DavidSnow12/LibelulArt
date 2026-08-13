@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
                     AnimationScreen(
                         viewModel = viewModel,
                         onHomeClick = {
+                            viewModel.stopPlayback()
                             viewModel.exitProjectCleanlyAsync()
                             showHome = true
                         },
@@ -69,5 +70,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.stopPlayback()
+        viewModel.persistForBackground()
     }
 }

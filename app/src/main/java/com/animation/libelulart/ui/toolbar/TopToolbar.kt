@@ -127,6 +127,15 @@ private val TOOLBAR_TITLE_WIDTH = 280.dp
 private val TOOLBAR_STATUS_HEIGHT = 18.dp
 private val TOOLBAR_SCENE_TEXT_MAX_WIDTH = 210.dp
 
+internal enum class BrushLibraryPaneMode {
+    /** Phone / short landscape: one pane at a time (library or tuning). */
+    STACKED,
+    /** Mid tablets: library + inspector side by side. */
+    SPLIT,
+    /** Large tablets: wider inspector and rail. */
+    WIDE
+}
+
 internal data class BrushLibraryLayoutSpec(
     val dropdownWidth: androidx.compose.ui.unit.Dp,
     val dropdownMaxHeight: androidx.compose.ui.unit.Dp,
@@ -134,8 +143,12 @@ internal data class BrushLibraryLayoutSpec(
     val contentMinHeight: androidx.compose.ui.unit.Dp,
     val railWidth: androidx.compose.ui.unit.Dp,
     val tuningPanelWidth: androidx.compose.ui.unit.Dp,
-    val contentGap: androidx.compose.ui.unit.Dp
-)
+    val contentGap: androidx.compose.ui.unit.Dp,
+    val paneMode: BrushLibraryPaneMode,
+    val cornerRadius: androidx.compose.ui.unit.Dp
+) {
+    val isCompact: Boolean get() = paneMode == BrushLibraryPaneMode.STACKED
+}
 
 internal fun brushLibraryLayoutSpec(
     screenWidthDp: Int,
@@ -143,43 +156,50 @@ internal fun brushLibraryLayoutSpec(
 ): BrushLibraryLayoutSpec {
     val widthDp = screenWidthDp.dp
     val heightDp = screenHeightDp.dp
+    val maxHeight = (heightDp - 56.dp).coerceAtLeast(220.dp)
     return when {
-        screenWidthDp >= 1400 -> {
-            val dropdownWidth = (widthDp * 0.42f).coerceIn(640.dp, 700.dp)
+        screenWidthDp < 840 || screenHeightDp < 460 -> {
+            val dropdownWidth = (widthDp - 16.dp).coerceIn(300.dp, 760.dp)
             BrushLibraryLayoutSpec(
                 dropdownWidth = dropdownWidth,
-                dropdownMaxHeight = (heightDp * 0.62f).coerceIn(520.dp, 560.dp),
-                menuOffsetX = (dropdownWidth * -0.34f).coerceIn((-340).dp, (-250).dp),
-                contentMinHeight = 280.dp,
-                railWidth = 108.dp,
-                tuningPanelWidth = 176.dp,
-                contentGap = 6.dp
+                dropdownMaxHeight = (heightDp * 0.88f).coerceAtMost(maxHeight),
+                menuOffsetX = (-dropdownWidth * 0.26f).coerceIn((-200).dp, (-36).dp),
+                contentMinHeight = 168.dp,
+                railWidth = 0.dp,
+                tuningPanelWidth = dropdownWidth,
+                contentGap = 8.dp,
+                paneMode = BrushLibraryPaneMode.STACKED,
+                cornerRadius = 16.dp
             )
         }
 
-        screenWidthDp >= 1000 -> {
-            val dropdownWidth = (widthDp * 0.56f).coerceIn(600.dp, 660.dp)
+        screenWidthDp < 1200 -> {
+            val dropdownWidth = (widthDp * 0.84f).coerceIn(640.dp, 980.dp)
             BrushLibraryLayoutSpec(
                 dropdownWidth = dropdownWidth,
-                dropdownMaxHeight = (heightDp * 0.68f).coerceIn(480.dp, 520.dp),
-                menuOffsetX = (dropdownWidth * -0.3f).coerceIn((-280).dp, (-190).dp),
+                dropdownMaxHeight = (heightDp * 0.82f).coerceAtMost(maxHeight),
+                menuOffsetX = (-dropdownWidth * 0.32f).coerceIn((-300).dp, (-140).dp),
                 contentMinHeight = 260.dp,
-                railWidth = 104.dp,
-                tuningPanelWidth = 170.dp,
-                contentGap = 6.dp
+                railWidth = 112.dp,
+                tuningPanelWidth = 292.dp,
+                contentGap = 8.dp,
+                paneMode = BrushLibraryPaneMode.SPLIT,
+                cornerRadius = 16.dp
             )
         }
 
         else -> {
-            val dropdownWidth = (widthDp - 24.dp).coerceIn(320.dp, 560.dp)
+            val dropdownWidth = (widthDp * 0.78f).coerceIn(860.dp, 1180.dp)
             BrushLibraryLayoutSpec(
                 dropdownWidth = dropdownWidth,
-                dropdownMaxHeight = (heightDp * 0.74f).coerceIn(420.dp, 520.dp),
-                menuOffsetX = (dropdownWidth * -0.22f).coerceIn((-160).dp, (-92).dp),
-                contentMinHeight = 220.dp,
-                railWidth = 104.dp,
-                tuningPanelWidth = 158.dp,
-                contentGap = 6.dp
+                dropdownMaxHeight = (heightDp * 0.80f).coerceAtMost(maxHeight),
+                menuOffsetX = (-dropdownWidth * 0.34f).coerceIn((-380).dp, (-200).dp),
+                contentMinHeight = 300.dp,
+                railWidth = 120.dp,
+                tuningPanelWidth = 312.dp,
+                contentGap = 10.dp,
+                paneMode = BrushLibraryPaneMode.WIDE,
+                cornerRadius = 18.dp
             )
         }
     }
@@ -618,20 +638,6 @@ fun TopToolbar(
                 }
             )
 
-            // Sprint5 D-14: Smudge
-            ToolButton(
-                emoji = "≈",
-                isActive = viewModel.currentTool == DrawingTool.SMUDGE,
-                accessibilityLabel = "Smudge",
-                shortcutHint = "S",
-                testTag = UiTestTags.TOOLBAR_SMUDGE,
-                onClick = {
-                    closeProPanels()
-                    viewModel.selectTool(DrawingTool.SMUDGE)
-                }
-            )
-
-            // D-22: re-edit last vector stroke
             if (viewModel.lastVectorStroke != null) {
                 ToolButton(
                     emoji = "↺",
@@ -658,13 +664,24 @@ fun TopToolbar(
                 }
             )
 
-            // Sprint5 D-17: Magic Wand
             ToolButton(
-                emoji = "✧",
+                emoji = "≋",
+                isActive = viewModel.currentTool == DrawingTool.SMUDGE,
+                accessibilityLabel = "Smudge",
+                shortcutHint = "S",
+                testTag = UiTestTags.TOOLBAR_SMUDGE_TOOL,
+                onClick = {
+                    closeProPanels()
+                    viewModel.selectTool(DrawingTool.SMUDGE)
+                }
+            )
+
+            ToolButton(
+                emoji = "✳",
                 isActive = viewModel.currentTool == DrawingTool.MAGIC_WAND,
                 accessibilityLabel = "Magic Wand",
                 shortcutHint = "W",
-                testTag = UiTestTags.TOOLBAR_MAGIC_WAND,
+                testTag = UiTestTags.TOOLBAR_MAGIC_WAND_TOOL,
                 onClick = {
                     closeProPanels()
                     viewModel.selectTool(DrawingTool.MAGIC_WAND)
@@ -731,7 +748,7 @@ fun TopToolbar(
                         )
                         Text(
                             text = if (viewModel.referenceImagePath != null) {
-                                "Listo para calcar · no se exporta"
+                                "Capa Referencia · no se exporta"
                             } else {
                                 "Importa una foto o sketch de guía"
                             },
@@ -760,9 +777,59 @@ fun TopToolbar(
                                 onClick = viewModel::clearReferenceImage,
                                 enabled = viewModel.referenceImagePath != null
                             ) {
-                                Text("Quitar", color = TextSecondary, fontSize = 11.sp)
+                                Text("Eliminar", color = TextSecondary, fontSize = 11.sp)
                             }
                         }
+                        Text("Modo de visualización", color = TextSecondary, fontSize = 10.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val floatOn = viewModel.referenceDisplayMode ==
+                                com.animation.libelulart.model.ReferenceDisplayMode.FLOATING
+                            val canvasOn = viewModel.referenceDisplayMode ==
+                                com.animation.libelulart.model.ReferenceDisplayMode.CANVAS
+                            TextButton(
+                                onClick = {
+                                    viewModel.updateReferenceDisplayMode(
+                                        com.animation.libelulart.model.ReferenceDisplayMode.FLOATING
+                                    )
+                                },
+                                enabled = viewModel.referenceImagePath != null,
+                                modifier = Modifier.testTag(UiTestTags.TOOLBAR_REFERENCE_MODE_FLOAT)
+                            ) {
+                                Text(
+                                    "Ventana",
+                                    color = if (floatOn) AccentPink else TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (floatOn) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    viewModel.updateReferenceDisplayMode(
+                                        com.animation.libelulart.model.ReferenceDisplayMode.CANVAS
+                                    )
+                                },
+                                enabled = viewModel.referenceImagePath != null,
+                                modifier = Modifier.testTag(UiTestTags.TOOLBAR_REFERENCE_MODE_CANVAS)
+                            ) {
+                                Text(
+                                    "Lienzo",
+                                    color = if (canvasOn) AccentPink else TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (canvasOn) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (viewModel.referenceDisplayMode ==
+                                com.animation.libelulart.model.ReferenceDisplayMode.FLOATING
+                            ) {
+                                "Ventana: arrastra barra · pellizca zoom · esquina redimensiona"
+                            } else {
+                                "Lienzo: selecciona «Referencia» en capas · arrastra / pellizca"
+                            },
+                            color = TextSecondary,
+                            fontSize = 9.sp
+                        )
                         Text(
                             text = "Opacidad ${(viewModel.referenceImageOpacity * 100f).toInt()}%",
                             color = TextSecondary,
@@ -786,7 +853,9 @@ fun TopToolbar(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable(
-                                    enabled = viewModel.referenceImagePath != null
+                                    enabled = viewModel.referenceImagePath != null &&
+                                        viewModel.referenceDisplayMode ==
+                                        com.animation.libelulart.model.ReferenceDisplayMode.CANVAS
                                 ) {
                                     viewModel.updateReferenceImageOnTop(!viewModel.referenceImageOnTop)
                                 }
@@ -794,7 +863,7 @@ fun TopToolbar(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Encima del dibujo", color = TextPrimary, fontSize = 11.sp)
+                            Text("Encima del dibujo (lienzo)", color = TextPrimary, fontSize = 11.sp)
                             Text(
                                 text = if (viewModel.referenceImageOnTop) "Sí" else "No (calcar)",
                                 color = if (viewModel.referenceImageOnTop) AccentPink else TextSecondary,

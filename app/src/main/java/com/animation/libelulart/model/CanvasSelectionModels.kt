@@ -47,5 +47,9 @@ data class SelectionNumericTransform(
     /** Uniform-ish scale vs original local width (1 = 100%). */
     val scalePercent: Float,
     /** Rotation in degrees (from selection matrix). */
-    val rotationDeg: Float
+    val rotationDeg: Float,
+    /** Independent X scale vs original local size (100 = no change). */
+    val scaleXPercent: Float = scalePercent,
+    /** Independent Y scale vs original local size (100 = no change). */
+    val scaleYPercent: Float = scalePercent
 )

@@ -565,7 +565,9 @@ object TimelineLayoutEngine {
         currentSlotWidthPx: Float,
         totalColumns: Int,
         minScale: Float = 0.22f,
-        maxScale: Float = 1f
+        maxScale: Float = 1f,
+        liveFocusViewportX: Float = focusViewportX,
+        renderedNewSlotWidthPx: Float? = null
     ): TimelineAnchoredHorizontalScaleResult {
         val clampedScale = requestedScale.coerceIn(minScale, maxScale)
         if (currentScale <= 0f || currentSlotWidthPx <= 0f) {
@@ -578,21 +580,14 @@ object TimelineLayoutEngine {
         }
 
         val scaleFactor = clampedScale / currentScale
-        val newSlotWidthPx = currentSlotWidthPx * scaleFactor
-        val focusSlot = slotFromViewportX(
-            scrollX = scrollX,
-            viewportX = focusViewportX,
-            paddingPx = paddingPx,
-            slotWidthPx = currentSlotWidthPx
-        )
+        val newSlotWidthPx = (renderedNewSlotWidthPx ?: (currentSlotWidthPx * scaleFactor))
+            .coerceAtLeast(0.0001f)
+        val visualFactor = newSlotWidthPx / currentSlotWidthPx
+        val focusContentX = scrollX + focusViewportX
+        val newFocusContentX = paddingPx + ((focusContentX - paddingPx) * visualFactor)
         val newContentWidthPx = (paddingPx * 2f) + (newSlotWidthPx * totalColumns.coerceAtLeast(0))
         val maxScrollX = max(0f, newContentWidthPx - viewportWidthPx)
-        val newScrollX = scrollXForSlotAtViewportX(
-            slot = focusSlot,
-            viewportX = focusViewportX,
-            paddingPx = paddingPx,
-            slotWidthPx = newSlotWidthPx
-        ).coerceIn(0f, maxScrollX)
+        val newScrollX = (newFocusContentX - liveFocusViewportX).coerceIn(0f, maxScrollX)
 
         return TimelineAnchoredHorizontalScaleResult(
             scale = clampedScale,
@@ -612,7 +607,8 @@ object TimelineLayoutEngine {
         currentRowSpacingPx: Float,
         totalRows: Int,
         minScale: Float = 0.35f,
-        maxScale: Float = 1f
+        maxScale: Float = 1f,
+        liveFocusViewportY: Float = focusViewportY
     ): TimelineAnchoredVerticalScaleResult {
         val clampedScale = requestedScale.coerceIn(minScale, maxScale)
         if (currentScale <= 0f) {
@@ -636,7 +632,7 @@ object TimelineLayoutEngine {
             (newRowHeightPx * totalRows.coerceAtLeast(0)) +
             (newRowSpacingPx * (totalRows - 1).coerceAtLeast(0))
         val maxScrollY = max(0f, newContentHeightPx - viewportHeightPx)
-        val newScrollY = (newFocusContentY - focusViewportY).coerceIn(0f, maxScrollY)
+        val newScrollY = (newFocusContentY - liveFocusViewportY).coerceIn(0f, maxScrollY)
 
         return TimelineAnchoredVerticalScaleResult(
             scale = clampedScale,

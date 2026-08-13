@@ -74,6 +74,7 @@ internal fun BrushTextureThumbnail(
     thumbnailPath: String?,
     isSelected: Boolean,
     previewKind: BrushPreviewKind = BrushPreviewKind.LIBRARY_TEXTURE,
+    thumbnailHeight: androidx.compose.ui.unit.Dp = 28.dp,
     modifier: Modifier = Modifier
 ) {
     val cachedImage = rememberBrushPresetThumbnail(thumbnailPath)
@@ -88,7 +89,7 @@ internal fun BrushTextureThumbnail(
     val accent = browserCategoryAccent(entry.browserCategory())
     Box(
         modifier = modifier
-            .height(if (isSelected) 56.dp else 44.dp)
+            .height(thumbnailHeight)
             .clip(RoundedCornerShape(12.dp))
             .background(Color(0xFF232427))
             .border(1.dp, if (isSelected) AccentPink.copy(alpha = 0.45f) else accent.copy(alpha = 0.24f), RoundedCornerShape(12.dp))

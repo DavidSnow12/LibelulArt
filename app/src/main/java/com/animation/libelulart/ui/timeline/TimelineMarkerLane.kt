@@ -128,29 +128,27 @@ internal fun TimelineMarkerLane(
             }
         }
 
-        // Tap empty slot → add marker
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .zIndex(0f)
-                .pointerInput(slotWidthPx, paddingPx, effectiveScrollX, markersBySlot) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val up = waitForUpOrCancellation()
-                        if (up != null) {
+        if (viewModel.isMarkerPlacementMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(0f)
+                    .pointerInput(slotWidthPx, paddingPx, effectiveScrollX, markersBySlot) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            val start = down.position
+                            val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                            if ((up.position - start).getDistance() > MARKER_PLACE_TAP_SLOP_PX) {
+                                return@awaitEachGesture
+                            }
                             val tapContentX = effectiveScrollX + up.position.x
                             val slot = ((tapContentX - paddingPx) / slotWidthPx).toInt()
                                 .coerceAtLeast(0)
-                            if (markersBySlot[slot] == null) {
-                                viewModel.addMarker(
-                                    timeSlot = slot,
-                                    name = "Marcador ${slot + 1}"
-                                )
-                            }
+                            viewModel.tryPlaceMarkerAtSlot(slot)
                         }
                     }
-                }
-        )
+            )
+        }
     }
 
     editingMarker?.let { marker ->

@@ -10,6 +10,8 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Handler
+import android.os.HandlerThread
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -222,6 +224,7 @@ class AudioCoordinator(
                 scheduleAutosave()
                 ensurePlayerFor(clip, projectId)
                 decodePeaksAsync(clipId, destFile)
+                ensurePcmForClip(clip, projectId)
                 importFeedback = "Audio importado: ${clip.name}"
             } catch (e: Exception) {
                 importFeedback = "Error al importar audio: ${e.message}"
@@ -349,10 +352,10 @@ class AudioCoordinator(
      * stretched) [durationMs] reflect the new geometric state — and the
      * next playback scrub starts from the right place.
      *
-     * The clip's [durationMs] is only grown when stretched beyond its
-     * natural length AND [AudioClip.loop] is true (tiling). Otherwise the
-     * clip's natural duration is preserved and excess slot length yields
-     * trailing silence in playback/export.
+     * The clip's [durationMs] is grown when stretched beyond its natural
+     * length AND [AudioClip.loop] is true (tiling). Shrinking the block
+     * trims [durationMs] so playback/export stop with the visual clip.
+     * Expanding without loop keeps the previous duration (trailing silence).
      */
     fun syncAudioClipFromBlock(
         audioClipId: Long,
@@ -364,14 +367,34 @@ class AudioCoordinator(
         if (index < 0) return
         val clip = scene.audioClips[index]
         val fps = max(1, getProjectFps())
-        val naturalSlots = ((clip.durationMs * fps) / 1000L).toInt().coerceAtLeast(1)
-        val updated = if (clip.loop && durationSlots > naturalSlots) {
-            clip.copy(
-                startSlot = startSlot,
-                durationMs = (durationSlots.toLong() * 1000L) / fps
-            )
+        val currentSlots = ((clip.durationMs * fps) / 1000L).toInt().coerceAtLeast(1)
+        val slotDurationMs = (durationSlots.toLong() * 1000L) / fps
+        val startDelta = startSlot - clip.startSlot
+        val leftEdgeResize =
+            (startDelta > 0 && durationSlots < currentSlots) ||
+                (startDelta < 0 && durationSlots > currentSlots)
+        val nextOffsetMs = if (leftEdgeResize) {
+            (clip.startOffsetMs + (startDelta.toLong() * 1000L) / fps).coerceAtLeast(0L)
         } else {
-            clip.copy(startSlot = startSlot)
+            clip.startOffsetMs
+        }
+        val updated = when {
+            clip.loop && durationSlots > currentSlots -> clip.copy(
+                startSlot = startSlot,
+                startOffsetMs = nextOffsetMs,
+                durationMs = slotDurationMs
+            )
+            durationSlots < currentSlots -> clip.copy(
+                startSlot = startSlot,
+                startOffsetMs = nextOffsetMs,
+                durationMs = slotDurationMs.coerceAtLeast(1L)
+            )
+            leftEdgeResize && durationSlots > currentSlots -> clip.copy(
+                startSlot = startSlot,
+                startOffsetMs = nextOffsetMs,
+                durationMs = slotDurationMs
+            )
+            else -> clip.copy(startSlot = startSlot)
         }
         scene.audioClips[index] = updated
         incrementTimelineVersion()
@@ -461,10 +484,14 @@ class AudioCoordinator(
      * MediaPlayer pipeline resumes for continuous playback.
      */
     fun onScrubbedFrame(frameIndex: Int) {
-        // Sprint0 T-7: when the user opts to silence scrub audition the
-        // playhead is moved silently; the MediaPlayer path still re-aligns
-        // the next time playback starts (handled separately in
-        // AudioCoordinator.onPlaybackStarted).
+        onScrubbedSlot(frameIndex.toFloat())
+    }
+
+    /**
+     * Scrubs audio at a fractional timeline slot so the imported clip
+     * follows the playhead between integer frames.
+     */
+    fun onScrubbedSlot(slot: Float) {
         if (!audioScrubAudition) {
             players.values.forEach { if (it.isPlaying) it.pause() }
             scrubEngine.stop()
@@ -481,7 +508,6 @@ class AudioCoordinator(
         }
         players.values.forEach { if (it.isPlaying) it.pause() }
         val fps = max(1, getProjectFps())
-        val frameMs = (frameIndex * 1000L) / fps
         val projectId = getCurrentProjectId()
         if (projectId.isBlank()) {
             scrubEngine.stop()
@@ -490,17 +516,29 @@ class AudioCoordinator(
         var anyAudible = false
         scene.audioClips.forEach { clip ->
             if (clip.muted) return@forEach
-            val clipStartMs = (clip.startSlot * 1000L) / fps + clip.startOffsetMs
-            val offsetMs = frameMs - clipStartMs
-            if (offsetMs < 0 || (clip.durationMs > 0 && offsetMs >= clip.durationMs)) {
-                return@forEach
-            }
+            val hit = com.animation.libelulart.export.AudioPcmMath.playheadHitSlot(
+                playheadSlot = slot,
+                fps = fps,
+                startSlot = clip.startSlot,
+                startOffsetMs = clip.startOffsetMs,
+                durationMs = clip.durationMs
+            )
+            if (!hit.audible) return@forEach
             val pcm = ensurePcmForClip(clip, projectId) ?: return@forEach
+            if (pcm.isEmpty()) return@forEach
             val sampleRate = pcmSampleRate[clip.id] ?: SCRUB_SAMPLE_RATE
-            val startSample = ((offsetMs * sampleRate) / 1000L).toInt().coerceIn(0, pcm.size - 1)
-            val durationMs = clip.durationMs.coerceAtLeast(1L)
-            val remainingMs = (durationMs - offsetMs).coerceAtLeast(1L).coerceAtMost(SCRUB_BURST_MS.toLong())
-            val frameCount = ((remainingMs * sampleRate) / 1000L).toInt().coerceIn(1, pcm.size - startSample)
+            val startSample = ((hit.sourceOffsetMs * sampleRate) / 1000L)
+                .toInt()
+                .coerceIn(0, (pcm.size - 1).coerceAtLeast(0))
+            val remainingMs = if (clip.durationMs > 0) {
+                (clip.durationMs - (hit.sourceOffsetMs - clip.startOffsetMs))
+                    .coerceAtLeast(1L)
+            } else {
+                SCRUB_BURST_MS.toLong()
+            }.coerceAtMost(SCRUB_BURST_MS.toLong())
+            val frameCount = ((remainingMs * sampleRate) / 1000L)
+                .toInt()
+                .coerceIn(1, (pcm.size - startSample).coerceAtLeast(1))
             val gain = clip.volume.coerceIn(0f, 1f)
             scrubEngine.playBurst(pcm, startSample, frameCount, sampleRate, gain)
             anyAudible = true
@@ -542,7 +580,16 @@ class AudioCoordinator(
         activeSceneId = scene.id
         val projectId = getCurrentProjectId()
         if (projectId.isBlank()) return
-        scene.audioClips.forEach { clip -> ensurePlayerFor(clip, projectId) }
+        scene.audioClips.forEach { clip ->
+            ensurePlayerFor(clip, projectId)
+            val file = File(resolveAudioDir(projectId), clip.fileName)
+            if (file.exists()) {
+                if (clip.peakSamples.isEmpty() && clip.peakSamplesHigh.isEmpty()) {
+                    decodePeaksAsync(clip.id, file)
+                }
+                ensurePcmForClip(clip, projectId)
+            }
+        }
     }
 
     /**
@@ -591,7 +638,6 @@ class AudioCoordinator(
 
     private fun startAllPlayersAtFrame(frameIndex: Int, forceSeek: Boolean = false) {
         val fps = max(1, getProjectFps())
-        val frameMs = (frameIndex * 1000L) / fps
         players.forEach { (clipId, player) ->
             val scene = getCurrentScene() ?: return@forEach
             val clip = scene.audioClips.firstOrNull { it.id == clipId } ?: return@forEach
@@ -599,16 +645,21 @@ class AudioCoordinator(
                 if (player.isPlaying) player.pause()
                 return@forEach
             }
-            val clipStartMs = (clip.startSlot * 1000L) / fps + clip.startOffsetMs
-            val offset = frameMs - clipStartMs
-            if (offset < 0 || (clip.durationMs > 0 && offset >= clip.durationMs)) {
+            val hit = com.animation.libelulart.export.AudioPcmMath.playheadHit(
+                playheadFrame = frameIndex,
+                fps = fps,
+                startSlot = clip.startSlot,
+                startOffsetMs = clip.startOffsetMs,
+                durationMs = clip.durationMs
+            )
+            if (!hit.audible) {
                 if (player.isPlaying) player.pause()
                 runCatching { player.seekTo(0) }
                 return@forEach
             }
             runCatching {
                 if (!player.isPlaying) player.start()
-                val target = offset.toInt().coerceAtLeast(0)
+                val target = hit.sourceOffsetMs.toInt().coerceAtLeast(0)
                 val drift = abs(player.currentPosition - target)
                 val tolerance = if (forceSeek) SCRUB_TOLERANCE_MS else DRIFT_TOLERANCE_MS
                 if (forceSeek || drift > tolerance) {
@@ -667,6 +718,7 @@ class AudioCoordinator(
         coroutineScope.launch(Dispatchers.IO) {
             try {
                 val (pcm, rate) = decodeToPcmMono(file)
+                if (pcm.isEmpty()) return@launch
                 withContext(Dispatchers.Main) {
                     pcmCache[clip.id] = pcm
                     pcmSampleRate[clip.id] = rate
@@ -674,7 +726,9 @@ class AudioCoordinator(
             } catch (e: Exception) {
                 // Negative-cache the failure briefly to avoid re-decoding
                 // infinitely on every scrub event for an unreadable clip.
-                importFeedback = "No se pudo decodificar el audio para scrub: ${e.message}"
+                withContext(Dispatchers.Main) {
+                    importFeedback = "No se pudo decodificar el audio para scrub: ${e.message}"
+                }
             } finally {
                 pcmDecodingInFlight.remove(clip.id)
             }
@@ -720,7 +774,9 @@ class AudioCoordinator(
                     }
                 }
             } catch (e: Exception) {
-                importFeedback = "No se pudo decodificar la onda: ${e.message}"
+                withContext(Dispatchers.Main) {
+                    importFeedback = "No se pudo decodificar la onda: ${e.message}"
+                }
             }
         }
     }
@@ -762,7 +818,7 @@ class AudioCoordinator(
         const val DRIFT_TOLERANCE_MS = 50
         const val SCRUB_TOLERANCE_MS = 20
         const val SCRUB_SAMPLE_RATE = 44_100
-        const val SCRUB_BURST_MS = 150
+        const val SCRUB_BURST_MS = 60
         const val SCRUB_DECODE_TIMEOUT_MS = 5_000L
         const val MAX_AUDIO_BLOCK_SLOTS = 86400
         // 19.14: maximum number of decoded PCM clips kept in RAM at any
@@ -803,6 +859,22 @@ class AudioCoordinator(
     private class ScrubAudioEngine {
         private var track: AudioTrack? = null
         private var trackSampleRate: Int = 0
+        private var writeBuffer = ShortArray(0)
+        private var lastStartSample = -1
+        private val thread = HandlerThread("libelulart-scrub-audio").apply { start() }
+        private val handler = Handler(thread.looper)
+        @Volatile private var stopped = false
+
+        private data class Burst(
+            val pcm: ShortArray,
+            val startSample: Int,
+            val frameCount: Int,
+            val sampleRate: Int,
+            val gain: Float
+        )
+
+        private var pending: Burst? = null
+        private val playRunnable = Runnable { playPending() }
 
         fun playBurst(
             pcm: ShortArray,
@@ -811,46 +883,77 @@ class AudioCoordinator(
             sampleRate: Int,
             gain: Float
         ) {
-            if (frameCount <= 0) {
+            if (stopped || frameCount <= 0 || pcm.isEmpty()) {
                 stop()
                 return
             }
-            ensureTrack(sampleRate)
-            val out = track ?: return
-            val endSample = (startSample + frameCount).coerceAtMost(pcm.size)
-            val length = (endSample - startSample).coerceAtLeast(0)
-            if (length == 0) {
-                stop()
-                return
-            }
-            val buffer = ShortArray(length)
-            val g = gain.coerceIn(0f, 1f)
-            for (i in 0 until length) {
-                buffer[i] = (pcm[startSample + i] * g).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-            }
-            runCatching {
-                if (out.playState != AudioTrack.PLAYSTATE_PLAYING) out.play()
-                out.pause()
-                out.flush()
-                out.play()
-                out.write(buffer, 0, buffer.size)
+            synchronized(this) {
+                pending = Burst(pcm, startSample, frameCount, sampleRate, gain)
+                handler.removeCallbacks(playRunnable)
+                handler.post(playRunnable)
             }
         }
 
         fun stop() {
-            runCatching {
-                track?.takeIf { it.playState == AudioTrack.PLAYSTATE_PLAYING }?.pause()
-                track?.flush()
+            synchronized(this) { pending = null }
+            handler.removeCallbacks(playRunnable)
+            handler.post {
+                lastStartSample = -1
+                runCatching {
+                    track?.takeIf { it.playState == AudioTrack.PLAYSTATE_PLAYING }?.pause()
+                    track?.flush()
+                }
             }
         }
 
         fun release() {
-            runCatching {
-                track?.stop()
-                track?.release()
+            stopped = true
+            synchronized(this) { pending = null }
+            handler.removeCallbacksAndMessages(null)
+            handler.post {
+                runCatching {
+                    track?.stop()
+                    track?.release()
+                }
+                track = null
+                trackSampleRate = 0
             }
-            track = null
-            trackSampleRate = 0
+            thread.quitSafely()
+        }
+
+        private fun playPending() {
+            if (stopped) return
+            val burst = synchronized(this) {
+                val next = pending
+                pending = null
+                next
+            } ?: return
+            ensureTrack(burst.sampleRate)
+            val out = track ?: return
+            val endSample = (burst.startSample + burst.frameCount).coerceAtMost(burst.pcm.size)
+            val length = (endSample - burst.startSample).coerceAtLeast(0)
+            if (length == 0) {
+                lastStartSample = -1
+                runCatching {
+                    if (out.playState == AudioTrack.PLAYSTATE_PLAYING) out.pause()
+                    out.flush()
+                }
+                return
+            }
+            runCatching { out.setVolume(burst.gain.coerceIn(0f, 1f)) }
+            val jumped = lastStartSample < 0 ||
+                abs(burst.startSample - lastStartSample) > (length / 2)
+            if (jumped || out.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                runCatching {
+                    if (out.playState == AudioTrack.PLAYSTATE_PLAYING) out.pause()
+                    out.flush()
+                    out.play()
+                }
+            }
+            if (writeBuffer.size < length) writeBuffer = ShortArray(length)
+            System.arraycopy(burst.pcm, burst.startSample, writeBuffer, 0, length)
+            runCatching { out.write(writeBuffer, 0, length) }
+            lastStartSample = burst.startSample
         }
 
         private fun ensureTrack(sampleRate: Int) {
@@ -875,14 +978,15 @@ class AudioCoordinator(
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build()
                 )
-                .setBufferSizeInBytes(minBuf * 2)
+                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                .setBufferSizeInBytes(minBuf)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             trackSampleRate = sampleRate
         }
 
         private companion object {
-            const val SCRUB_BURST_FRAMES = 8192
+            const val SCRUB_BURST_FRAMES = 4096
         }
     }
 }

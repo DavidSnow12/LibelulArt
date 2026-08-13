@@ -125,6 +125,7 @@ class PlaybackStateCoordinator(
     }
 
     private fun startPlayback() {
+        playbackJob?.cancel()
         val totalFrames = getFrameCount()
         if (totalFrames <= 1) return
         val onionSkin = getOnionSkinSettings()
@@ -223,6 +224,7 @@ class PlaybackStateCoordinator(
     }
 
     private fun startAllScenesPlayback() {
+        playbackJob?.cancel()
         val scenes = getScenes()
         if (scenes.isEmpty()) return
         val onionSkin = getOnionSkinSettings()

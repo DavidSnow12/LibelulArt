@@ -27,6 +27,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,6 +43,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.animation.libelulart.model.BubbleShape
 import com.animation.libelulart.model.BubbleTailAnchor
 import com.animation.libelulart.model.TextAlignMode
@@ -66,32 +69,35 @@ import com.animation.libelulart.viewmodel.AnimationViewModel
 @Composable
 fun TextLayerEditorDialog(
     viewModel: AnimationViewModel,
-    onImportCustomFont: (uri: android.net.Uri) -> Boolean = { false }
+    /** Copies a TTF/OTF into the project and returns the relative path, or null. */
+    onImportCustomFont: (uri: android.net.Uri) -> String? = { null }
 ) {
-    val initial: TextLayerContent = viewModel.getCurrentLayer()?.textContent
-        ?: TextLayerContent(text = "")
+    // Snapshot once per dialog open so parent recompositions (canvas stamp/bake)
+    // never reset fields or remount local state mid-edit (prevents flicker).
+    val initial: TextLayerContent = remember {
+        viewModel.getCurrentLayer()?.textContent ?: TextLayerContent(text = "")
+    }
+    val editingExistingText = remember {
+        viewModel.getCurrentLayer()?.textContent != null
+    }
     var text by remember { mutableStateOf(initial.text) }
     var fontFamily by remember { mutableStateOf(initial.fontFamily) }
     var fontPathRelative by remember { mutableStateOf(initial.fontPathRelativeToProject) }
-    var sizeSp by remember { mutableStateOf(initial.sizeSp) }
-    var color by remember { mutableStateOf(initial.color) }
+    var sizeSp by remember { mutableFloatStateOf(initial.sizeSp) }
+    var color by remember { mutableIntStateOf(initial.color) }
     var align by remember { mutableStateOf(initial.align) }
     var bubble by remember { mutableStateOf(initial.backgroundBubble) }
-    var fontWeight by remember { mutableStateOf(initial.fontStyle) }
+    var fontWeight by remember { mutableIntStateOf(initial.fontStyle) }
 
     var showFontFamilyPicker by remember { mutableStateOf(false) }
     val importFontLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            val ok = onImportCustomFont(uri)
-            if (ok) {
-                // After import, pick up the path from the current layer content if present.
-                val path = viewModel.getCurrentLayer()?.textContent?.fontPathRelativeToProject
-                if (path != null) {
-                    fontPathRelative = path
-                    fontFamily = path.substringAfterLast('/').substringBeforeLast('.')
-                }
+            val path = onImportCustomFont(uri)
+            if (path != null) {
+                fontPathRelative = path
+                fontFamily = path.substringAfterLast('/').substringBeforeLast('.')
             }
         }
     }
@@ -118,6 +124,11 @@ fun TextLayerEditorDialog(
             .testTag(UiTestTags.TEXT_DIALOG_ROOT)
             .fillMaxWidth(),
         onDismissRequest = { viewModel.dismissTextLayerDialog() },
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = true
+        ),
         title = {
             Text(
                 text = androidx.compose.ui.res.stringResource(
@@ -279,18 +290,19 @@ fun TextLayerEditorDialog(
                 modifier = Modifier.testTag(UiTestTags.TEXT_DIALOG_CONFIRM),
                 onClick = {
                     val content = initial.copy(
-                        text = text,
+                        text = text.ifBlank { "Texto" },
                         fontFamily = fontFamily,
-                        sizeSp = sizeSp,
+                        fontStyle = fontWeight,
+                        sizeSp = sizeSp.coerceIn(8f, 120f),
                         color = color,
                         align = align,
                         backgroundBubble = bubble,
                         fontPathRelativeToProject = fontPathRelative
                     )
-                    if (viewModel.getCurrentLayer()?.textContent == null) {
-                        viewModel.addTextLayer(content)
-                    } else {
+                    if (editingExistingText) {
                         viewModel.updateCurrentTextLayerContent(content)
+                    } else {
+                        viewModel.addTextLayer(content)
                     }
                     viewModel.dismissTextLayerDialog()
                 }

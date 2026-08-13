@@ -32,6 +32,76 @@ class AutosaveCoordinatorTest {
     }
 
     @Test
+    fun homeOnlyViewModelOnCleared_doesNotWipeLastOfficialProject() {
+        val writer = AnimationViewModel(application)
+        writer.createNewProject(name = "Must Survive", fps = 8, projectWidth = 6, projectHeight = 4)
+        val projectId = writer.currentProjectId
+        writer.addFrame()
+        assertTrue(writer.saveProjectNow())
+        writer.exitProjectCleanly()
+
+        val home = AnimationViewModel(application)
+        assertEquals(projectId, home.currentProjectId)
+        // Same persist path as ViewModel.onCleared() (protected).
+        home.exitProjectCleanly()
+
+        val reader = AnimationViewModel(application)
+        assertTrue(reader.loadProject(projectId))
+        assertEquals("Must Survive", reader.project.name)
+        assertTrue(reader.getFrameCount() >= 2)
+    }
+
+    @Test
+    fun leftoverDirtyAutosaveWithoutSessionLock_doesNotBlockReload() {
+        val writer = AnimationViewModel(application)
+        writer.createNewProject(name = "Stale dirty", fps = 8, projectWidth = 6, projectHeight = 4)
+        val projectId = writer.currentProjectId
+        writer.addFrame()
+        assertTrue(writer.saveProjectNow())
+        writer.requestAutosave()
+        writer.exitProjectCleanly()
+
+        val repo = com.animation.libelulart.data.project.ProjectFileRepository(application)
+        repo.setProjectDirty(projectId, true)
+        val leftover = com.animation.libelulart.test.TestProjectFactory.project(
+            name = "Stale dirty",
+            canvasWidth = 6,
+            canvasHeight = 4
+        )
+        leftover.name = "Should not replace official"
+        assertTrue(repo.saveProjectAutosave(projectId, leftover))
+        repo.setEditorSessionOpen(projectId, false)
+
+        val reader = AnimationViewModel(application)
+        assertTrue(reader.loadProject(projectId))
+        assertNull(reader.pendingRestoreProjectInfo)
+        assertEquals("Stale dirty", reader.project.name)
+    }
+
+    @Test
+    fun crashedSession_keepsOfficialAndOffersRestorePrompt() {
+        val writer = AnimationViewModel(application)
+        writer.createNewProject(name = "Official", fps = 8, projectWidth = 6, projectHeight = 4)
+        val projectId = writer.currentProjectId
+        assertTrue(writer.saveProjectNow())
+
+        val repo = com.animation.libelulart.data.project.ProjectFileRepository(application)
+        val recovered = com.animation.libelulart.test.TestProjectFactory.project(
+            name = "Recovered work",
+            canvasWidth = 6,
+            canvasHeight = 4
+        )
+        assertTrue(repo.saveProjectAutosave(projectId, recovered))
+        repo.setEditorSessionOpen(projectId, true)
+
+        val reader = AnimationViewModel(application)
+        assertTrue(reader.loadProject(projectId))
+        assertEquals("Official", reader.project.name)
+        assertNotNull(reader.pendingRestoreProjectInfo)
+        assertEquals(projectId, reader.pendingRestoreProjectInfo?.projectId)
+    }
+
+    @Test
     fun exitProjectCleanly_savesAndClearsDirtyFlag() {
         val viewModel = AnimationViewModel(application)
         viewModel.createNewProject(name = "Autosave QA", fps = 12, projectWidth = 6, projectHeight = 4)
